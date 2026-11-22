@@ -1,0 +1,78 @@
+import type { ExamContext, Examiner, Finding } from '../types.js';
+import { bySeverity, defineExaminer, finding, printable, summaryOf } from './shared.js';
+import type { Examination } from './shared.js';
+
+/**
+ * Graph-drift: does the installed graph match the ledger (stray limbs,
+ * version drift, swapped identities)? A pure comparison of the ledger entry
+ * with the installed package.json; it always examines. Requirement 4.
+ */
+
+const ORGAN = 'graph-drift' as const;
+
+export const graphDrift: Examiner = defineExaminer(ORGAN, 'Graph-drift', examineGraph);
+
+function text(value: unknown): string | undefined {
+  return typeof value === 'string' && value !== '' ? value : undefined;
+}
+
+async function examineGraph(ctx: ExamContext): Promise<Examination> {
+  const { patient } = ctx;
+  const ledger = patient.ledger;
+  const id = printable(patient.id);
+  if (!ledger) {
+    return {
+      examined: true,
+      summary: 'stray: on disk, not in the ledger',
+      findings: [
+        finding(ORGAN, 'STRAY_PACKAGE', `${printable(patient.name)}@${printable(patient.version)} sits at ${id} but is not in the ledger`, {
+          detail: 'npm did not install this package from the lockfile; something else put it there',
+        }),
+      ],
+    };
+  }
+
+  const findings: Finding[] = [];
+  const manifest = patient.installed?.manifest;
+  const installedName = text(manifest?.name);
+  const installedVersion = text(manifest?.version);
+  if (installedName !== undefined && installedName !== ledger.name) {
+    findings.push(
+      finding(ORGAN, 'IDENTITY_SWAP', `${id} holds ${printable(installedName)}, but the ledger records ${printable(ledger.name)}`, {
+        file: 'package.json',
+        detail: `ledger:    ${printable(ledger.name)}@${printable(ledger.version)}\ninstalled: ${printable(installedName)}@${printable(installedVersion ?? '?')}`,
+      }),
+    );
+  }
+  if (installedVersion !== undefined && ledger.version !== '' && installedVersion !== ledger.version) {
+    findings.push(
+      finding(ORGAN, 'VERSION_DRIFT', `installed version ${printable(installedVersion)} differs from the ledger's ${printable(ledger.version)}`, {
+        file: 'package.json',
+        detail: `the body is examined against the version it claims (${printable(installedVersion)}); run npm ci to restore ${printable(ledger.version)}`,
+      }),
+    );
+  }
+
+  const resolved = ledger.resolved;
+  const remote = resolved === undefined || /^https?:\/\//i.test(resolved);
+  if (ledger.link) {
+    findings.push(finding(ORGAN, 'NON_REGISTRY_SOURCE', `${id} is a link${resolved ? ` to ${printable(resolved)}` : ''}, not a published package`));
+  } else if (!remote) {
+    findings.push(finding(ORGAN, 'NON_REGISTRY_SOURCE', `${id} comes from ${printable(resolved ?? '')}, not a registry`, { detail: 'git, file and directory dependencies have no published body to compare with' }));
+  } else if (resolved !== undefined && /^http:\/\//i.test(resolved)) {
+    findings.push(finding(ORGAN, 'INSECURE_RESOLVED', `${id} resolves over plain http`, { detail: printable(resolved) }));
+  }
+  if (!ledger.integrity && !ledger.link && !ledger.inBundle && remote) {
+    findings.push(finding(ORGAN, 'NO_INTEGRITY_RECORDED', `the ledger records no integrity for ${printable(ledger.name)}@${printable(ledger.version)}`, { detail: 'the download was never pinned to a hash' }));
+  }
+  return { examined: true, summary: summarize(findings), findings };
+}
+
+function summarize(findings: Finding[]): string {
+  const serious = [...bySeverity(findings, 'critical'), ...bySeverity(findings, 'warn')];
+  const [first] = serious;
+  if (serious.length === 1 && first) return summaryOf(first);
+  if (serious.length > 1) return bySeverity(findings, 'critical').length > 0 ? `${serious.length} contradictions with the ledger` : `${serious.length} scars, none fatal`;
+  if (findings.some((f) => f.code === 'NON_REGISTRY_SOURCE')) return 'matches the ledger (not a registry source)';
+  return 'matches the ledger';
+}

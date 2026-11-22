@@ -1,0 +1,256 @@
+import type { OrganId, Severity } from './types.js';
+
+/**
+ * The finding catalogue as data: every stable finding code, which organ emits
+ * it, how severe it is, what it means and what to do about it. Mirrors the
+ * normative table in .kiro/specs/autopsy-crew/design.md. Shared by the crew
+ * (severity defaults), the MCP server (explain_finding) and docs.
+ */
+export interface CatalogueEntry {
+  /** The organ that emits the code; `any` for codes every organ may emit. */
+  organ: OrganId | 'any';
+  /** Default severity. A few codes are downgraded in documented cases (see `remedy`). */
+  severity: Severity;
+  meaning: string;
+  remedy: string;
+}
+
+const REINSTALL = 'Delete node_modules and reinstall with `npm ci`, then find out how the change got onto this machine.';
+
+const ENTRIES = {
+  FILE_MODIFIED: {
+    organ: 'byte-diff',
+    severity: 'critical',
+    meaning: 'Installed bytes differ from the true body (the published tarball).',
+    remedy: `Read the diff excerpt. If you did not make this edit, treat the machine as compromised. ${REINSTALL} Use patch-package for deliberate edits.`,
+  },
+  FILE_ADDED: {
+    organ: 'byte-diff',
+    severity: 'critical',
+    meaning: 'A code-like file was stitched in, and the package has no install script that could have created it.',
+    remedy: `Inspect the added file before anything runs it. ${REINSTALL}`,
+  },
+  FILE_ADDED_DATA: {
+    organ: 'byte-diff',
+    severity: 'warn',
+    meaning: 'A non-code file appeared in a package that has no install script (aggregated).',
+    remedy: 'Usually caches or tool output written into node_modules. Check the listed paths; `npm ci` removes them.',
+  },
+  FILE_GROWN: {
+    organ: 'byte-diff',
+    severity: 'info',
+    meaning: 'Files added by a published install script, e.g. a native build (aggregated).',
+    remedy: 'Expected for packages that build or download on install. Review the install script if the package is unfamiliar.',
+  },
+  FILE_MISSING: {
+    organ: 'byte-diff',
+    severity: 'warn',
+    meaning: 'Published files are absent from disk (aggregated).',
+    remedy: 'Often a cleanup tool (node-prune, modclean). If not, reinstall with `npm ci`.',
+  },
+  FILE_REPLACED_BY_SYMLINK: {
+    organ: 'byte-diff',
+    severity: 'critical',
+    meaning: 'A published file (or directory of published files) is now a symbolic link, so code is loaded from elsewhere.',
+    remedy: `Check where the link points (\`ls -l\`). ${REINSTALL}`,
+  },
+  PATCHED: {
+    organ: 'byte-diff',
+    severity: 'warn',
+    meaning: 'The difference is exactly what a patch-package patch in patches/ produces.',
+    remedy: 'Expected if your team maintains this patch. Review patches/ like any other code.',
+  },
+  TRANSPLANT: {
+    organ: 'byte-diff',
+    severity: 'warn',
+    meaning: 'A file was replaced by a byte-identical file from a verified dependency, by a package with a published install script (esbuild hard-links its platform binary this way).',
+    remedy: 'Expected for esbuild-style installers. Nothing to do unless the donor package is unexpected.',
+  },
+  NPM_BIN_SHEBANG_FIXED: {
+    organ: 'byte-diff',
+    severity: 'info',
+    meaning: "npm's bin-links rewrote a CRLF hashbang line to LF in a published bin target.",
+    remedy: 'Nothing to do: npm does this on every install.',
+  },
+  LEDGER_BODY_MISMATCH: {
+    organ: 'byte-diff',
+    severity: 'critical',
+    meaning: 'The tarball served for this package does not match the integrity recorded in the lockfile.',
+    remedy: 'Do not install or run it. Check the `resolved` URL, your registry configuration and the lockfile history (git log -p package-lock.json).',
+  },
+  NO_BODY: {
+    organ: 'byte-diff',
+    severity: 'info',
+    meaning: 'The true body could not be reanimated (reason given), so the files could not be compared. The organ abstains and the patient is UNKNOWN.',
+    remedy: 'Run online, or warm the npm cache with `npm ci`, and retry. Git, file and link dependencies have no published body.',
+  },
+  CACHE_POISONED: {
+    organ: 'byte-diff',
+    severity: 'warn',
+    meaning: 'An npm cache entry failed integrity verification and was ignored.',
+    remedy: 'Run `npm cache verify`. If entries keep failing, something is writing into ~/.npm.',
+  },
+  INSTALL_SCRIPT_ADDED: {
+    organ: 'script-sniffer',
+    severity: 'critical',
+    meaning: 'The installed package.json declares a lifecycle install script that the true body does not. (warn for prepare scripts, which npm does not run for registry dependencies.)',
+    remedy: `Do not run npm install/rebuild in this project until it is clean. ${REINSTALL}`,
+  },
+  INSTALL_SCRIPT_CHANGED: {
+    organ: 'script-sniffer',
+    severity: 'critical',
+    meaning: 'A lifecycle install script differs from the one in the true body. (warn for prepare scripts.)',
+    remedy: `Compare the quoted script with the published one. ${REINSTALL}`,
+  },
+  INSTALL_SCRIPT_REMOVED: {
+    organ: 'script-sniffer',
+    severity: 'warn',
+    meaning: 'A published install script was removed from the installed package.json.',
+    remedy: 'The package may be broken (e.g. a native build will not run). Reinstall with `npm ci`.',
+  },
+  IMPLICIT_INSTALL_SCRIPT: {
+    organ: 'script-sniffer',
+    severity: 'critical',
+    meaning: 'A .gyp file was stitched into the package root, so npm would run `node-gyp rebuild` on install.',
+    remedy: `Inspect the .gyp file: gyp actions can run arbitrary commands. ${REINSTALL}`,
+  },
+  INSTALL_SCRIPT_PUBLISHED: {
+    organ: 'script-sniffer',
+    severity: 'info',
+    meaning: 'The true body itself declares install scripts (as published by the maintainer).',
+    remedy: 'Not tampering. Consider `npm ci --ignore-scripts` for packages you do not need to build.',
+  },
+  SUSPICIOUS_CAPABILITY: {
+    organ: 'script-sniffer',
+    severity: 'warn',
+    meaning: 'Altered or added code reaches for secrets, credentials, processes, the network, dynamic evaluation, hidden payloads or disk writes.',
+    remedy: 'Read the quoted lines first: they show what the altered code would do when it runs.',
+  },
+  MANIFEST_UNREADABLE: {
+    organ: 'script-sniffer',
+    severity: 'warn',
+    meaning: 'The installed package.json is missing or is not valid JSON, so its scripts cannot be compared.',
+    remedy: 'Reinstall with `npm ci`.',
+  },
+  SIGNATURE_VERIFIED: {
+    organ: 'provenance',
+    severity: 'info',
+    meaning: "The registry's ECDSA signature over name@version:integrity is valid.",
+    remedy: 'Nothing to do.',
+  },
+  SIGNATURE_INVALID: {
+    organ: 'provenance',
+    severity: 'critical',
+    meaning: 'The registry signature does not verify against the published registry key.',
+    remedy: 'Do not trust this version. Check your registry configuration (a proxy may be rewriting metadata) and report it to npm security.',
+  },
+  SIGNATURE_UNKNOWN_KEY: {
+    organ: 'provenance',
+    severity: 'warn',
+    meaning: 'The signature names a key id that is not among the registry keys (or the key cannot be used).',
+    remedy: 'Run `npm audit signatures`. Private registries and mirrors may sign with their own keys.',
+  },
+  UNSIGNED: {
+    organ: 'provenance',
+    severity: 'info',
+    meaning: 'The registry serves no signatures for this version.',
+    remedy: 'Common for private registries. Nothing to verify cryptographically.',
+  },
+  LEDGER_FORGED: {
+    organ: 'provenance',
+    severity: 'critical',
+    meaning: "The lockfile integrity contradicts the registry's integrity for the same name@version.",
+    remedy: 'Someone edited the lockfile or points it at a different tarball. Review `git log -p package-lock.json` and regenerate it from the registry.',
+  },
+  VERSION_UNPUBLISHED: {
+    organ: 'provenance',
+    severity: 'warn',
+    meaning: 'The registry has no record of this version (HTTP 404). npm removes malware versions this way.',
+    remedy: 'Check the package on npmjs.com and the GitHub advisory database; upgrade or remove it.',
+  },
+  PROVENANCE_VERIFIED: {
+    organ: 'provenance',
+    severity: 'info',
+    meaning: 'An SLSA provenance attestation is bound to this exact tarball and its DSSE signature is valid for the leaf certificate. The Fulcio chain and Rekor inclusion are not checked.',
+    remedy: 'Nothing to do. Run `npm audit signatures` for full Sigstore verification.',
+  },
+  PROVENANCE_MISMATCH: {
+    organ: 'provenance',
+    severity: 'critical',
+    meaning: "The provenance attestation's subject sha512 is not the tarball's sha512.",
+    remedy: 'The attested build did not produce this tarball. Do not trust this version; report it to the maintainers and npm.',
+  },
+  PROVENANCE_SIGNATURE_INVALID: {
+    organ: 'provenance',
+    severity: 'critical',
+    meaning: 'The DSSE signature of the provenance attestation is invalid for its leaf certificate.',
+    remedy: 'The attestation was altered. Do not trust this version; run `npm audit signatures`.',
+  },
+  ATTESTATION_UNAVAILABLE: {
+    organ: 'provenance',
+    severity: 'warn',
+    meaning: 'The registry advertises an attestation that could not be read or used.',
+    remedy: 'Retry later; run `npm audit signatures` to check it independently.',
+  },
+  REGISTRY_UNREACHABLE: {
+    organ: 'provenance',
+    severity: 'warn',
+    meaning: 'The registry could not be reached, so nothing was verified. The organ abstains.',
+    remedy: 'Check network and proxy settings, or run with --offline.',
+  },
+  STRAY_PACKAGE: {
+    organ: 'graph-drift',
+    severity: 'warn',
+    meaning: 'A package is on disk but not in the lockfile.',
+    remedy: 'Something installed it outside npm. Remove it or reinstall with `npm ci`.',
+  },
+  IDENTITY_SWAP: {
+    organ: 'graph-drift',
+    severity: 'critical',
+    meaning: 'The installed package.json names a different package than the lockfile records at this path.',
+    remedy: `A different package sits where the ledger expects another. ${REINSTALL}`,
+  },
+  VERSION_DRIFT: {
+    organ: 'graph-drift',
+    severity: 'warn',
+    meaning: 'The installed version differs from the lockfile version; the body is checked against the version it claims.',
+    remedy: 'Run `npm ci` to install exactly what the lockfile records.',
+  },
+  NO_INTEGRITY_RECORDED: {
+    organ: 'graph-drift',
+    severity: 'warn',
+    meaning: 'The lockfile entry has no integrity, so the download was never pinned.',
+    remedy: 'Regenerate the lockfile (`rm package-lock.json && npm install`) so every entry records an integrity.',
+  },
+  NON_REGISTRY_SOURCE: {
+    organ: 'graph-drift',
+    severity: 'info',
+    meaning: 'A git, file or link dependency: there is no published body to compare with.',
+    remedy: 'Pin git dependencies to a commit and review local sources yourself.',
+  },
+  INSECURE_RESOLVED: {
+    organ: 'graph-drift',
+    severity: 'warn',
+    meaning: 'The lockfile resolves this package over plain http.',
+    remedy: 'Use an https registry URL and regenerate the lockfile.',
+  },
+  ORGAN_ERROR: {
+    organ: 'any',
+    severity: 'warn',
+    meaning: 'An examiner hit an unexpected error and abstained.',
+    remedy: 'Please report it with the detail text: https://github.com/Philotheephilix/kiroween/issues',
+  },
+} satisfies Record<string, CatalogueEntry>;
+
+/** Every code in the catalogue, as a type: organs can only emit these. */
+export type FindingCode = keyof typeof ENTRIES;
+
+export const CATALOGUE: Record<string, CatalogueEntry> = ENTRIES;
+
+/** All codes, sorted. */
+export const FINDING_CODES: readonly FindingCode[] = (Object.keys(ENTRIES) as FindingCode[]).sort();
+
+/** Default severity of a code. */
+export function severityOf(code: FindingCode): Severity {
+  return ENTRIES[code].severity;
+}
