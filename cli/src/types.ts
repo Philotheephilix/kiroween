@@ -1,0 +1,308 @@
+import type { StructuredPatch } from 'diff';
+
+/**
+ * Shared contract for Dependency Guard.
+ *
+ * Vocabulary (see .kiro/steering/product.md):
+ *   ledger   – the lockfile (package-lock.json / npm-shrinkwrap.json)
+ *   body     – a package's canonical, published contents ("the true body"),
+ *              reanimated from its dead sources (npm cache / registry tarball)
+ *   installed– what actually lies in node_modules right now
+ *   patient  – one installed package under examination
+ *   organ    – one autopsy examiner in the crew (byte-diff, script-sniffer, …)
+ */
+
+export type Severity = 'critical' | 'warn' | 'info';
+export type Vote = 'alive' | 'monster' | 'abstain';
+export type Verdict = 'ALIVE' | 'MONSTER' | 'UNKNOWN';
+export type OrganId = 'byte-diff' | 'script-sniffer' | 'provenance' | 'graph-drift';
+
+export const ORGANS: readonly OrganId[] = ['byte-diff', 'script-sniffer', 'provenance', 'graph-drift'];
+
+export interface Finding {
+  organ: OrganId;
+  severity: Severity;
+  /** Stable machine-readable code, e.g. FILE_MODIFIED. Catalogue: .kiro/specs/autopsy-crew/design.md */
+  code: string;
+  /** One human sentence. */
+  message: string;
+  /** Package-relative POSIX path, when the finding is about one file. */
+  file?: string;
+  /** Extra evidence: diff excerpt (added lines prefixed "+ "), script text, URLs… */
+  detail?: string;
+}
+
+export interface OrganReport {
+  organ: OrganId;
+  vote: Vote;
+  /** One short line shown next to the organ in the report. */
+  summary: string;
+  findings: Finding[];
+}
+
+// ───────────────────────────── ledger ─────────────────────────────
+
+export interface LedgerEntry {
+  /** Lockfile key, e.g. "node_modules/a/node_modules/@s/b". Always POSIX. */
+  path: string;
+  /** Real package name (alias-aware: entry.name ?? derived from path). */
+  name: string;
+  version: string;
+  integrity?: string;
+  resolved?: string;
+  dev?: boolean;
+  optional?: boolean;
+  devOptional?: boolean;
+  peer?: boolean;
+  inBundle?: boolean;
+  link?: boolean;
+  hasInstallScript?: boolean;
+}
+
+export interface Ledger {
+  /** Absolute path of the lockfile that was read. */
+  lockfilePath: string;
+  lockfileVersion: number;
+  /** Absolute project root (directory containing the lockfile). */
+  root: string;
+  /** Every package entry except the root "" entry. */
+  entries: LedgerEntry[];
+}
+
+// ───────────────────────────── bodies ─────────────────────────────
+
+export interface FileFingerprint {
+  /** Lowercase hex sha512 of the file bytes. */
+  sha512: string;
+  size: number;
+}
+
+export interface PackageManifest {
+  name?: string;
+  version?: string;
+  scripts?: Record<string, string>;
+  bin?: string | Record<string, string>;
+  gypfile?: boolean;
+  dependencies?: Record<string, string>;
+  optionalDependencies?: Record<string, string>;
+  [key: string]: unknown;
+}
+
+/** The canonical published body, reanimated and integrity-verified. */
+export interface Body {
+  name: string;
+  version: string;
+  /** SRI string the tarball bytes were verified against. */
+  integrity: string;
+  /** Where the verified tarball bytes came from. */
+  source: 'cache' | 'registry';
+  /** Package-relative POSIX path → fingerprint. Regular files only (links/dirs skipped). */
+  files: Map<string, FileFingerprint>;
+  /** Parsed package.json from the tarball ({} if absent/unparseable). */
+  manifest: PackageManifest;
+  /** Canonical bytes of one file, or undefined if not in the tarball. */
+  read(file: string): Buffer | undefined;
+  /** Non-fatal observations made while reanimating (e.g. "npm cache entry failed integrity, re-downloaded"). */
+  notes: string[];
+}
+
+/** What is actually on disk for one package directory. */
+export interface InstalledBody {
+  /** Absolute directory. */
+  dir: string;
+  /** Package-relative POSIX path → fingerprint, regular files only, nested node_modules/ excluded. */
+  files: Map<string, FileFingerprint>;
+  /** Package-relative POSIX paths that are symbolic links (never followed). */
+  symlinks: string[];
+  /** Parsed on-disk package.json, undefined if missing or unparseable. */
+  manifest?: PackageManifest;
+  /** Current bytes of a file (follows nothing: returns undefined for symlinks/missing). */
+  read(file: string): Buffer | undefined;
+}
+
+// ───────────────────────────── patients ─────────────────────────────
+
+export interface Patient {
+  /** Install path relative to project root, POSIX, e.g. "node_modules/is-odd". Unique. */
+  id: string;
+  /** Identity under examination (ledger name, or on-disk claim for strays). */
+  name: string;
+  /** Ledger version, or on-disk claim for strays. */
+  version: string;
+  /** Ledger record; undefined ⇒ stray (on disk, not in lockfile). */
+  ledger?: LedgerEntry;
+  /** On-disk state; undefined ⇒ not installed. */
+  installed?: InstalledBody;
+}
+
+// ───────────────────────────── registry ─────────────────────────────
+
+export interface RegistrySignature {
+  keyid: string;
+  sig: string;
+}
+
+/** Subset of GET {registry}/{name}/{version}. */
+export interface VersionManifest {
+  name: string;
+  version: string;
+  dist: {
+    integrity?: string;
+    shasum?: string;
+    tarball?: string;
+    signatures?: RegistrySignature[];
+    attestations?: { url: string; provenance?: { predicateType: string } };
+  };
+  scripts?: Record<string, string>;
+  [key: string]: unknown;
+}
+
+export interface RegistryKey {
+  keyid: string;
+  key: string; // base64 DER SPKI
+  keytype: string;
+  scheme: string;
+  expires: string | null;
+}
+
+/** Network access. Every method memoises; none throws for HTTP 404 (returns undefined). */
+export interface RegistryClient {
+  readonly registryUrl: string;
+  /** GET {registry}/{name}/{version}; undefined on 404. Throws on network failure. */
+  versionManifest(name: string, version: string): Promise<VersionManifest | undefined>;
+  /** GET {registry}/-/npm/v1/keys */
+  keys(): Promise<RegistryKey[]>;
+  /** GET an attestations URL (JSON); undefined on 404. */
+  attestations(url: string): Promise<unknown | undefined>;
+  /** GET a tarball; throws on failure. */
+  tarball(url: string): Promise<Buffer>;
+}
+
+// ───────────────────────────── examination ─────────────────────────────
+
+export interface ExamContext {
+  patient: Patient;
+  /**
+   * The reanimated canonical body for this patient, or undefined when it could
+   * not be reanimated (reason in `reanimationError`).
+   */
+  body?: Body;
+  reanimationError?: ReanimationFailure;
+  /** null when running --offline. */
+  registry: RegistryClient | null;
+  /** Absolute project root. */
+  root: string;
+  /** Reanimate (memoised) another patient by id — used to verify organ transplants. */
+  bodyOf(patientId: string): Promise<Body | undefined>;
+  /** Node-style resolution of `depName` as seen from patient `fromId`; undefined if not installed. */
+  resolveDependency(fromId: string, depName: string): Patient | undefined;
+  /** patch-package patches that target this patient (may be empty). */
+  patches: PackagePatch[];
+}
+
+export interface Examiner {
+  organ: OrganId;
+  /** Human title shown in the report, e.g. "Byte-diff". */
+  title: string;
+  examine(ctx: ExamContext): Promise<OrganReport>;
+}
+
+export type ReanimationReason =
+  | 'NO_INTEGRITY' // ledger has no integrity and we are offline / registry has none
+  | 'NOT_REGISTRY_SOURCE' // git/file/link dependency: no published body exists
+  | 'OFFLINE_CACHE_MISS' // --offline and the npm cache does not hold the tarball
+  | 'INTEGRITY_MISMATCH' // downloaded tarball does not match the ledger integrity
+  | 'NOT_FOUND' // registry has no such version (404)
+  | 'FETCH_FAILED' // network error
+  | 'CORRUPT_TARBALL'; // bytes verified but could not be parsed as .tgz
+
+export interface ReanimationFailure {
+  reason: ReanimationReason;
+  message: string;
+}
+
+/** One file of a patch-package patch, targeting one installed package. */
+export interface PackagePatch {
+  /** Absolute path of the .patch file. */
+  patchFile: string;
+  /** Package-relative POSIX file path inside the patched package. */
+  file: string;
+  /** Parsed single-file patch, as accepted by diff.applyPatch(). */
+  patch: StructuredPatch;
+  /** The patch creates this file (old side is /dev/null). */
+  creates: boolean;
+  /** The patch deletes this file (new side is /dev/null). */
+  deletes: boolean;
+}
+
+// ───────────────────────────── results ─────────────────────────────
+
+export interface PatientResult {
+  id: string;
+  name: string;
+  version: string;
+  verdict: Verdict;
+  organs: OrganReport[];
+  /** Where the canonical body came from, if reanimated. */
+  bodySource?: 'cache' | 'registry';
+  reanimationError?: ReanimationFailure;
+}
+
+/** A ledger entry with nothing on disk. Informational; never changes the verdict. */
+export interface AbsentPackage {
+  id: string;
+  name: string;
+  version: string;
+  /** optional/dev/peer ⇒ legitimately skipped by npm; missing ⇒ expected but not installed. */
+  reason: 'optional' | 'dev' | 'peer' | 'missing';
+}
+
+export interface ScanSummary {
+  examined: number;
+  alive: number;
+  monster: number;
+  unknown: number;
+  durationMs: number;
+}
+
+export interface ScanResult {
+  tool: { name: 'dependency-guard'; version: string };
+  root: string;
+  lockfile: string;
+  lockfileVersion: number;
+  offline: boolean;
+  /** Overall verdict: MONSTER if any patient is MONSTER; else UNKNOWN if strict and any UNKNOWN; else ALIVE. */
+  verdict: Verdict;
+  summary: ScanSummary;
+  /** Sorted: MONSTER first, then UNKNOWN, then ALIVE; ties by id. */
+  patients: PatientResult[];
+  absent: AbsentPackage[];
+}
+
+export interface ScanOptions {
+  /** Project directory containing package-lock.json / npm-shrinkwrap.json. */
+  dir: string;
+  offline?: boolean;
+  /** Restrict to these package names (all install paths of each name). */
+  only?: string[];
+  strict?: boolean;
+  concurrency?: number;
+  /** Default: process.env.npm_config_registry || https://registry.npmjs.org */
+  registry?: string;
+  /** npm cache root (the dir that contains _cacache). Default: npm_config_cache || ~/.npm (Windows: %LocalAppData%/npm-cache). */
+  cache?: string;
+  /** Inject a registry client (tests). Ignored when offline. */
+  registryClient?: RegistryClient;
+  /** Progress events for live rendering. */
+  onEvent?: (event: ScanEvent) => void;
+}
+
+export type ScanEvent =
+  | { type: 'start'; root: string; lockfile: string; total: number }
+  | { type: 'patient-start'; id: string; name: string; version: string }
+  | { type: 'organ-done'; id: string; report: OrganReport }
+  | { type: 'patient-done'; result: PatientResult }
+  | { type: 'done'; result: ScanResult };
+
+/** Exit codes used by the CLI and the GitHub Action. */
+export const EXIT = { ALIVE: 0, MONSTER: 1, ERROR: 2, UNKNOWN_STRICT: 3 } as const;

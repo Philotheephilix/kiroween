@@ -1,0 +1,59 @@
+{
+  "name": "dependency-guard",
+  "version": "0.1.0",
+  "description": "Reanimates every npm package from its published remains and runs an autopsy crew to tell you if the copy in node_modules is ALIVE or a MONSTER.",
+  "license": "MIT",
+  "author": "PhiloTheePhilix (https://github.com/Philotheephilix)",
+  "homepage": "https://github.com/Philotheephilix/kiroween#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Philotheephilix/kiroween.git",
+    "directory": "cli"
+  },
+  "bugs": "https://github.com/Philotheephilix/kiroween/issues",
+  "keywords": [
+    "npm",
+    "supply-chain",
+    "security",
+    "integrity",
+    "node_modules",
+    "tamper",
+    "lockfile",
+    "provenance",
+    "mcp",
+    "kiro"
+  ],
+  "type": "module",
+  "bin": {
+    "depguard": "dist/cli.js"
+  },
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/cli.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:props": "vitest run test/properties",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "diff": "^9.0.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@types/node": "^22.20.5",
+    "fast-check": "^4.11.0",
+    "tar": "^7.5.23",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.1"
+  }
+}

@@ -1,0 +1,23 @@
+# Tasks: Reanimation Engine
+
+- [ ] 1. SRI module (`sri.ts`) with parse / strongest / verify / compare
+  - Property tests 1–3
+  - _Requirements: 2.1, 2.2, 2.3_
+- [ ] 2. Tarball reader (`tarball.ts`): gzip/raw, ustar prefix, pax, GNU long names, path safety, last-wins
+  - Property tests 4–6; unit tests for pax long paths, `..` entries, symlink entries, corrupt checksum
+  - _Requirements: 4.1, 4.2, 4.3, 4.4, 4.5_
+- [ ] 3. Ledger reader (`lockfile.ts`): shrinkwrap preference, v2/v3, aliases, v1 rejection
+  - Property test 8; unit tests with real lockfile shapes
+  - _Requirements: 1.1–1.5_
+- [ ] 4. Disk walker (`disk.ts`): fingerprints, symlinks recorded not followed, nested/scoped listing
+  - Property test 7
+  - _Requirements: 5.1–5.4_
+- [ ] 5. npm cache lookup (`cache.ts`) by integrity, poisoned-entry detection
+  - _Requirements: 3.1, 3.2, 3.8_
+- [ ] 6. Registry client (`registry.ts`): memoised, concurrency-limited, retrying, 404 → undefined
+  - _Requirements: 3.3, 3.5, 3.7_
+- [ ] 7. Reanimation (`reanimate.ts`): cache → registry, every failure reason
+  - Unit tests per `ReanimationReason`; offline mode makes zero requests (injected fetch spy)
+  - _Requirements: 3.1–3.8_
+- [ ] 8. patch-package support (`patches.ts`)
+  - _Requirements: 6.1, 6.2_

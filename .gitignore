@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.next/
+out/
+*.tgz
+*.log
+.DS_Store
+web/public/downloads/
+web/app/release.json
+next-env.d.ts
