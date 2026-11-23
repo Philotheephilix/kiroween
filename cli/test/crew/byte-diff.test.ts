@@ -352,7 +352,8 @@ describe('byte-diff: TRANSPLANT, the esbuild postinstall (Req 1.7)', () => {
   it('bytes from an undeclared package, or a declared one at another version, explain nothing', async () => {
     const evil = Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.from('attacker binary')]);
     const evilTree: Tree = { 'package.json': manifestText({ name: 'evil', version: '1.0.0' }), 'bin/esbuild': evil };
-    for (const published of [{ 'evil@1.0.0': makeBody(evilTree) }, { '@esbuild/linux-x64@9.9.9': makeBody({ ...donorTree, 'bin/esbuild': evil }) }]) {
+    const variants: Record<string, Body>[] = [{ 'evil@1.0.0': makeBody(evilTree) }, { '@esbuild/linux-x64@9.9.9': makeBody({ ...donorTree, 'bin/esbuild': evil }) }];
+    for (const published of variants) {
       const report = await byteDiff.examine(esbuildCase({ installed: { ...esbuildTree, 'bin/esbuild': evil }, published }));
       expect(report.findings).toMatchObject([{ code: 'FILE_MODIFIED', file: 'bin/esbuild', severity: 'critical' }]);
     }
@@ -509,7 +510,7 @@ describe('byte-diff: never throws, and evidence never costs the verdict (Req 1.1
   });
 
   it('field test 31: a huge text file gets no line diff, and the index.js edit is still described', async () => {
-    const published = { ...smallPackage(), 'README.md': '# pkg\n' };
+    const published: Tree = { ...smallPackage(), 'README.md': '# pkg\n' };
     const huge = Buffer.concat([Buffer.from('# pkg\n'), Buffer.alloc(2 * 1024 * 1024, 0x23), Buffer.from('\n')]);
     const manyLines = 'x\n'.repeat(25_000);
     const { ctx } = scenario({
@@ -717,7 +718,8 @@ describe('byte-diff: FIFOs, sockets and devices (field test 41)', () => {
   });
 
   it('a special file the true body never had is FILE_ADDED, install script or not', async () => {
-    for (const scripts of [{}, { postinstall: 'node x' }]) {
+    const variants: Record<string, string>[] = [{}, { postinstall: 'node x' }];
+    for (const scripts of variants) {
       const published = { ...smallPackage(), 'package.json': manifestText({ name: 'pkg', version: '1.0.0', scripts }) };
       const report = await byteDiff.examine(scenario({ published, special: ['lib/feed'] }).ctx);
       expect(report.findings).toMatchObject([{ code: 'FILE_ADDED', severity: 'critical', file: 'lib/feed', message: 'lib/feed stitched in as a FIFO, socket or device' }]);

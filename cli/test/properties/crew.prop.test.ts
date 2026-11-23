@@ -89,18 +89,25 @@ describe('autopsy crew properties', () => {
 
   // Feature: autopsy-crew, Property 6: Stitched-in code is caught unless an install script explains it
   // Validates: Requirements 1.2, 1.3
-  it('Property 6: an added code-like file is FILE_ADDED (critical) iff the true body declares no install script', async () => {
-    const codeFile = fc.tuple(fc.array(segment, { maxLength: 2 }), segment, fc.constantFrom('.js', '.cjs', '.mjs', '.node', '.sh', '.ts', '.wasm')).map(([d, b, e]) => [...d, `${b}${e}`].join('/'));
+  it('Property 6: an added code-like file is FILE_ADDED (critical) unless a published install script grew it in a folder of its own', async () => {
+    const codeFile = fc.tuple(fc.array(segment, { maxLength: 2 }), segment, fc.constantFrom('.js', '.cjs', '.mjs', '.node', '.sh', '.ts', '.wasm', '')).map(([d, b, e]) => [...d, `${b}${e}`].join('/'));
+    const scriptName = fc.tuple(segment, fc.constantFrom('.js', '.cjs', '.mjs', '.ts')).map(([b, e]) => `${b}${e}`);
     await fc.assert(
-      fc.asyncProperty(packageTree, codeFile, content, async (published, added, body) => {
-        fc.pre(!Object.hasOwn(published, added));
-        const report = await byteDiff.examine(ctxFor(published, { ...published, [added]: body }));
-        const flagged = report.findings.filter((f) => f.code === 'FILE_ADDED');
+      fc.asyncProperty(packageTree, codeFile, scriptName, content, async (published, added, beside, body) => {
+        fc.pre(!Object.hasOwn(published, added) && !Object.hasOwn(published, beside));
         if (hasInstallScript(published)) {
-          expect(flagged).toEqual([]);
-          expect(report.findings.map((f) => f.code)).toContain('FILE_GROWN');
-          expect(report.vote).toBe('alive');
+          // Generated segments never start with an upper-case letter: "Zgrown/" is a folder the true body lacks.
+          const grown = await byteDiff.examine(ctxFor(published, { ...published, [`Zgrown/${added}`]: body }));
+          expect(grown.findings.filter((f) => f.code === 'FILE_ADDED')).toEqual([]);
+          expect(grown.findings.map((f) => f.code)).toContain('FILE_GROWN');
+          expect(grown.vote).toBe('alive');
+          // JavaScript beside published files (the package root always is) is never growth.
+          const stitched = await byteDiff.examine(ctxFor(published, { ...published, [beside]: body }));
+          expect(stitched.findings.filter((f) => f.code === 'FILE_ADDED')).toMatchObject([{ severity: 'critical', file: beside }]);
+          expect(stitched.vote).toBe('monster');
         } else {
+          const report = await byteDiff.examine(ctxFor(published, { ...published, [added]: body }));
+          const flagged = report.findings.filter((f) => f.code === 'FILE_ADDED');
           expect(flagged).toHaveLength(1);
           expect(flagged[0]).toMatchObject({ severity: 'critical', file: added });
           expect(report.vote).toBe('monster');
