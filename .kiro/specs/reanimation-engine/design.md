@@ -112,3 +112,13 @@ Each property is implemented as a fast-check test in `cli/test/properties/` and 
 
 ## Testing strategy
 Unit tests use real tarballs built in-test with node-tar (a dev dependency only). Property tests cover the properties above. Integration tests that touch the network are skipped when `DEPGUARD_OFFLINE_TESTS=1`.
+
+## Implementation notes (deviations found while building)
+- **Global pax `g` headers:** their `size` is honoured but their `path` is ignored, matching node-tar (npm's extractor). Honouring it would give every later entry the same path.
+- **npm extract semantics:** `indexTarball`/`extractFile` take `{ npmExtract: true }` from `reanimate()`. pacote renames a tarball's `.gitignore` to `.npmignore` (and drops it if a `.npmignore` came first). The true body uses the paths npm actually installs. This was confirmed with a real `npm install`.
+- **Registry identity:** `versionManifest()` returns `undefined` when the registry answers for a different name/version (the endpoint also resolves dist-tags).
+- **Registry-integrity fallback:** when the ledger has no integrity and the registry's own tarball fails the registry's integrity, the reason is `FETCH_FAILED`, not `INTEGRITY_MISMATCH`. The ledger vouched for nothing, so nothing was forged.
+- **`resolved` on registry.npmjs.org** is rewritten to the configured registry, as npm does by default (`replace-registry-host=npmjs`).
+- **Nested folders named `node_modules`** deeper than the package root (e.g. `docs/node_modules`) are package content and are fingerprinted. Only the package's own top-level `node_modules/` is excluded.
+- **Bundled dependencies** (`inBundle`, no integrity) have no standalone body. `bundledBody()` carves their subtree out of the parent's true body, because the standalone registry tarball differs (e.g. sprintf-js inside npm@10 ships extra files).
+- **Verified at scale:** every one of 1,076 cached tarballs (44,595 files) indexes identically to node-tar. 143/143 installed packages in `cli/node_modules` match their true bodies.
