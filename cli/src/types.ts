@@ -165,7 +165,7 @@ export interface RegistryKey {
   expires: string | null;
 }
 
-/** Network access. Every method memoises; none throws for HTTP 404 (returns undefined). */
+/** Network access. JSON methods memoise; tarball() shares in-flight downloads only. JSON methods return undefined on HTTP 404. */
 export interface RegistryClient {
   readonly registryUrl: string;
   /** GET {registry}/{name}/{version}; undefined on 404. Throws on network failure. */

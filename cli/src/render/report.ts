@@ -90,7 +90,7 @@ export function formatHeader(info: HeaderInfo, o: ReportOptions): string {
 }
 
 function identity(r: PatientResult, style: Style): string {
-  return `${style.bold(clean(`${r.name}@${r.version}`))}  ${style.dim(clean(r.id))}`;
+  return `${style.bold(clean(r.version === '' ? r.name : `${r.name}@${r.version}`))}  ${style.dim(clean(r.id))}`;
 }
 
 function shownFindings(organ: OrganReport, verbose: boolean | undefined): Finding[] {

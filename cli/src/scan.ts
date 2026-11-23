@@ -2,7 +2,7 @@ import { lstatSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { defaultCacheDir } from './cache.js';
 import { CREW } from './crew/index.js';
-import { listInstalledPackages, readInstalled } from './disk.js';
+import { listInstalledPackages, listLinkedPackages, readInstalled } from './disk.js';
 import { nameFromPath, readLedger } from './lockfile.js';
 import { loadPatches } from './patches.js';
 import type { LoadedPatches } from './patches.js';
@@ -141,6 +141,15 @@ export function findInstalled(ledger: Ledger): string[] {
     if (ids.has(entry.path) || entry.link || !isModulePath(entry.path) || !isSafeRelative(entry.path)) continue;
     if (occupied(path.join(root, ...entry.path.split('/')))) ids.add(entry.path);
   }
+  // Symbolic links the ledger does not record as links: Node loads through them, so they are
+  // patients (graph-drift condemns them). Recorded links (workspaces, npm link --save) are not.
+  const links = new Set(ledger.entries.filter((e) => e.link).map((e) => e.path));
+  const linked = [...listLinkedPackages(root)];
+  for (const entry of ledger.entries) {
+    if (isModulePath(entry.path) || entry.link || !isSafeRelative(entry.path)) continue;
+    for (const id of listLinkedPackages(path.join(root, ...entry.path.split('/')))) linked.push(`${entry.path}/${id}`);
+  }
+  for (const id of linked) if (!links.has(id)) ids.add(id);
   return [...ids].sort(compareText);
 }
 
@@ -248,22 +257,6 @@ class BodyStore {
   }
 }
 
-/**
- * The registry client memoises every tarball it downloads for its whole
- * lifetime. Tarballs are fetched through a throwaway client instead, so the
- * BodyStore alone decides how long their bytes stay in memory.
- */
-function scanRegistry(registryUrl: string): RegistryClient {
-  const client = createRegistryClient({ registry: registryUrl });
-  return {
-    registryUrl: client.registryUrl,
-    versionManifest: (name, version) => client.versionManifest(name, version),
-    keys: () => client.keys(),
-    attestations: (url) => client.attestations(url),
-    tarball: (url) => createRegistryClient({ registry: client.registryUrl }).tarball(url),
-  };
-}
-
 // ───────────────────────────── the laboratory ─────────────────────────────
 
 interface Lab {
@@ -298,9 +291,10 @@ function ensureInstalled(lab: Lab, id: string): Promise<Patient> | undefined {
   return read;
 }
 
-/** The store key of a patient's own body; undefined for bundled packages. */
+/** The store key of a patient's own body; undefined for bundled packages and strays that claim no version. */
 function keyFor(lab: Lab, patient: Patient): string | undefined {
   if (isBundled(patient.ledger)) return undefined;
+  if (!patient.ledger && patient.version === '') return undefined;
   const target = reanimationTarget(patient);
   const key = targetKey(target);
   lab.targets.set(key, target);
@@ -338,7 +332,8 @@ function session(lab: Lab, planned: readonly string[]): { bodyOf(id: string): Pr
       const bundler = bundle && (await bodyOf(bundle.bundler));
       return bundle && bundler ? bundledBody(bundler, bundle.subpath, { name: patient.name, version: patient.version }) : undefined;
     }
-    const key = keyFor(lab, patient) as string;
+    const key = keyFor(lab, patient);
+    if (key === undefined) return undefined;
     if (!held.has(key)) {
       held.add(key);
       lab.store.hold(key);
@@ -418,7 +413,7 @@ export async function scan(opts: ScanOptions): Promise<ScanResult> {
   const concurrency = concurrencyOf(opts.concurrency);
   const ledger = readLedger(opts.dir);
   const offline = opts.offline === true;
-  const registry = offline ? null : (opts.registryClient ?? scanRegistry(opts.registry ?? defaultRegistry()));
+  const registry = offline ? null : (opts.registryClient ?? createRegistryClient({ registry: opts.registry ?? defaultRegistry() }));
   const emit = (event: ScanEvent): void => opts.onEvent?.(event);
 
   const installedIds = findInstalled(ledger);

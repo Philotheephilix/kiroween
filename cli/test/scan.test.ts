@@ -281,14 +281,45 @@ describe('scan', () => {
     expect(patient(result, 'node_modules/headless').verdict).toBe('MONSTER');
   });
 
-  it('never follows a package folder swapped for a symlink: UNKNOWN, not absent', async () => {
+  it('never follows a package folder swapped for a symlink, and condemns it', async () => {
     await add('node_modules/linkme', 'linkme', '1.0.0', { installed: null });
     await writeTree(path.join(work, 'elsewhere'), pkgTree('linkme', '1.0.0'));
     await mkdir(path.join(fx.root, 'node_modules'), { recursive: true });
     await symlink(path.join(work, 'elsewhere'), path.join(fx.root, 'node_modules/linkme'));
     const result = await run();
     expect(result.absent).toEqual([]);
-    expect(patient(result, 'node_modules/linkme').verdict).toBe('UNKNOWN');
+    expect(result.verdict).toBe('MONSTER');
+    const linkme = patient(result, 'node_modules/linkme');
+    expect(linkme.verdict).toBe('MONSTER');
+    expect(codes(linkme)).toEqual(['PACKAGE_DIR_SYMLINK']);
+  });
+
+  it('condemns symbolic links the ledger does not record, plain, scoped and nested', async () => {
+    await add('node_modules/host', 'host', '1.0.0');
+    await writeTree(path.join(work, 'elsewhere'), pkgTree('ghost', '1.0.0'));
+    await mkdir(path.join(fx.root, 'node_modules/@s'), { recursive: true });
+    await mkdir(path.join(fx.root, 'node_modules/host/node_modules'), { recursive: true });
+    await symlink(path.join(work, 'elsewhere'), path.join(fx.root, 'node_modules/ghost'));
+    await symlink(path.join(work, 'elsewhere'), path.join(fx.root, 'node_modules/@s/ghost'));
+    await symlink(path.join(work, 'elsewhere'), path.join(fx.root, 'node_modules/host/node_modules/ghost'));
+    const result = await run();
+    expect(result.verdict).toBe('MONSTER');
+    for (const id of ['node_modules/ghost', 'node_modules/@s/ghost', 'node_modules/host/node_modules/ghost']) {
+      expect(patient(result, id).verdict).toBe('MONSTER');
+      expect(codes(patient(result, id))).toContain('PACKAGE_DIR_SYMLINK');
+    }
+    expect(patient(result, 'node_modules/host').verdict).toBe('ALIVE');
+  });
+
+  it('leaves links the ledger records (workspaces, file: directories) alone', async () => {
+    fx.lock['packages/ws'] = { name: 'ws', version: '1.0.0' };
+    fx.lock['node_modules/ws'] = { resolved: 'packages/ws', link: true };
+    await writeTree(path.join(fx.root, 'packages/ws'), pkgTree('ws', '1.0.0'));
+    await mkdir(path.join(fx.root, 'node_modules'), { recursive: true });
+    await symlink('../packages/ws', path.join(fx.root, 'node_modules/ws'));
+    const result = await run();
+    expect(result.verdict).toBe('ALIVE');
+    expect(result.patients.map((p) => p.id)).not.toContain('node_modules/ws');
   });
 
   it('examines packages installed inside a workspace folder, and strays there', async () => {

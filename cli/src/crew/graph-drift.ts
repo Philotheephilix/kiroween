@@ -1,11 +1,14 @@
+import path from 'node:path';
+import { linkTarget } from '../disk.js';
 import type { ExamContext, Examiner, Finding } from '../types.js';
 import { bySeverity, defineExaminer, finding, printable, summaryOf } from './shared.js';
 import type { Examination } from './shared.js';
 
 /**
  * Graph-drift: does the installed graph match the ledger (stray limbs,
- * version drift, swapped identities)? A pure comparison of the ledger entry
- * with the installed package.json; it always examines. Requirement 4.
+ * version drift, swapped identities, package folders swapped for symbolic
+ * links)? A comparison of the ledger entry with the installed package.json
+ * (plus one lstat of the package folder); it always examines. Requirement 4.
  */
 
 const ORGAN = 'graph-drift' as const;
@@ -20,6 +23,20 @@ async function examineGraph(ctx: ExamContext): Promise<Examination> {
   const { patient } = ctx;
   const ledger = patient.ledger;
   const id = printable(patient.id);
+  // A package folder that is itself a symbolic link (read, never followed). Recorded links never get here.
+  const target = ledger?.link ? undefined : linkTarget(path.join(ctx.root, ...patient.id.split('/')));
+  if (target !== undefined) {
+    const recorded = ledger ? `the ledger records ${printable(ledger.name)}@${printable(ledger.version)} installed from ${printable(ledger.resolved ?? 'the registry')}` : 'the ledger does not record it';
+    return {
+      examined: true,
+      summary: `symbolic link to ${printable(target)}`,
+      findings: [
+        finding(ORGAN, 'PACKAGE_DIR_SYMLINK', `${id} is a symbolic link to ${printable(target)}, and ${recorded}`, {
+          detail: 'Node loads whatever the link points to; those bytes were not verified',
+        }),
+      ],
+    };
+  }
   if (!ledger) {
     return {
       examined: true,

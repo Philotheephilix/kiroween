@@ -204,6 +204,12 @@ const ENTRIES = {
     meaning: 'A package is on disk but not in the lockfile.',
     remedy: 'Something installed it outside npm. Remove it or reinstall with `npm ci`.',
   },
+  PACKAGE_DIR_SYMLINK: {
+    organ: 'graph-drift',
+    severity: 'critical',
+    meaning: 'The package folder in node_modules is a symbolic link the lockfile does not record. Node loads whatever it points to; Dependency Guard never follows links, so those bytes are unverified.',
+    remedy: `If you ran \`npm link\` on purpose, unlink it before scanning. Otherwise: ${REINSTALL}`,
+  },
   IDENTITY_SWAP: {
     organ: 'graph-drift',
     severity: 'critical',

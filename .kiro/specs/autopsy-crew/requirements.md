@@ -21,7 +21,7 @@ The autopsy crew is four independent examiners ("organs"). Each answers one ques
 **User story:** As a developer, I want to know if an install script was stitched into a package after publication, and what any altered code reaches for.
 
 1. WHEN the installed `package.json` declares a `preinstall`, `install` or `postinstall` script that the true body does not, or declares it differently, THE organ SHALL report `INSTALL_SCRIPT_ADDED` / `INSTALL_SCRIPT_CHANGED` (critical), quoting the script.
-2. WHEN `binding.gyp` exists on disk but not in the true body and no explicit install script exists, THE organ SHALL report `IMPLICIT_INSTALL_SCRIPT` (critical).
+2. WHEN a root `*.gyp` file exists on disk but not in the true body and no explicit install script exists, THE organ SHALL report `IMPLICIT_INSTALL_SCRIPT` (critical).
 3. WHEN the true body itself declares install scripts, THE organ SHALL report `INSTALL_SCRIPT_PUBLISHED` (info).
 4. WHEN code-like text that is altered or added contains lines reaching for secrets, processes, network, dynamic evaluation, hidden payloads, disk writes or credentials, THE organ SHALL report `SUSPICIOUS_CAPABILITY` (warn) quoting up to 5 lines.
 
@@ -41,6 +41,7 @@ The autopsy crew is four independent examiners ("organs"). Each answers one ques
 2. WHEN the installed package's name differs from the ledger's, THE organ SHALL report `IDENTITY_SWAP` (critical).
 3. WHEN the installed version differs from the ledger's, THE organ SHALL report `VERSION_DRIFT` (warn) and the body SHALL be checked against the version it claims.
 4. WHEN the ledger entry has no integrity, or resolves from git/file/http, THE organ SHALL report it (`NO_INTEGRITY_RECORDED` warn, `NON_REGISTRY_SOURCE` info, `INSECURE_RESOLVED` warn).
+5. WHEN a package folder in any `node_modules` is a symbolic link that the ledger does not record as a link, THE organ SHALL report `PACKAGE_DIR_SYMLINK` (critical) without following the link.
 
 ## Requirement 5: The vote
 1. AN organ SHALL vote `monster` if any of its findings is critical, otherwise `alive` if it examined the patient, otherwise `abstain`.

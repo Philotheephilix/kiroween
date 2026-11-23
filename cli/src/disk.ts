@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import { lstat, open, readdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -240,4 +240,46 @@ export function listInstalledPackages(root: string): string[] {
   };
   scan(path.join(path.resolve(root), 'node_modules'), 'node_modules');
   return ids.sort();
+}
+
+/**
+ * Symbolic links that sit where a package folder would (`node_modules/x`,
+ * `node_modules/@s/x`, a symlinked scope `node_modules/@s`, and the same inside
+ * nested node_modules of real packages), as POSIX ids relative to root, sorted.
+ * Links are listed, never followed.
+ */
+export function listLinkedPackages(root: string): string[] {
+  const ids: string[] = [];
+  const linksIn = (modules: string): Dirent[] => {
+    try {
+      return readdirSync(modules, { withFileTypes: true })
+        .filter((entry) => entry.isSymbolicLink() && !entry.name.startsWith('.'))
+        .sort(byName);
+    } catch {
+      return [];
+    }
+  };
+  const scan = (modules: string, prefix: string): void => {
+    for (const link of linksIn(modules)) ids.push(`${prefix}/${link.name}`);
+    for (const entry of realDirectories(modules)) {
+      const absolute = path.join(modules, entry.name);
+      if (entry.name.startsWith('@')) {
+        for (const link of linksIn(absolute)) ids.push(`${prefix}/${entry.name}/${link.name}`);
+        for (const scoped of realDirectories(absolute)) scan(path.join(absolute, scoped.name, 'node_modules'), `${prefix}/${entry.name}/${scoped.name}/node_modules`);
+      } else {
+        scan(path.join(absolute, 'node_modules'), `${prefix}/${entry.name}/node_modules`);
+      }
+    }
+  };
+  scan(path.join(path.resolve(root), 'node_modules'), 'node_modules');
+  return ids.sort();
+}
+
+/** The text of the symbolic link at `file` (not followed), or undefined if it is not a link. */
+export function linkTarget(file: string): string | undefined {
+  try {
+    return lstatSync(file).isSymbolicLink() ? readlinkSync(file) : undefined;
+  } catch {
+    return undefined;
+  }
 }

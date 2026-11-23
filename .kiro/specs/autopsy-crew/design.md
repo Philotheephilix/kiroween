@@ -56,7 +56,7 @@ export function lineDiffExcerpt(before: string, after: string, maxLines?: number
 | `INSTALL_SCRIPT_ADDED` | script-sniffer | critical | Lifecycle install script not in the true body |
 | `INSTALL_SCRIPT_CHANGED` | script-sniffer | critical | Lifecycle install script differs from the true body |
 | `INSTALL_SCRIPT_REMOVED` | script-sniffer | warn | Published install script removed |
-| `IMPLICIT_INSTALL_SCRIPT` | script-sniffer | critical | `binding.gyp` stitched in → npm would run node-gyp |
+| `IMPLICIT_INSTALL_SCRIPT` | script-sniffer | critical | a root `*.gyp` file stitched in → npm would run node-gyp |
 | `INSTALL_SCRIPT_PUBLISHED` | script-sniffer | info | True body declares install scripts |
 | `SUSPICIOUS_CAPABILITY` | script-sniffer | warn | Altered/added code reaches for secrets/network/processes… |
 | `MANIFEST_UNREADABLE` | script-sniffer | warn | Installed package.json missing or invalid |
@@ -72,6 +72,7 @@ export function lineDiffExcerpt(before: string, after: string, maxLines?: number
 | `ATTESTATION_UNAVAILABLE` | provenance | warn | Attestation URL advertised but unreadable |
 | `REGISTRY_UNREACHABLE` | provenance | warn | Network failure; organ abstains |
 | `STRAY_PACKAGE` | graph-drift | warn | On disk, not in ledger |
+| `PACKAGE_DIR_SYMLINK` | graph-drift | critical | Package folder is a symlink the ledger does not record as a link |
 | `IDENTITY_SWAP` | graph-drift | critical | Installed name ≠ ledger name |
 | `VERSION_DRIFT` | graph-drift | warn | Installed version ≠ ledger version |
 | `NO_INTEGRITY_RECORDED` | graph-drift | warn | Ledger entry lacks integrity |

@@ -236,6 +236,7 @@ async function examineProvenance(ctx: ExamContext): Promise<Examination> {
   if (!isRegistryPackage(ctx)) return { examined: false, summary: 'not a registry package: nothing to vouch for', findings: [] };
   const ledger = ctx.patient.ledger;
   if (ledger?.inBundle && !ledger.integrity) return { examined: false, summary: "bundled: vouched for by its parent's tarball", findings: [] };
+  if (!ledger && ctx.patient.version === '') return { examined: false, summary: 'claims no version: nothing to vouch for', findings: [] };
 
   const name = ctx.body?.name ?? ctx.patient.name;
   const version = ctx.body?.version ?? ctx.patient.version;

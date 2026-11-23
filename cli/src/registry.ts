@@ -3,7 +3,8 @@ import { USER_AGENT } from './version.js';
 
 /**
  * The registry client: version manifests, signing keys, attestations and
- * tarballs over global fetch. Every request is memoised by URL, at most
+ * tarballs over global fetch. JSON requests are memoised by URL; tarball
+ * downloads are shared only while in flight (callers own the bytes), at most
  * `maxConcurrent` are in flight, and 5xx / 429 / network failures are retried
  * with exponential backoff. HTTP 404 on a JSON endpoint yields undefined.
  */
@@ -159,6 +160,16 @@ export function createRegistryClient(opts: RegistryClientOptions = {}): Registry
     }
     return pending;
   };
+  /** Tarballs: concurrent callers share one download, but nothing is kept afterwards. */
+  const inFlight = new Map<string, Promise<Buffer>>();
+  const shared = (key: string, load: () => Promise<Buffer>): Promise<Buffer> => {
+    let pending = inFlight.get(key);
+    if (!pending) {
+      pending = load().finally(() => inFlight.delete(key));
+      inFlight.set(key, pending);
+    }
+    return pending;
+  };
 
   return {
     registryUrl,
@@ -202,7 +213,7 @@ export function createRegistryClient(opts: RegistryClientOptions = {}): Registry
     },
 
     tarball(url) {
-      return memoised(`tgz ${url}`, async () => {
+      return shared(url, async () => {
         assertHttpUrl(url);
         const answer = await get(url, '*/*');
         if (answer.status < 200 || answer.status > 299) throw new RegistryHttpError(answer.status, url);
