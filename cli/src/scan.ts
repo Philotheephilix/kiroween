@@ -1,9 +1,9 @@
-import { lstatSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { defaultCacheDir } from './cache.js';
+import { planCensus, workspaceFolders } from './census.js';
 import { CREW } from './crew/index.js';
-import { listInstalledPackages, listLinkedPackages, readInstalled } from './disk.js';
-import { nameFromPath, readLedger } from './lockfile.js';
+import { readInstalled, surveyNodeModules } from './disk.js';
+import { assertNpmInstall, nameFromPath, readLedger } from './lockfile.js';
 import { loadPatches } from './patches.js';
 import type { LoadedPatches } from './patches.js';
 import { bundledBody, locateBundle, reanimate, ReanimationError } from './reanimate.js';
@@ -35,6 +35,14 @@ import { VERSION } from './version.js';
  * Bundled dependencies (ledger `inBundle` without integrity) are examined but
  * never reanimated on their own: their true body is the matching subtree of
  * the bundling package's tarball, which the crew carves out through bodyOf().
+ * An `inBundle` flag no package above backs up (none bundles it, or the
+ * bundler's verified tarball lacks it) is a forgery: the patient is examined
+ * as an ordinary registry package and graph-drift reports BUNDLE_FORGED.
+ *
+ * Which entries are patients is decided by the node_modules census
+ * (disk.ts surveyNodeModules → census.ts planCensus): every entry of every
+ * node_modules tree Node can resolve from is a package, or an anomaly that
+ * graph-drift condemns.
  */
 
 export const DEFAULT_CONCURRENCY = 8;
@@ -60,27 +68,19 @@ function matchesOnly(id: string, name: string, only: readonly string[] | undefin
   return !only || only.length === 0 || only.includes(name) || only.includes(nameFromPath(id));
 }
 
+/** --only also selects an anomaly that impersonates a selected name ("is-number.js", ".bin/esbuild", "debug/node_modules"). */
+function selected(p: Patient, only: readonly string[] | undefined): boolean {
+  if (matchesOnly(p.id, p.name, only)) return true;
+  if (!p.anomaly || !only) return false;
+  const bare = p.name.replace(/\.(?:c?js|mjs|json|node)$/, '');
+  const last = bare.split('/').pop() ?? bare;
+  const owner = bare.replace(/\/node_modules$/, '');
+  return [bare, last, owner].some((n) => only.includes(n));
+}
+
 /** A bundled dependency with no integrity of its own: never reanimated standalone. */
 export function isBundled(entry: LedgerEntry | undefined): boolean {
   return entry?.inBundle === true && !entry.integrity;
-}
-
-/**
- * Req 1.1: one patient per installed package, ledger-recorded or stray, sorted
- * by id. `link` entries are skipped. `installed` is populated later.
- */
-export function planPatients(ledger: Ledger, installedIds: readonly string[], only?: readonly string[]): Patient[] {
-  const entries = new Map(ledger.entries.map((e) => [e.path, e]));
-  const patients: Patient[] = [];
-  for (const id of [...new Set(installedIds)].sort(compareText)) {
-    const entry = entries.get(id);
-    if (entry?.link) continue;
-    const patient: Patient = entry
-      ? { id, name: entry.name, version: entry.version, ledger: entry }
-      : { id, name: nameFromPath(id), version: '' };
-    if (matchesOnly(id, patient.name, only)) patients.push(patient);
-  }
-  return patients;
 }
 
 function absentReason(entry: LedgerEntry): AbsentPackage['reason'] {
@@ -90,67 +90,13 @@ function absentReason(entry: LedgerEntry): AbsentPackage['reason'] {
   return 'missing';
 }
 
-/** Req 1.2: ledger packages with nothing on disk, sorted by id. */
-export function planAbsent(ledger: Ledger, installedIds: readonly string[], only?: readonly string[]): AbsentPackage[] {
-  const installed = new Set(installedIds);
+/** Req 1.2: ledger packages with nothing on disk, sorted by id. `presentIds`: ledger paths found on disk in any form. */
+export function planAbsent(ledger: Ledger, presentIds: Iterable<string>, only?: readonly string[]): AbsentPackage[] {
+  const installed = new Set(presentIds);
   return ledger.entries
     .filter((e) => isModulePath(e.path) && !e.link && !installed.has(e.path) && matchesOnly(e.path, e.name, only))
     .map((e) => ({ id: e.path, name: e.name, version: e.version, reason: absentReason(e) }))
     .sort((a, b) => compareText(a.id, b.id));
-}
-
-function lstatOrUndefined(file: string): ReturnType<typeof lstatSync> | undefined {
-  try {
-    return lstatSync(file);
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Something Node could load from: a real directory holding more than a nested
- * node_modules/, or a symbolic link (never followed; the package is then
- * examined as not readable, which makes it UNKNOWN rather than absent).
- */
-function occupied(dir: string): boolean {
-  const stat = lstatOrUndefined(dir);
-  if (stat?.isSymbolicLink()) return true;
-  if (!stat?.isDirectory()) return false;
-  try {
-    return readdirSync(dir).some((name) => name !== 'node_modules');
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Every installed package id: what disk.ts lists under the root's and each
- * workspace's node_modules (a directory with a package.json), plus ledger
- * packages whose folder lost its package.json or was swapped for a symlink:
- * Node can still load those, so they must not pass as absent.
- */
-export function findInstalled(ledger: Ledger): string[] {
-  const root = ledger.root;
-  const ids = new Set(listInstalledPackages(root));
-  for (const entry of ledger.entries) {
-    if (isModulePath(entry.path) || entry.link || !isSafeRelative(entry.path)) continue;
-    // A workspace source folder: its own node_modules holds installed packages too.
-    for (const id of listInstalledPackages(path.join(root, ...entry.path.split('/')))) ids.add(`${entry.path}/${id}`);
-  }
-  for (const entry of ledger.entries) {
-    if (ids.has(entry.path) || entry.link || !isModulePath(entry.path) || !isSafeRelative(entry.path)) continue;
-    if (occupied(path.join(root, ...entry.path.split('/')))) ids.add(entry.path);
-  }
-  // Symbolic links the ledger does not record as links: Node loads through them, so they are
-  // patients (graph-drift condemns them). Recorded links (workspaces, npm link --save) are not.
-  const links = new Set(ledger.entries.filter((e) => e.link).map((e) => e.path));
-  const linked = [...listLinkedPackages(root)];
-  for (const entry of ledger.entries) {
-    if (isModulePath(entry.path) || entry.link || !isSafeRelative(entry.path)) continue;
-    for (const id of listLinkedPackages(path.join(root, ...entry.path.split('/')))) linked.push(`${entry.path}/${id}`);
-  }
-  for (const id of linked) if (!links.has(id)) ids.add(id);
-  return [...ids].sort(compareText);
 }
 
 // ───────────────────────────── reanimation targets ─────────────────────────────
@@ -267,6 +213,8 @@ interface Lab {
   entries: Map<string, LedgerEntry>;
   /** Every installed package (examined or not), by id. */
   known: Map<string, Patient>;
+  /** Link id → id of the patient Node reaches through it (npm's linked-strategy store links). */
+  links: Map<string, string>;
   store: BodyStore;
   targets: Map<string, ReanimateTarget>;
   reads: Map<string, Promise<Patient>>;
@@ -276,6 +224,7 @@ interface Lab {
 function ensureInstalled(lab: Lab, id: string): Promise<Patient> | undefined {
   const patient = lab.known.get(id);
   if (!patient) return undefined;
+  if (patient.anomaly) return Promise.resolve(patient);
   let read = lab.reads.get(id);
   if (!read) {
     read = readInstalled(path.join(lab.root, ...id.split('/'))).then((installed) => {
@@ -291,14 +240,19 @@ function ensureInstalled(lab: Lab, id: string): Promise<Patient> | undefined {
   return read;
 }
 
-/** The store key of a patient's own body; undefined for bundled packages and strays that claim no version. */
+/** The store key of a patient's own body; undefined for bundled packages, anomalies and strays that claim no version. */
 function keyFor(lab: Lab, patient: Patient): string | undefined {
-  if (isBundled(patient.ledger)) return undefined;
+  if (patient.anomaly || isBundled(patient.ledger)) return undefined;
   if (!patient.ledger && patient.version === '') return undefined;
   const target = reanimationTarget(patient);
   const key = targetKey(target);
   lab.targets.set(key, target);
   return key;
+}
+
+/** The ledger entry of the patient at `id` (lookups by install path, so store-linked packages resolve too). */
+function entryAtId(lab: Lab, id: string): LedgerEntry | undefined {
+  return lab.known.get(id)?.ledger;
 }
 
 /** Ids of the folders a package is nested in, outermost first. */
@@ -359,7 +313,7 @@ function session(
     const patient = await ensureInstalled(lab, id);
     if (!patient) return undefined;
     if (isBundled(patient.ledger)) {
-      const bundle = locateBundle(id, (p) => lab.entries.get(p));
+      const bundle = locateBundle(id, (p) => entryAtId(lab, p));
       const bundler = bundle && (await bodyOf(bundle.bundler));
       return bundle && bundler ? bundledBody(bundler, bundle.subpath, { name: patient.name, version: patient.version }) : undefined;
     }
@@ -382,8 +336,8 @@ async function examine(lab: Lab, patient: Patient, planned: readonly string[], e
       bodyOf: visit.bodyOf,
       publishedBody: visit.publishedBody,
       resolveDependency: (fromId, dep) => {
-        const id = resolveId((candidate) => lab.known.has(candidate), fromId, dep);
-        return id === undefined ? undefined : lab.known.get(id);
+        const id = resolveId((candidate) => lab.known.has(candidate) || lab.links.has(candidate), fromId, dep);
+        return id === undefined ? undefined : lab.known.get(lab.links.get(id) ?? id);
       },
       patches: lab.patches.forPatient(patient.id),
     };
@@ -433,20 +387,55 @@ function concurrencyOf(value: number | undefined): number {
   return value;
 }
 
-/** Runs the whole autopsy. Throws LedgerError when the lockfile is missing or unusable. */
+/**
+ * A bundled patient whose bundler's verified tarball does not carry it was
+ * never bundled: the `inBundle` flag is forged. It is examined as an ordinary
+ * registry package instead (decided before the crew starts, so every organ
+ * and every bodyOf() sees the same identity).
+ */
+async function unmaskForgedBundles(lab: Lab, patients: readonly Patient[], concurrency: number): Promise<string[]> {
+  const bundled = patients
+    .map((p) => ({ p, bundle: isBundled(p.ledger) ? locateBundle(p.id, (id) => entryAtId(lab, id)) : undefined }))
+    .filter((x): x is { p: Patient; bundle: { bundler: string; subpath: string } } => x.bundle !== undefined);
+  const keys = new Map<string, string>();
+  for (const { bundle } of bundled) {
+    const bundler = lab.known.get(bundle.bundler);
+    const key = bundler && keyFor(lab, bundler);
+    if (key !== undefined) keys.set(bundle.bundler, key);
+  }
+  const held = [...new Set(keys.values())].sort(compareText);
+  held.forEach((key) => lab.store.hold(key));
+  const bodies = new Map<string, Body | undefined>();
+  await pool(held, concurrency, async (key) => {
+    const outcome = await lab.store.get(key);
+    bodies.set(key, 'body' in outcome ? outcome.body : undefined);
+  });
+  for (const { p, bundle } of bundled) {
+    const key = keys.get(bundle.bundler);
+    const body = key === undefined ? undefined : bodies.get(key);
+    if (!body || body.files.has(`${bundle.subpath}/package.json`) || !p.ledger) continue;
+    const { inBundle: _forged, ...plain } = p.ledger;
+    p.ledger = plain;
+    p.forgedBundle = true;
+  }
+  return held;
+}
+
+/** Runs the whole autopsy. Throws LedgerError when the lockfile is missing or unusable, or node_modules is not npm's. */
 export async function scan(opts: ScanOptions): Promise<ScanResult> {
   const startedAt = Date.now();
   const concurrency = concurrencyOf(opts.concurrency);
+  assertNpmInstall(opts.dir);
   const ledger = readLedger(opts.dir);
   const offline = opts.offline === true;
   const registry = offline ? null : (opts.registryClient ?? createRegistryClient({ registry: opts.registry ?? defaultRegistry() }));
   const emit = (event: ScanEvent): void => opts.onEvent?.(event);
 
-  const installedIds = findInstalled(ledger);
+  const plan = planCensus(ledger, surveyNodeModules(ledger.root, workspaceFolders(ledger)));
   const entries = new Map(ledger.entries.map((e) => [e.path, e]));
-  const known = new Map(planPatients(ledger, installedIds).map((p) => [p.id, p]));
-  const patients = planPatients(ledger, installedIds, opts.only).map((p) => known.get(p.id) as Patient);
-  const absent = planAbsent(ledger, installedIds, opts.only);
+  const known = new Map(plan.patients.map((p) => [p.id, p]));
+  const patients = plan.patients.filter((p) => selected(p, opts.only));
+  const absent = planAbsent(ledger, plan.present, opts.only);
 
   const lab: Lab = {
     root: ledger.root,
@@ -455,6 +444,7 @@ export async function scan(opts: ScanOptions): Promise<ScanResult> {
     patches: loadPatches(ledger.root),
     entries,
     known,
+    links: plan.links,
     targets: new Map(),
     reads: new Map(),
     store: new BodyStore(async (key) => {
@@ -474,8 +464,10 @@ export async function scan(opts: ScanOptions): Promise<ScanResult> {
   const toRead = new Set(patients.map((p) => p.id));
   for (const p of patients) if (isBundled(p.ledger)) ancestorIds(p.id).forEach((id) => toRead.add(id));
   await pool([...toRead].sort(compareText), concurrency, async (id) => ensureInstalled(lab, id));
+  const bundlers = await unmaskForgedBundles(lab, patients, concurrency);
   const planned = patients.map((p) => plannedKeys(lab, p));
   for (const keys of planned) keys.forEach((key) => lab.store.hold(key));
+  bundlers.forEach((key) => lab.store.release(key));
 
   const results = await pool(
     patients.map((p, i) => ({ p, keys: planned[i] ?? [] })),

@@ -70,21 +70,170 @@ export function publishedInstallScripts(
 
 // ───────────────────────────── file kinds ─────────────────────────────
 
-const CODE_EXTENSIONS = new Set([
-  'js', 'cjs', 'mjs', 'jsx', 'ts', 'tsx', 'mts', 'cts', 'vue', 'svelte', 'coffee',
-  'node', 'wasm', 'exe', 'dll', 'so', 'dylib',
-  'sh', 'bash', 'zsh', 'fish', 'cmd', 'bat', 'ps1', 'vbs', 'py', 'pl', 'rb', 'php',
-  'gyp', 'gypi',
+/** Sources that Node, a bundler or a test runner load as JavaScript. */
+const SCRIPT_EXTENSIONS = new Set(['js', 'cjs', 'mjs', 'jsx', 'ts', 'tsx', 'mts', 'cts', 'vue', 'svelte', 'coffee']);
+/** Native code: addons, shared libraries, executables, WebAssembly. */
+const NATIVE_EXTENSIONS = new Set(['node', 'wasm', 'exe', 'dll', 'so', 'dylib']);
+/** Code run by a shell, an interpreter or a build tool. */
+const TOOL_CODE_EXTENSIONS = new Set(['sh', 'bash', 'zsh', 'fish', 'cmd', 'bat', 'ps1', 'vbs', 'py', 'pl', 'rb', 'php', 'gyp', 'gypi']);
+
+/**
+ * Kinds nothing loads as code unless it names them explicitly: documentation,
+ * images, fonts, styles, type declarations, source maps and plain data. The
+ * only additions byte-diff treats as data (FILE_ADDED_DATA); every other
+ * added file is judged as code. `json` counts only when it is not a
+ * package.json and shares no stem with a published module (see resolutionShadow).
+ */
+const INERT_EXTENSIONS = new Set([
+  'md', 'markdown', 'txt', 'text', 'rst', 'adoc', 'pdf', 'log',
+  'map', 'flow',
+  'png', 'jpg', 'jpeg', 'gif', 'svg', 'ico', 'webp', 'bmp', 'avif', 'tif', 'tiff',
+  'woff', 'woff2', 'ttf', 'otf', 'eot',
+  'css', 'scss', 'sass', 'less', 'styl', 'html', 'htm',
+  'json', 'yml', 'yaml', 'toml', 'csv', 'tsv', 'xml', 'ini', 'cfg',
 ]);
+/** Files operating systems drop into folders someone browsed. */
+const INERT_NAMES = new Set(['.ds_store', 'thumbs.db', 'desktop.ini']);
+/** LICENSE-MIT, README.ko, CHANGELOG.old…: documentation by name, whatever the extension says. */
+const DOC_NAME = /^(?:licen[cs]e|readme|changelog|changes|history|authors|contributors|notice|copying|patents|security|contributing)[.-]/i;
+
+function baseName(file: string): string {
+  return posix.basename(file).toLowerCase();
+}
+
+/** The lowercase extension without its dot; '' for extension-less names and bare dotfiles. */
+function extensionOf(base: string): string {
+  const dot = base.lastIndexOf('.');
+  return dot <= 0 ? '' : base.slice(dot + 1);
+}
+
+function isDeclarationFile(base: string): boolean {
+  return /\.d\.[cm]?ts$/.test(base);
+}
+
+/** JavaScript-family source by name: what Node's loaders, bundlers and directory loaders pick up. Type declarations excluded. */
+export function isScriptFile(file: string): boolean {
+  const base = baseName(file);
+  return !isDeclarationFile(base) && SCRIPT_EXTENSIONS.has(extensionOf(base));
+}
+
+/** A native addon, shared library, executable or WebAssembly module, by name. */
+export function isNativeFile(file: string): boolean {
+  const base = baseName(file);
+  return /\.so(\.\d+)+$/.test(base) || NATIVE_EXTENSIONS.has(extensionOf(base));
+}
 
 /** Would Node, a bundler, a shell or a native loader treat this path as code? */
 export function isCodeLike(file: string): boolean {
-  const base = posix.basename(file).toLowerCase();
-  if (/\.d\.[cm]?ts$/.test(base)) return false; // type declarations never run
-  if (/\.so(\.\d+)+$/.test(base)) return true; // versioned shared objects
-  const dot = base.lastIndexOf('.');
-  if (dot <= 0) return false;
-  return CODE_EXTENSIONS.has(base.slice(dot + 1));
+  const base = baseName(file);
+  return isScriptFile(file) || isNativeFile(file) || TOOL_CODE_EXTENSIONS.has(extensionOf(base));
+}
+
+/** An extension-less name that is not a dotfile: Node's require('./x') tries exactly this path first. */
+export function isBareFile(file: string): boolean {
+  const base = posix.basename(file);
+  return !base.startsWith('.') && !base.includes('.');
+}
+
+/** A package.json at any depth: Node reads main, exports, imports and type from every one of them. */
+export function isManifestFile(file: string): boolean {
+  return posix.basename(file) === 'package.json';
+}
+
+/** Python's bytecode cache of a published module: `__pycache__/x.cpython-313.pyc` (or `x.pyc`) beside a published `x.py`. */
+export function isPythonCacheOf(file: string, published: { has(file: string): boolean }): boolean {
+  const parts = file.split('/');
+  const base = parts.pop() ?? '';
+  if (!/\.py[co]$/i.test(base)) return false;
+  let module = base.replace(/\.py[co]$/i, '');
+  if (parts.at(-1) === '__pycache__') {
+    parts.pop();
+    module = module.split('.')[0] ?? module;
+  }
+  return module !== '' && published.has([...parts, `${module}.py`].join('/'));
+}
+
+/**
+ * Is an added file one of the inert kinds (by name)? Dotfiles without an
+ * extension (.DS_Store, .gitignore, .eslintcache) count as inert: Node never
+ * resolves them unless asked for them by name, and resolutionShadow catches
+ * the names it would resolve.
+ */
+export function isInertFile(file: string): boolean {
+  const base = baseName(file);
+  if (isDeclarationFile(base) || INERT_NAMES.has(base)) return true;
+  if (isCodeLike(file)) return false;
+  if (base.startsWith('.') && !base.slice(1).includes('.')) return true;
+  if (DOC_NAME.test(base)) return true;
+  return INERT_EXTENSIONS.has(extensionOf(base));
+}
+
+/** The layout of a true body, as Node's resolver and native loaders see it. */
+export interface PublishedShape {
+  /** Every published file path. */
+  files: { has(file: string): boolean };
+  /** Every directory that holds a published file, at any depth ('' for the root). */
+  dirs: Set<string>;
+  /** Directories that hold a published native binary (prebuilds/linux-x64, vendor…). */
+  nativeDirs: Set<string>;
+}
+
+/** Extensions Node's CommonJS resolver appends to a request, in order. */
+const RESOLVED_EXTENSIONS = ['.js', '.json', '.node'] as const;
+
+export function dirOf(file: string): string {
+  const at = file.lastIndexOf('/');
+  return at === -1 ? '' : file.slice(0, at);
+}
+
+export function publishedShape(files: Map<string, unknown>): PublishedShape {
+  const dirs = new Set<string>(['']);
+  const nativeDirs = new Set<string>();
+  for (const file of files.keys()) {
+    for (let at = file.indexOf('/'); at !== -1; at = file.indexOf('/', at + 1)) dirs.add(file.slice(0, at));
+    if (isNativeFile(file)) nativeDirs.add(dirOf(file));
+  }
+  return { files, dirs, nativeDirs };
+}
+
+/**
+ * Why Node would load an added file in place of, or on the way to, published
+ * code; undefined when it would not. Covers:
+ *  - a file inside a folder that replaced a published file (`index.js/index.js`);
+ *  - a file under `<dir>/node_modules/` where `<dir>` holds published code, which
+ *    Node searches first for that code's dependencies;
+ *  - a file answering a request published code makes: Node's CommonJS resolver
+ *    tries `x`, `x.js`, `x.json`, `x.node`, then the folder `x/`, so an
+ *    extension-less `src/common` beats the published `src/common.js`, a `full.js`
+ *    beats the published `full/index.js`, and a `.json` sharing a stem with a
+ *    published module is never plain data.
+ */
+export function resolutionShadow(file: string, shape: PublishedShape): string | undefined {
+  const parts = file.split('/');
+  for (let i = 1; i < parts.length; i++) {
+    const dir = parts.slice(0, i).join('/');
+    if (shape.files.has(dir)) return `it sits in ${dir}/, a folder that replaced the published file ${dir}`;
+  }
+  for (let i = 1; i < parts.length - 1; i++) {
+    if (parts[i] !== 'node_modules') continue;
+    const owner = parts.slice(0, i).join('/');
+    if (shape.dirs.has(owner)) return `it sits in ${owner}/node_modules/, where Node looks first for the dependencies of the published code in ${owner}/`;
+  }
+  // The published answer to require('./request'), in resolution order: 1 = request.js … 3 = request.node, 4 = request/.
+  const published = (request: string): { rank: number; what: string } | undefined => {
+    for (const [i, ext] of RESOLVED_EXTENSIONS.entries()) if (shape.files.has(`${request}${ext}`)) return { rank: i + 1, what: `the published ${request}${ext}` };
+    return shape.dirs.has(request) ? { rank: 4, what: `the published folder ${request}/` } : undefined;
+  };
+  const exact = published(file);
+  if (exact) return `require('./${file}') loads it before ${exact.what}`;
+  for (const [i, ext] of RESOLVED_EXTENSIONS.entries()) {
+    if (!file.endsWith(ext) || file.length === ext.length) continue;
+    const request = file.slice(0, -ext.length);
+    const answer = published(request);
+    if (!answer) continue;
+    return answer.rank > i + 1 ? `require('./${request}') loads it before ${answer.what}` : `it answers require('./${request}') next to ${answer.what}`;
+  }
+  return undefined;
 }
 
 /** Content sniff for code with an unhelpful name: hashbang scripts and native executables. */
@@ -113,6 +262,37 @@ export function isProbablyText(buf: Buffer): boolean {
 export const EVIDENCE_LINE_MAX = 160;
 /** Beyond this edit distance diffs fall back to a multiset comparison (deterministic, unlike a timeout). */
 const MAX_EDIT_LENGTH = 1000;
+
+/**
+ * Evidence stays bounded: no line diff, JSON comparison or excerpt for a file
+ * above either limit (the verdict never needs one: it comes from fingerprints).
+ */
+export const DIFF_MAX_BYTES = 1024 * 1024;
+export const DIFF_MAX_LINES = 20_000;
+/** Explanations (patch-package, npm's shebang fix) and content sniffs never read a file larger than this. */
+export const READ_MAX_BYTES = 32 * 1024 * 1024;
+
+/** Number of lines in a buffer, counted without decoding it. */
+export function lineCount(buf: Buffer): number {
+  if (buf.length === 0) return 0;
+  let n = 0;
+  for (let at = buf.indexOf(0x0a); at !== -1; at = buf.indexOf(0x0a, at + 1)) n++;
+  return buf[buf.length - 1] === 0x0a ? n : n + 1;
+}
+
+/** Why a text is too large for a line diff, or undefined when it is small enough. */
+export function tooLargeToDiff(...bufs: Buffer[]): string | undefined {
+  const bytes = Math.max(...bufs.map((b) => b.length));
+  if (bytes > DIFF_MAX_BYTES) return `file too large (${bytes} bytes)`;
+  const lines = Math.max(...bufs.map(lineCount));
+  if (lines > DIFF_MAX_LINES) return `file too large (${lines} lines)`;
+  return undefined;
+}
+
+/** Cut a text to `max` characters, marking the cut. */
+export function clipText(text: string, max = 2000): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
 
 /** C0/C1 controls (except tab), bidi marks/overrides/isolates, line separators and BOM. */
 const UNPRINTABLE = new RegExp('[\\u0000-\\u0008\\u000a-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069\\ufeff]', 'g');
@@ -243,28 +423,130 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function walkJson(a: unknown, b: unknown, path: string, out: JsonChange[]): void {
-  if (isPlainObject(a) && isPlainObject(b)) {
+/** Nesting depth below which jsonChanges stops naming keys and compares whole values. */
+const JSON_WALK_DEPTH = 32;
+/** Values compared node by node before jsonEqual gives up (a hostile file can be 10 000 levels deep or a million keys wide). */
+const JSON_EQUAL_BUDGET = 200_000;
+/** JSON changes kept for the excerpt; the rest are only counted. */
+const JSON_CHANGES_KEPT = 64;
+
+/**
+ * Structural equality of two JSON.parse results, iterative (no recursion, so
+ * no stack overflow at any depth), key order ignored. Undefined when the
+ * values are too large to compare within the budget.
+ */
+export function jsonEqual(a: unknown, b: unknown, budget = JSON_EQUAL_BUDGET): boolean | undefined {
+  const stack: [unknown, unknown][] = [[a, b]];
+  let steps = 0;
+  while (stack.length > 0) {
+    if (++steps > budget) return undefined;
+    const [x, y] = stack.pop() as [unknown, unknown];
+    if (x === y) continue;
+    if (Array.isArray(x) || Array.isArray(y)) {
+      if (!Array.isArray(x) || !Array.isArray(y) || x.length !== y.length) return false;
+      for (let i = 0; i < x.length; i++) stack.push([x[i], y[i]]);
+      continue;
+    }
+    if (!isPlainObject(x) || !isPlainObject(y)) return false;
+    const keys = Object.keys(x);
+    if (keys.length !== Object.keys(y).length) return false;
+    for (const key of keys) {
+      if (!Object.hasOwn(y, key)) return false;
+      stack.push([x[key], y[key]]);
+    }
+  }
+  return true;
+}
+
+/**
+ * JSON text of a JSON.parse result, at most `max` characters, built
+ * iteratively: safe for values of any depth or size (JSON.stringify overflows
+ * the stack on deep values).
+ */
+export function jsonPreview(value: unknown, max = EVIDENCE_LINE_MAX): string {
+  interface Frame {
+    close: string;
+    keys: string[] | undefined;
+    holder: unknown[] | Record<string, unknown>;
+    next: number;
+  }
+  const frames: Frame[] = [];
+  let out = '';
+  let pending: { value: unknown } | undefined = { value };
+  while (out.length <= max) {
+    if (pending) {
+      const v = pending.value;
+      pending = undefined;
+      if (Array.isArray(v)) {
+        out += '[';
+        frames.push({ close: ']', keys: undefined, holder: v, next: 0 });
+      } else if (isPlainObject(v)) {
+        out += '{';
+        frames.push({ close: '}', keys: Object.keys(v), holder: v, next: 0 });
+      } else {
+        out += typeof v === 'string' ? JSON.stringify(v.length > max ? v.slice(0, max + 1) : v) : (JSON.stringify(v) ?? 'null');
+      }
+      continue;
+    }
+    const top = frames.at(-1);
+    if (!top) break;
+    const size = top.keys ? top.keys.length : (top.holder as unknown[]).length;
+    if (top.next >= size) {
+      out += top.close;
+      frames.pop();
+      continue;
+    }
+    if (top.next > 0) out += ',';
+    if (top.keys) {
+      const key = top.keys[top.next] as string;
+      out += `${JSON.stringify(key.length > max ? key.slice(0, max + 1) : key)}:`;
+      pending = { value: (top.holder as Record<string, unknown>)[key] };
+    } else {
+      pending = { value: (top.holder as unknown[])[top.next] };
+    }
+    top.next++;
+  }
+  return out.length > max ? `${out.slice(0, max - 1)}…` : out;
+}
+
+interface JsonWalk {
+  kept: JsonChange[];
+  added: Set<string>;
+  removed: Set<string>;
+  total: number;
+}
+
+function recordJsonChange(walk: JsonWalk, change: JsonChange): void {
+  walk.total++;
+  (change.op === '+' ? walk.added : walk.removed).add(change.path);
+  if (walk.kept.length < JSON_CHANGES_KEPT) walk.kept.push(change);
+}
+
+/** Key-level walk, recursing only through objects and only JSON_WALK_DEPTH deep; deeper values are compared whole. */
+function walkJson(a: unknown, b: unknown, path: string, depth: number, walk: JsonWalk): void {
+  if (isPlainObject(a) && isPlainObject(b) && depth < JSON_WALK_DEPTH) {
     for (const key of [...new Set([...Object.keys(a), ...Object.keys(b)])].sort()) {
-      const segment = /^[A-Za-z_$][\w$-]*$/.test(key) ? key : JSON.stringify(key);
+      const segment = /^[A-Za-z_$][\w$-]*$/.test(key) ? key : JSON.stringify(clipText(key, EVIDENCE_LINE_MAX));
       const at = path === '' ? segment : `${path}.${segment}`;
-      if (!Object.hasOwn(b, key)) out.push({ op: '-', path: at, value: a[key] });
-      else if (!Object.hasOwn(a, key)) out.push({ op: '+', path: at, value: b[key] });
-      else walkJson(a[key], b[key], at, out);
+      if (!Object.hasOwn(b, key)) recordJsonChange(walk, { op: '-', path: at, value: a[key] });
+      else if (!Object.hasOwn(a, key)) recordJsonChange(walk, { op: '+', path: at, value: b[key] });
+      else walkJson(a[key], b[key], at, depth + 1, walk);
     }
     return;
   }
-  if (JSON.stringify(a) === JSON.stringify(b)) return;
+  if (jsonEqual(a, b) === true) return;
   const at = path === '' ? '(root)' : path;
-  out.push({ op: '-', path: at, value: a }, { op: '+', path: at, value: b });
+  recordJsonChange(walk, { op: '-', path: at, value: a });
+  recordJsonChange(walk, { op: '+', path: at, value: b });
 }
 
 /**
  * Key-level changes between two JSON texts (as JSON.parse sees them, so
  * duplicate keys resolve the way npm reads them). Undefined when either side
- * is not JSON.
+ * is not JSON. Bounded at any depth or width: `changes` keeps the first 64,
+ * `count` counts them all.
  */
-export function jsonChanges(before: string, after: string, maxLines = 12): { changes: JsonChange[]; summary: string; excerpt: string } | undefined {
+export function jsonChanges(before: string, after: string, maxLines = 12): { changes: JsonChange[]; count: number; summary: string; excerpt: string } | undefined {
   let a: unknown;
   let b: unknown;
   try {
@@ -273,22 +555,21 @@ export function jsonChanges(before: string, after: string, maxLines = 12): { cha
   } catch {
     return undefined;
   }
-  const changes: JsonChange[] = [];
-  walkJson(a, b, '', changes);
-  const removedPaths = new Set(changes.filter((c) => c.op === '-').map((c) => c.path));
-  const addedPaths = new Set(changes.filter((c) => c.op === '+').map((c) => c.path));
-  const changed = [...addedPaths].filter((p) => removedPaths.has(p)).length;
+  const walk: JsonWalk = { kept: [], added: new Set(), removed: new Set(), total: 0 };
+  walkJson(a, b, '', 0, walk);
+  const changed = [...walk.added].filter((p) => walk.removed.has(p)).length;
   const parts = [
-    addedPaths.size - changed > 0 ? `${plural(addedPaths.size - changed, 'key')} added` : '',
-    removedPaths.size - changed > 0 ? `${plural(removedPaths.size - changed, 'key')} removed` : '',
+    walk.added.size - changed > 0 ? `${plural(walk.added.size - changed, 'key')} added` : '',
+    walk.removed.size - changed > 0 ? `${plural(walk.removed.size - changed, 'key')} removed` : '',
     changed > 0 ? `${plural(changed, 'value')} changed` : '',
   ].filter((p) => p !== '');
   const limit = Math.max(1, maxLines);
-  const shown = changes.length > limit ? changes.slice(0, limit - 1) : changes;
-  const lines = shown.map((c) => evidenceLine(`${c.op} `, `${c.path}: ${JSON.stringify(c.value)}`));
-  if (changes.length > shown.length) lines.push(`… ${changes.length - shown.length} more changed values`);
+  const shown = walk.total > limit ? walk.kept.slice(0, limit - 1) : walk.kept;
+  const lines = shown.map((c) => evidenceLine(`${c.op} `, `${clipText(c.path, EVIDENCE_LINE_MAX)}: ${jsonPreview(c.value)}`));
+  if (walk.total > shown.length) lines.push(`… ${walk.total - shown.length} more changed values`);
   return {
-    changes,
+    changes: walk.kept,
+    count: walk.total,
     summary: parts.length > 0 ? parts.join(', ') : 'formatting only',
     excerpt: lines.length > 0 ? lines.join('\n') : 'same JSON, different bytes (whitespace or key order)',
   };
@@ -302,6 +583,19 @@ export function addedFileExcerpt(text: string, maxLines = 12): string {
   const out = shown.map((l) => evidenceLine('+ ', l));
   if (lines.length > shown.length) out.push(`… ${lines.length - shown.length} more lines`);
   return out.join('\n');
+}
+
+/**
+ * The lines `after` adds to `before` (undefined or binary: every line), at a
+ * bounded cost: a line diff within the diff limits, a linear multiset
+ * comparison above them. Callers cap the sizes they read (READ_MAX_BYTES).
+ */
+export function addedLines(before: Buffer | undefined, after: Buffer): ChangedLine[] {
+  const text = after.toString('utf8');
+  if (!before || !isProbablyText(before)) return allLinesAdded(text);
+  const old = before.toString('utf8');
+  const lines = tooLargeToDiff(before, after) ? multisetChanges(old, text) : changedLines(old, text);
+  return lines.filter((l) => l.op === '+');
 }
 
 /** All lines of a text as added lines (for files that did not exist in the true body). */

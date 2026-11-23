@@ -199,91 +199,205 @@ export async function readInstalled(dir: string): Promise<InstalledBody | undefi
   return body;
 }
 
-function lstatOrUndefined(file: string): ReturnType<typeof lstatSync> | undefined {
+/** Reads and parses `<dir>/package.json` without following a link at the last step; undefined if missing or unparseable. */
+export function readManifest(dir: string): PackageManifest | undefined {
+  const bytes = readInside(path.resolve(dir), 'package.json');
+  return bytes ? parseManifest(bytes) : undefined;
+}
+
+// ───────────────────────────── the node_modules census ─────────────────────────────
+
+/**
+ * What one entry of a node_modules tree is, as seen without following links:
+ *  - `package`: a real directory holding an entry named package.json;
+ *  - `directory`: a real directory without package.json that holds more than a
+ *    nested node_modules (Node still loads its index.js);
+ *  - `file` / `special`: a regular file, or a FIFO, socket or device, sitting
+ *    directly in a node_modules or scope folder (require('x') tries x, x.js,
+ *    x.json and x.node there before the folder x/);
+ *  - `symlink`: a symbolic link where a package folder would be;
+ *  - `folder-link`: a scope folder, a package's own node_modules folder, a
+ *    store entry's node_modules or a .bin folder that is a symbolic link;
+ *  - `bin`: one entry of a node_modules/.bin folder.
+ */
+export type CensusKind = 'package' | 'directory' | 'file' | 'special' | 'symlink' | 'folder-link' | 'bin';
+
+export interface CensusEntry {
+  /** POSIX path relative to the project root, e.g. "node_modules/@s/x" or "node_modules/.bin/tsc". */
+  id: string;
+  kind: CensusKind;
+  /** The text of a symbolic link (symlink, folder-link, and bin entries that are links). Never followed. */
+  link?: string;
+  /** `directory`: the non-dot names it holds besides node_modules, sorted. */
+  holds?: string[];
+  /** `bin` entries that are not links: what they are instead. */
+  what?: 'file' | 'directory' | 'special';
+}
+
+function readdirSorted(dir: string): Dirent[] | undefined {
   try {
-    return lstatSync(file);
+    return readdirSync(dir, { withFileTypes: true }).sort(byName);
   } catch {
     return undefined;
   }
 }
 
-function realDirectories(dir: string): Dirent[] {
+function readlinkOrEmpty(file: string): string {
   try {
-    return readdirSync(dir, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
-      .sort(byName);
+    return readlinkSync(file);
   } catch {
-    return [];
+    return '';
   }
 }
 
+/** Is every component of `rel` (POSIX, under `base`) a real directory, never a link? */
+function realDirectoryChain(base: string, rel: string): boolean {
+  let current = base;
+  for (const segment of rel.split('/')) {
+    current = path.join(current, segment);
+    try {
+      if (!lstatSync(current).isDirectory()) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
- * Every installed package under `<root>/node_modules`, scoped and nested, as
- * POSIX ids relative to root ("node_modules/a/node_modules/@s/b"), sorted.
- * Dot-entries and symbolic links (workspace links) are skipped; a directory
- * is a package iff it contains an entry named package.json.
+ * The census: every entry of every node_modules tree Node can resolve from,
+ * as POSIX ids relative to `root`, sorted. The trees are `<root>/node_modules`,
+ * `<tree>/node_modules` for each folder in `trees` (workspace folders, reached
+ * only through real directories), the own node_modules of every package
+ * folder at any depth (scoped ones included), and, for npm's linked install
+ * strategy, `node_modules/.store/<key>/node_modules` of every store entry and
+ * `node_modules/.store/node_modules`. A folder without package.json is
+ * descended into as well, since Node resolves from its node_modules too.
+ *
+ * Read-only and link-free: links are recorded with their text, never followed
+ * (only `<root>/node_modules` itself is opened as given). Dot entries other
+ * than `.bin` and the root's `.store` are not listed (`.package-lock.json`,
+ * `.cache`, `.vite`, generated `.prisma`); neither are dot entries of scope and
+ * .bin folders. On Windows, npm writes cmd-shims (regular files) into .bin, so
+ * .bin folders are only listed on POSIX systems.
+ *
+ * Cost: one readdir per node_modules, scope, .bin and package folder.
  */
-export function listInstalledPackages(root: string): string[] {
-  const ids: string[] = [];
-  const visit = (absolute: string, id: string): void => {
-    if (!lstatOrUndefined(path.join(absolute, 'package.json'))) return;
-    ids.push(id);
-    scan(path.join(absolute, 'node_modules'), `${id}/node_modules`);
+export function surveyNodeModules(root: string, trees: readonly string[] = []): CensusEntry[] {
+  const base = path.resolve(root);
+  const out: CensusEntry[] = [];
+  const visited = new Set<string>();
+
+  const modules = (absolute: string, id: string, top: boolean): void => {
+    if (visited.has(id)) return;
+    visited.add(id);
+    for (const dirent of readdirSorted(absolute) ?? []) {
+      const name = dirent.name;
+      const childAbsolute = path.join(absolute, name);
+      const childId = `${id}/${name}`;
+      if (name.startsWith('.')) {
+        if (name === '.bin') bins(childAbsolute, childId, dirent);
+        else if (name === '.store' && top && dirent.isDirectory()) store(childAbsolute, childId);
+        continue;
+      }
+      if (name.startsWith('@') && dirent.isDirectory()) {
+        for (const scoped of readdirSorted(childAbsolute) ?? []) {
+          if (!scoped.name.startsWith('.')) entry(path.join(childAbsolute, scoped.name), `${childId}/${scoped.name}`, scoped);
+        }
+        continue;
+      }
+      if (name.startsWith('@') && dirent.isSymbolicLink()) {
+        out.push({ id: childId, kind: 'folder-link', link: readlinkOrEmpty(childAbsolute) });
+        continue;
+      }
+      entry(childAbsolute, childId, dirent);
+    }
   };
-  const scan = (modules: string, prefix: string): void => {
-    for (const entry of realDirectories(modules)) {
-      const absolute = path.join(modules, entry.name);
-      if (entry.name.startsWith('@')) {
-        for (const scoped of realDirectories(absolute)) {
-          visit(path.join(absolute, scoped.name), `${prefix}/${entry.name}/${scoped.name}`);
+
+  const entry = (absolute: string, id: string, dirent: Dirent): void => {
+    if (dirent.isSymbolicLink()) out.push({ id, kind: 'symlink', link: readlinkOrEmpty(absolute) });
+    else if (dirent.isDirectory()) folder(absolute, id);
+    else if (dirent.isFile()) out.push({ id, kind: 'file' });
+    else out.push({ id, kind: 'special' });
+  };
+
+  const folder = (absolute: string, id: string): void => {
+    let names: string[];
+    try {
+      names = readdirSync(absolute).sort();
+    } catch {
+      return;
+    }
+    if (names.includes('package.json')) out.push({ id, kind: 'package' });
+    else {
+      const holds = names.filter((n) => n !== 'node_modules' && !n.startsWith('.'));
+      if (holds.length > 0) out.push({ id, kind: 'directory', holds });
+    }
+    if (names.includes('node_modules')) nested(path.join(absolute, 'node_modules'), `${id}/node_modules`);
+  };
+
+  /** A node_modules folder below a package (or a store entry): a link is an anomaly, a directory a tree. */
+  const nested = (absolute: string, id: string): void => {
+    let stat;
+    try {
+      stat = lstatSync(absolute);
+    } catch {
+      return;
+    }
+    if (stat.isSymbolicLink()) out.push({ id, kind: 'folder-link', link: readlinkOrEmpty(absolute) });
+    else if (stat.isDirectory()) modules(absolute, id, false);
+  };
+
+  const bins = (absolute: string, id: string, dirent: Dirent): void => {
+    if (process.platform === 'win32') return;
+    if (dirent.isSymbolicLink()) {
+      out.push({ id, kind: 'folder-link', link: readlinkOrEmpty(absolute) });
+      return;
+    }
+    if (!dirent.isDirectory()) return;
+    for (const bin of readdirSorted(absolute) ?? []) {
+      if (bin.name.startsWith('.')) continue;
+      const binAbsolute = path.join(absolute, bin.name);
+      const binId = `${id}/${bin.name}`;
+      if (bin.isSymbolicLink()) out.push({ id: binId, kind: 'bin', link: readlinkOrEmpty(binAbsolute) });
+      else out.push({ id: binId, kind: 'bin', what: bin.isFile() ? 'file' : bin.isDirectory() ? 'directory' : 'special' });
+    }
+  };
+
+  /** npm's linked strategy: .store/<name>@<version>-<hash>/node_modules (scoped: .store/@s/<n>@<v>-<hash>/…). */
+  const store = (absolute: string, id: string): void => {
+    for (const dirent of readdirSorted(absolute) ?? []) {
+      const childAbsolute = path.join(absolute, dirent.name);
+      const childId = `${id}/${dirent.name}`;
+      if (dirent.name === 'node_modules') {
+        // Node resolves .store/node_modules from every store package (undeclared requires).
+        nested(childAbsolute, childId);
+      } else if (dirent.name.startsWith('.') || !dirent.isDirectory()) {
+        continue;
+      } else if (dirent.name.startsWith('@')) {
+        for (const key of readdirSorted(childAbsolute) ?? []) {
+          if (key.isDirectory() && !key.name.startsWith('.')) nested(path.join(childAbsolute, key.name, 'node_modules'), `${childId}/${key.name}/node_modules`);
         }
       } else {
-        visit(absolute, `${prefix}/${entry.name}`);
+        nested(path.join(childAbsolute, 'node_modules'), `${childId}/node_modules`);
       }
     }
   };
-  scan(path.join(path.resolve(root), 'node_modules'), 'node_modules');
-  return ids.sort();
+
+  modules(path.join(base, 'node_modules'), 'node_modules', true);
+  for (const tree of [...new Set(trees)].sort()) {
+    if (tree === '' || !realDirectoryChain(base, tree)) continue;
+    nested(path.join(base, ...tree.split('/'), 'node_modules'), `${tree}/node_modules`);
+  }
+  return out.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 /**
- * Symbolic links that sit where a package folder would (`node_modules/x`,
- * `node_modules/@s/x`, a symlinked scope `node_modules/@s`, and the same inside
- * nested node_modules of real packages), as POSIX ids relative to root, sorted.
- * Links are listed, never followed.
+ * Every package folder (a real directory with a package.json entry) in the
+ * census of `<root>/node_modules`, as sorted POSIX ids relative to root.
  */
-export function listLinkedPackages(root: string): string[] {
-  const ids: string[] = [];
-  const linksIn = (modules: string): Dirent[] => {
-    try {
-      return readdirSync(modules, { withFileTypes: true })
-        .filter((entry) => entry.isSymbolicLink() && !entry.name.startsWith('.'))
-        .sort(byName);
-    } catch {
-      return [];
-    }
-  };
-  const scan = (modules: string, prefix: string): void => {
-    for (const link of linksIn(modules)) ids.push(`${prefix}/${link.name}`);
-    for (const entry of realDirectories(modules)) {
-      const absolute = path.join(modules, entry.name);
-      if (entry.name.startsWith('@')) {
-        for (const link of linksIn(absolute)) ids.push(`${prefix}/${entry.name}/${link.name}`);
-        for (const scoped of realDirectories(absolute)) scan(path.join(absolute, scoped.name, 'node_modules'), `${prefix}/${entry.name}/${scoped.name}/node_modules`);
-      } else {
-        scan(path.join(absolute, 'node_modules'), `${prefix}/${entry.name}/node_modules`);
-      }
-    }
-  };
-  scan(path.join(path.resolve(root), 'node_modules'), 'node_modules');
-  return ids.sort();
-}
-
-/** The text of the symbolic link at `file` (not followed), or undefined if it is not a link. */
-export function linkTarget(file: string): string | undefined {
-  try {
-    return lstatSync(file).isSymbolicLink() ? readlinkSync(file) : undefined;
-  } catch {
-    return undefined;
-  }
+export function listInstalledPackages(root: string): string[] {
+  return surveyNodeModules(root)
+    .filter((entry) => entry.kind === 'package')
+    .map((entry) => entry.id);
 }

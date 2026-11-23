@@ -135,6 +135,47 @@ export interface Patient {
   ledger?: LedgerEntry;
   /** On-disk state; undefined ⇒ not installed. */
   installed?: InstalledBody;
+  /**
+   * Set by the orchestrator from the node_modules census when this entry is
+   * not a package folder npm made (a loose file, an unlisted folder, a link
+   * the ledger does not vouch for, a hijacked .bin entry). Such a patient has
+   * no ledger record, no version and no installed body: it is never
+   * reanimated, and graph-drift condemns it from this record alone.
+   */
+  anomaly?: PatientAnomaly;
+  /**
+   * The ledger marks this package `inBundle` without an integrity, but no
+   * package above it bundles it. `ledger` then holds a copy of the entry
+   * without the flag, so the crew examines an ordinary registry package.
+   */
+  forgedBundle?: boolean;
+}
+
+export type AnomalyKind =
+  /** A regular file, FIFO, socket or device directly in a node_modules or scope folder. */
+  | 'loose-file'
+  /** A folder without package.json, not in the ledger, holding more than a nested node_modules. */
+  | 'unlisted-directory'
+  /** A symbolic link where a package folder would be, which the ledger does not record. */
+  | 'unrecorded-link'
+  /** A scope folder, a package's own node_modules folder or a .bin folder that is a symbolic link. */
+  | 'folder-link'
+  /** A link the ledger records, now pointing somewhere else than recorded. */
+  | 'retargeted-link'
+  /** A node_modules/.bin entry that is not a link to a bin an installed package declares. */
+  | 'bin-hijack';
+
+/** Census evidence about one anomalous node_modules entry. Read, never followed. */
+export interface PatientAnomaly {
+  kind: AnomalyKind;
+  /** For links: the link text exactly as stored (never followed). */
+  target?: string;
+  /** What should be there instead (the recorded link target, the file a package declares as this bin…). */
+  expected?: string;
+  /** The ledger identity (name@version) recorded at this path, if any. */
+  recorded?: string;
+  /** Further evidence: what a folder holds, why a link is not one npm made. */
+  detail?: string;
 }
 
 // ───────────────────────────── registry ─────────────────────────────
