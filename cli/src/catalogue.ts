@@ -222,6 +222,12 @@ const ENTRIES = {
     meaning: 'The installed version differs from the lockfile version; the body is checked against the version it claims.',
     remedy: 'Run `npm ci` to install exactly what the lockfile records.',
   },
+  INTEGRITY_AMBIGUOUS: {
+    organ: 'graph-drift',
+    severity: 'critical',
+    meaning: 'The lockfile pins a package to several different hashes of one algorithm. npm accepts a tarball matching any of them, so a decoy hash lets a tampered tarball install.',
+    remedy: `Treat the lockfile change as hostile: restore package-lock.json from a trusted commit and review who changed it. ${REINSTALL}`,
+  },
   NO_INTEGRITY_RECORDED: {
     organ: 'graph-drift',
     severity: 'warn',

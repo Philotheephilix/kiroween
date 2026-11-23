@@ -430,7 +430,7 @@ describe('reanimationTarget', () => {
     name: ledger?.name ?? 'a',
     version: ledger?.version ?? '',
     ...(ledger ? { ledger } : {}),
-    installed: { dir: '/p/node_modules/a', files: new Map(), symlinks: [], read: () => undefined, ...(manifest ? { manifest } : {}) },
+    installed: { dir: '/p/node_modules/a', files: new Map(), symlinks: [], special: [], read: () => undefined, ...(manifest ? { manifest } : {}) },
   });
 
   it('uses the ledger record when the disk agrees', () => {

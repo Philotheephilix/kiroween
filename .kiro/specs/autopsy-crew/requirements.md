@@ -29,7 +29,7 @@ The autopsy crew is four independent examiners ("organs"). Each answers one ques
 **User story:** As a developer, I want the registry's own cryptographic word that this integrity is what was published.
 
 1. WHILE offline, THE organ SHALL abstain.
-2. WHEN the ledger integrity and the registry's `dist.integrity` disagree on their strongest common algorithm, THE organ SHALL report `LEDGER_FORGED` (critical).
+2. WHEN any digest the ledger integrity lists for the strongest algorithm it shares with the registry (`dist.integrity`, plus `dist.shasum` as sha1) is not one the registry published, THE organ SHALL report `LEDGER_FORGED` (critical). A decoy digest beside the real one is a forgery, because npm accepts a tarball matching any listed digest.
 3. THE organ SHALL verify the registry's ECDSA P-256 signature over `name@version:integrity` using `/-/npm/v1/keys`. An invalid signature SHALL be `SIGNATURE_INVALID` (critical). A valid one SHALL be `SIGNATURE_VERIFIED` (info).
 4. WHEN an SLSA provenance attestation exists, THE organ SHALL check that its in-toto subject sha512 equals the tarball's sha512 (`PROVENANCE_MISMATCH`, critical, otherwise), verify the DSSE signature against the bundle's leaf certificate (`PROVENANCE_SIGNATURE_INVALID`, critical, otherwise), and report the source repository and commit (`PROVENANCE_VERIFIED`, info).
 5. WHEN the registry has no record of the version, THE organ SHALL report `VERSION_UNPUBLISHED` (warn), since npm removes malware versions this way.
@@ -42,6 +42,7 @@ The autopsy crew is four independent examiners ("organs"). Each answers one ques
 3. WHEN the installed version differs from the ledger's, THE organ SHALL report `VERSION_DRIFT` (warn) and the body SHALL be checked against the version it claims.
 4. WHEN the ledger entry has no integrity, or resolves from git/file/http, THE organ SHALL report it (`NO_INTEGRITY_RECORDED` warn, `NON_REGISTRY_SOURCE` info, `INSECURE_RESOLVED` warn).
 5. WHEN a package folder in any `node_modules` is a symbolic link that the ledger does not record as a link, THE organ SHALL report `PACKAGE_DIR_SYMLINK` (critical) without following the link.
+6. WHEN the ledger integrity lists more than one distinct digest for one algorithm, THE organ SHALL report `INTEGRITY_AMBIGUOUS` (critical): npm accepts a tarball matching any of them.
 
 ## Requirement 5: The vote
 1. AN organ SHALL vote `monster` if any of its findings is critical, otherwise `alive` if it examined the patient, otherwise `abstain`.

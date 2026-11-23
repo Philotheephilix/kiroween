@@ -48,14 +48,19 @@ export function integrityDigests(sri: string | undefined): Map<Algorithm, Set<st
   return out;
 }
 
-/** Compare two SRI strings on their strongest common algorithm. */
+/**
+ * Compare a ledger SRI string `a` with the registry's `b` on their strongest
+ * common algorithm. Every digest the ledger lists for that algorithm must be
+ * one the registry published: npm accepts a tarball matching ANY of the
+ * ledger's digests, so a single decoy digest beside the real one is a forgery.
+ */
 export function compareIntegrity(a: string | undefined, b: string | undefined): 'match' | 'mismatch' | 'incomparable' {
   const da = integrityDigests(a);
   const db = integrityDigests(b);
   for (const [alg] of ALGORITHMS) {
     const x = da.get(alg);
     const y = db.get(alg);
-    if (x && y) return [...x].some((d) => y.has(d)) ? 'match' : 'mismatch';
+    if (x && y) return [...x].every((d) => y.has(d)) ? 'match' : 'mismatch';
   }
   return 'incomparable';
 }

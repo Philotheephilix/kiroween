@@ -75,6 +75,7 @@ export function lineDiffExcerpt(before: string, after: string, maxLines?: number
 | `PACKAGE_DIR_SYMLINK` | graph-drift | critical | Package folder is a symlink the ledger does not record as a link |
 | `IDENTITY_SWAP` | graph-drift | critical | Installed name ≠ ledger name |
 | `VERSION_DRIFT` | graph-drift | warn | Installed version ≠ ledger version |
+| `INTEGRITY_AMBIGUOUS` | graph-drift | critical | Ledger integrity lists several digests of one algorithm (decoy hash) |
 | `NO_INTEGRITY_RECORDED` | graph-drift | warn | Ledger entry lacks integrity |
 | `NON_REGISTRY_SOURCE` | graph-drift | info | git/file/link dependency |
 | `INSECURE_RESOLVED` | graph-drift | warn | `resolved` uses plain http |

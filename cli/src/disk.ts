@@ -135,7 +135,8 @@ async function forEachLimited<T>(items: T[], limit: number, task: (item: T) => P
 
 /**
  * Fingerprints one installed package directory. Regular files are hashed,
- * symbolic links are recorded (never followed), and the package's own
+ * symbolic links are recorded (never followed), FIFOs, sockets and devices
+ * are recorded as special (never opened), and the package's own
  * `node_modules/` folder (where npm puts nested and bundled packages) is
  * excluded. Returns undefined when `dir` is absent or is not a real directory.
  */
@@ -149,6 +150,7 @@ export async function readInstalled(dir: string): Promise<InstalledBody | undefi
 
   const regular: string[] = [];
   const symlinks: string[] = [];
+  const special: string[] = [];
   const walk = async (absolute: string, relative: string): Promise<void> => {
     let entries: Dirent[];
     try {
@@ -164,6 +166,7 @@ export async function readInstalled(dir: string): Promise<InstalledBody | undefi
         if (relative === '' && entry.name === 'node_modules') continue;
         await walk(path.join(absolute, entry.name), rel);
       } else if (entry.isFile()) regular.push(rel);
+      else special.push(rel);
     }
   };
   await walk(root, '');
@@ -188,6 +191,7 @@ export async function readInstalled(dir: string): Promise<InstalledBody | undefi
     dir: root,
     files,
     symlinks,
+    special,
     read: (file: string) => readInside(root, file),
   };
   const manifest = manifestBytes ? parseManifest(manifestBytes) : undefined;

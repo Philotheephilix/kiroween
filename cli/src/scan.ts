@@ -321,9 +321,40 @@ function plannedKeys(lab: Lab, patient: Patient): string[] {
   return keys;
 }
 
+/** The ledger entry recording exactly name@version with an integrity (first by id), if any. */
+function recordedIdentity(lab: Lab, name: string, version: string): LedgerEntry | undefined {
+  let found: LedgerEntry | undefined;
+  for (const entry of lab.entries.values()) {
+    if (entry.name !== name || entry.version !== version || entry.link || !entry.integrity) continue;
+    if (!found || compareText(entry.path, found.path) < 0) found = entry;
+  }
+  return found;
+}
+
 /** One patient's view of the store: every body it touches is held until release(). */
-function session(lab: Lab, planned: readonly string[]): { bodyOf(id: string): Promise<Body | undefined>; release(): void } {
+function session(
+  lab: Lab,
+  planned: readonly string[],
+): { bodyOf(id: string): Promise<Body | undefined>; publishedBody(name: string, version: string): Promise<Body | undefined>; release(): void } {
   const held = new Set(planned);
+  const fromStore = async (key: string): Promise<Body | undefined> => {
+    if (!held.has(key)) {
+      held.add(key);
+      lab.store.hold(key);
+    }
+    const outcome = await lab.store.get(key);
+    return 'body' in outcome ? outcome.body : undefined;
+  };
+  const publishedBody = async (name: string, version: string): Promise<Body | undefined> => {
+    if (name === '' || version === '') return undefined;
+    const entry = recordedIdentity(lab, name, version);
+    const target: ReanimateTarget = { name, version };
+    if (entry?.integrity !== undefined) target.integrity = entry.integrity;
+    if (entry?.resolved !== undefined) target.resolved = entry.resolved;
+    const key = targetKey(target);
+    lab.targets.set(key, target);
+    return fromStore(key);
+  };
   const bodyOf = async (id: string): Promise<Body | undefined> => {
     const patient = await ensureInstalled(lab, id);
     if (!patient) return undefined;
@@ -333,15 +364,9 @@ function session(lab: Lab, planned: readonly string[]): { bodyOf(id: string): Pr
       return bundle && bundler ? bundledBody(bundler, bundle.subpath, { name: patient.name, version: patient.version }) : undefined;
     }
     const key = keyFor(lab, patient);
-    if (key === undefined) return undefined;
-    if (!held.has(key)) {
-      held.add(key);
-      lab.store.hold(key);
-    }
-    const outcome = await lab.store.get(key);
-    return 'body' in outcome ? outcome.body : undefined;
+    return key === undefined ? undefined : fromStore(key);
   };
-  return { bodyOf, release: () => held.forEach((key) => lab.store.release(key)) };
+  return { bodyOf, publishedBody, release: () => held.forEach((key) => lab.store.release(key)) };
 }
 
 async function examine(lab: Lab, patient: Patient, planned: readonly string[], emit: (e: ScanEvent) => void): Promise<PatientResult> {
@@ -355,6 +380,7 @@ async function examine(lab: Lab, patient: Patient, planned: readonly string[], e
       registry: lab.registry,
       root: lab.root,
       bodyOf: visit.bodyOf,
+      publishedBody: visit.publishedBody,
       resolveDependency: (fromId, dep) => {
         const id = resolveId((candidate) => lab.known.has(candidate), fromId, dep);
         return id === undefined ? undefined : lab.known.get(id);

@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { linkTarget } from '../disk.js';
+import { parseSri } from '../sri.js';
 import type { ExamContext, Examiner, Finding } from '../types.js';
 import { bySeverity, defineExaminer, finding, printable, summaryOf } from './shared.js';
 import type { Examination } from './shared.js';
@@ -81,10 +82,30 @@ async function examineGraph(ctx: ExamContext): Promise<Examination> {
   } else if (resolved !== undefined && /^http:\/\//i.test(resolved)) {
     findings.push(finding(ORGAN, 'INSECURE_RESOLVED', `${id} resolves over plain http`, { detail: printable(resolved) }));
   }
+  const ambiguous = ambiguousAlgorithm(ledger.integrity);
+  if (ambiguous) {
+    findings.push(
+      finding(ORGAN, 'INTEGRITY_AMBIGUOUS', `the ledger pins ${printable(ledger.name)}@${printable(ledger.version)} to several different ${ambiguous} hashes`, {
+        detail: `npm accepts a tarball that matches any one of them, so all but one are decoys; npm itself never writes this\n${printable(ledger.integrity ?? '')}`,
+      }),
+    );
+  }
   if (!ledger.integrity && !ledger.link && !ledger.inBundle && remote) {
     findings.push(finding(ORGAN, 'NO_INTEGRITY_RECORDED', `the ledger records no integrity for ${printable(ledger.name)}@${printable(ledger.version)}`, { detail: 'the download was never pinned to a hash' }));
   }
   return { examined: true, summary: summarize(findings, short), findings };
+}
+
+/** The first algorithm for which an SRI string lists more than one distinct digest. */
+function ambiguousAlgorithm(integrity: string | undefined): string | undefined {
+  const seen = new Map<string, Set<string>>();
+  for (const hash of parseSri(integrity ?? '')) {
+    const digests = seen.get(hash.algorithm) ?? new Set<string>();
+    digests.add(hash.digest.toString('hex'));
+    seen.set(hash.algorithm, digests);
+    if (digests.size > 1) return hash.algorithm;
+  }
+  return undefined;
 }
 
 function summarize(findings: Finding[], short: Map<Finding, string>): string {

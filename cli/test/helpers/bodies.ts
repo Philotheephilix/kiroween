@@ -91,6 +91,8 @@ export interface InstalledOptions {
   dir?: string;
   /** Package-relative paths that are symlinks (never readable). */
   symlinks?: string[];
+  /** Package-relative paths that are FIFOs, sockets or devices (never readable). */
+  special?: string[];
 }
 
 /** What lies on disk. Paths under node_modules/ are readable but excluded from `files`, as disk.ts does. */
@@ -105,6 +107,7 @@ export function makeInstalled(tree: Tree, opts: InstalledOptions = {}): Installe
     dir: opts.dir ?? `${ROOT}/node_modules/pkg`,
     files,
     symlinks,
+    special: [...(opts.special ?? [])],
     manifest: linked('package.json') ? undefined : parseJson(tree['package.json']),
     read: (file) => (Object.hasOwn(tree, file) && !linked(file) ? toBuffer(tree[file] as string | Buffer) : undefined),
   };
@@ -131,6 +134,8 @@ export interface ContextOptions {
   patches?: PackagePatch[];
   /** bodyOf throws for these ids. */
   bodyOfThrows?: string[];
+  /** Published bodies by "name@version", for publishedBody (installed or not). */
+  published?: Record<string, Body>;
 }
 
 /** Node-style lookup of `dep` from `fromId` over a set of patient ids. */
@@ -162,6 +167,7 @@ export function makeContext(opts: ContextOptions): ExamContext {
       return id === undefined ? undefined : patients.get(id);
     },
     patches: opts.patches ?? [],
+    publishedBody: async (name, version) => opts.published?.[`${name}@${version}`],
   };
   if (opts.body) ctx.body = opts.body;
   if (opts.reanimationError) ctx.reanimationError = opts.reanimationError;

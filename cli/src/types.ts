@@ -114,6 +114,8 @@ export interface InstalledBody {
   files: Map<string, FileFingerprint>;
   /** Package-relative POSIX paths that are symbolic links (never followed). */
   symlinks: string[];
+  /** Package-relative POSIX paths that are neither regular files, directories nor symbolic links (FIFOs, sockets, devices). Never opened. */
+  special: string[];
   /** Parsed on-disk package.json, undefined if missing or unparseable. */
   manifest?: PackageManifest;
   /** Current bytes of a file (follows nothing: returns undefined for symlinks/missing). */
@@ -198,6 +200,15 @@ export interface ExamContext {
   resolveDependency(fromId: string, depName: string): Patient | undefined;
   /** patch-package patches that target this patient (may be empty). */
   patches: PackagePatch[];
+  /**
+   * The verified published body of `name@version`, whether or not it is
+   * installed (memoised). Uses the ledger's integrity for that exact
+   * name@version when the ledger records one (npm records optional platform
+   * packages even when it skipped installing them), else the registry's.
+   * Undefined when it cannot be reanimated. For explaining files an install
+   * script copied from a package the patient's published manifest declares.
+   */
+  publishedBody(name: string, version: string): Promise<Body | undefined>;
 }
 
 export interface Examiner {
