@@ -54,11 +54,6 @@ function isModulePath(key: string): boolean {
   return key.startsWith('node_modules/') || key.includes('/node_modules/');
 }
 
-/** A relative POSIX path that stays inside the project root. */
-function isSafeRelative(key: string): boolean {
-  return key !== '' && !key.startsWith('/') && !/^[A-Za-z]:/.test(key) && key.split('/').every((s) => s !== '' && s !== '.' && s !== '..');
-}
-
 /** Compares strings by code unit: deterministic across locales. */
 function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;

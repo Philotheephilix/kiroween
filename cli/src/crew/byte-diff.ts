@@ -1,16 +1,25 @@
-import type { Body, ExamContext, Examiner, FileFingerprint, Finding, InstalledBody, Patient, ReanimationReason } from '../types.js';
+import type { Body, ExamContext, Examiner, FileFingerprint, Finding, InstalledBody, ReanimationReason } from '../types.js';
 import {
+  DIFF_MAX_BYTES,
+  READ_MAX_BYTES,
   addedFileExcerpt,
   binTargets,
   bySeverity,
   cachePoisonNotes,
+  clipText,
   defineExaminer,
+  dirOf,
   explainByPatch,
   finding,
   installedFingerprint,
+  isBareFile,
   isCodeLike,
-  isNestedModulePath,
+  isInertFile,
+  isManifestFile,
+  isNativeFile,
   isProbablyText,
+  isPythonCacheOf,
+  isScriptFile,
   jsonChanges,
   lineDiffExcerpt,
   looksExecutable,
@@ -21,16 +30,26 @@ import {
   plural,
   printable,
   publishedInstallScripts,
+  publishedShape,
+  resolutionShadow,
   shortHash,
   sortedKeys,
   summaryOf,
+  tooLargeToDiff,
   trueBodyOf,
 } from './shared.js';
-import type { Examination } from './shared.js';
+import type { Examination, PublishedShape } from './shared.js';
 
 /**
  * Byte-diff: do the installed files match the true body, byte for byte?
  * Requirement 1 of .kiro/specs/autopsy-crew.
+ *
+ * The verdict comes from fingerprints alone (sha512 and size, computed by
+ * disk.ts in bounded chunks), and every finding is recorded before any
+ * evidence is gathered. Evidence (diff excerpts, JSON key changes, quoted
+ * lines) is bounded in size and computed per finding inside its own guard:
+ * a file too large or too strange to describe loses its excerpt, never the
+ * verdict.
  */
 
 const ORGAN = 'byte-diff' as const;
@@ -44,6 +63,9 @@ const NO_BODY_REASONS: Record<ReanimationReason, string> = {
   FETCH_FAILED: 'the tarball could not be downloaded',
   CORRUPT_TARBALL: 'the verified tarball could not be read',
 };
+
+/** Declared dependencies examined as transplant donors, at most. */
+const MAX_DONORS = 64;
 
 export const byteDiff: Examiner = defineExaminer(ORGAN, 'Byte-diff', examineBytes);
 
@@ -60,7 +82,8 @@ async function examineBytes(ctx: ExamContext): Promise<Examination> {
   }
   const autopsy = new Autopsy(ctx, body, installed);
   const matched = await autopsy.examinePublishedFiles(findings);
-  autopsy.examineExtraFiles(findings);
+  await autopsy.examineExtraFiles(findings);
+  autopsy.gatherEvidence();
   return { examined: true, summary: summarize(findings, matched), findings };
 }
 
@@ -91,22 +114,168 @@ function noBody(ctx: ExamContext, bundledMissing: string | undefined): Examinati
   return { examined: false, summary: `no true body: ${why}`, findings };
 }
 
-interface Donor {
-  patient: Patient;
-  body: Body;
+// ───────────────────────────── transplant donors ─────────────────────────────
+
+/** A dependency the patient's TRUE-BODY manifest declares, at a version the ledger records or the manifest pins. */
+interface DonorCandidate {
+  name: string;
+  version: string;
+  field: 'optionalDependencies' | 'dependencies';
+  spec: string;
+  /** Where npm installed it, when the ledger records it there at this version. */
+  installedAt?: string;
 }
 
-interface DonorIndex {
-  byHash: Map<string, { donor: Donor; file: string }>;
-  patients: Patient[];
+interface DonorMatch {
+  donor: DonorCandidate;
+  body: Body;
+  file: string;
+}
+
+/** "1.2.3", "=1.2.3" or "v1.2.3": the one version an exact dependency spec allows. */
+function pinnedVersion(spec: string): string | undefined {
+  return /^\s*=?\s*v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)\s*$/.exec(spec)?.[1];
+}
+
+const HOST_PLATFORM: Record<string, readonly string[]> = {
+  linux: ['linux'],
+  darwin: ['darwin', 'macos', 'mac', 'osx', 'apple'],
+  win32: ['win32', 'windows', 'win'],
+};
+const HOST_ARCH: Record<string, readonly string[]> = {
+  x64: ['x64', 'amd64', 'x86_64', '64'],
+  arm64: ['arm64', 'aarch64'],
+  ia32: ['ia32', 'x86', '32'],
+  arm: ['arm', 'armv7', 'armv7l'],
+};
+
+/** Does a package name read like a binary package for the machine running the scan (esbuild's @esbuild/linux-x64)? */
+function namesThisHost(name: string): boolean {
+  const tokens = new Set(name.toLowerCase().split(/[^a-z0-9_]+/));
+  const platform = HOST_PLATFORM[process.platform] ?? [process.platform];
+  const arch = HOST_ARCH[process.arch] ?? [process.arch];
+  return platform.some((t) => tokens.has(t)) && arch.some((t) => tokens.has(t));
+}
+
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Requirement 1.7: where a transplanted file may come from. Only packages the
+ * patient's TRUE-BODY manifest declares in optionalDependencies or
+ * dependencies, only at the version the ledger records for the copy Node
+ * resolves (never a stray: it has no ledger record) or at the exact version
+ * the manifest pins, and only through `ctx.publishedBody()`, the verified
+ * published body (works when npm skipped an optional platform package: the
+ * ledger still records its integrity). Never a disk copy.
+ *
+ * Candidates are tried lazily, installed ones first, then packages whose name
+ * reads like this machine's platform (where esbuild-style installers fetch
+ * from when npm skipped them), then the rest; the search stops at the first
+ * verified body holding the bytes, so a clean install costs one reanimation.
+ */
+class DonorSearch {
+  private candidates: DonorCandidate[] | undefined;
+  private readonly bodies = new Map<number, Promise<{ body: Body; byHash: Map<string, string[]> } | undefined>>();
+
+  constructor(
+    private readonly ctx: ExamContext,
+    private readonly body: Body,
+  ) {}
+
+  list(): DonorCandidate[] {
+    this.candidates ??= this.declared();
+    return this.candidates;
+  }
+
+  async find(sha512: string, accept: (donorFile: string) => boolean): Promise<DonorMatch | undefined> {
+    const list = this.list();
+    for (let i = 0; i < list.length; i++) {
+      const loaded = await this.load(i);
+      const file = loaded?.byHash.get(sha512)?.find(accept);
+      const donor = list[i];
+      if (loaded && donor && file !== undefined) return { donor, body: loaded.body, file };
+    }
+    return undefined;
+  }
+
+  /** The verified published body of candidate i, indexed sha512 → its files with those bytes (sorted). */
+  private load(i: number): Promise<{ body: Body; byHash: Map<string, string[]> } | undefined> {
+    let pending = this.bodies.get(i);
+    if (!pending) {
+      const donor = this.list()[i];
+      pending = (async () => {
+        if (!donor) return undefined;
+        let body: Body | undefined;
+        try {
+          body = await this.ctx.publishedBody(donor.name, donor.version);
+        } catch {
+          body = undefined;
+        }
+        if (!body) return undefined;
+        const byHash = new Map<string, string[]>();
+        for (const f of sortedKeys(body.files)) {
+          const fp = body.files.get(f);
+          if (fp) byHash.set(fp.sha512, [...(byHash.get(fp.sha512) ?? []), f]);
+        }
+        return { body, byHash };
+      })();
+      this.bodies.set(i, pending);
+    }
+    return pending;
+  }
+
+  private declared(): DonorCandidate[] {
+    const { patient } = this.ctx;
+    const seen = new Map<string, DonorCandidate>();
+    for (const field of ['optionalDependencies', 'dependencies'] as const) {
+      const deps: unknown = this.body.manifest[field];
+      if (!deps || typeof deps !== 'object' || Array.isArray(deps)) continue;
+      for (const name of Object.keys(deps).sort(compareText)) {
+        const spec = (deps as Record<string, unknown>)[name];
+        if (typeof spec !== 'string' || name === '' || name === this.body.name) continue;
+        const resolved = this.ctx.resolveDependency(patient.id, name);
+        const recorded = resolved && resolved.id !== patient.id && resolved.ledger && !resolved.ledger.link && resolved.ledger.name === name ? resolved.ledger.version : undefined;
+        for (const version of [recorded, pinnedVersion(spec)]) {
+          if (!version || seen.has(`${name}@${version}`)) continue;
+          const candidate: DonorCandidate = { name, version, field, spec };
+          if (version === recorded && resolved) candidate.installedAt = resolved.id;
+          seen.set(`${name}@${version}`, candidate);
+        }
+      }
+    }
+    const tier = (c: DonorCandidate): number => (c.installedAt !== undefined ? 0 : namesThisHost(c.name) ? 1 : 2);
+    return [...seen.values()]
+      .sort((a, b) => tier(a) - tier(b) || compareText(a.name, b.name) || compareText(a.version, b.version))
+      .slice(0, MAX_DONORS);
+  }
+}
+
+// ───────────────────────────── the autopsy ─────────────────────────────
+
+/** How an added file is judged. */
+type AddedVerdict =
+  | { kind: 'critical'; reason?: string }
+  | { kind: 'grown'; note?: string }
+  | { kind: 'data'; note?: string }
+  | { kind: 'transplant'; match: DonorMatch };
+
+/** Evidence for one finding, gathered after every verdict is in. */
+interface EvidenceJob {
+  finding: Finding;
+  run(): void;
 }
 
 /** One examination of one installed body against its true body. */
 class Autopsy {
   private readonly symlinks: Set<string>;
+  private readonly special: Set<string>;
   private readonly bins: Set<string>;
   private readonly installScripts: string[];
-  private donorIndex: Promise<DonorIndex> | undefined;
+  private readonly shape: PublishedShape;
+  private readonly donors: DonorSearch;
+  private readonly evidence: EvidenceJob[] = [];
 
   constructor(
     private readonly ctx: ExamContext,
@@ -114,14 +283,18 @@ class Autopsy {
     private readonly installed: InstalledBody,
   ) {
     this.symlinks = new Set(installed.symlinks);
+    this.special = new Set(installed.special);
     this.bins = binTargets(body.manifest, body.files.keys());
     this.installScripts = Object.keys(publishedInstallScripts(body.manifest, body.files));
+    this.shape = publishedShape(body.files);
+    this.donors = new DonorSearch(ctx, body);
   }
 
   /** Step 2: every true-body file. Returns how many matched byte for byte. */
   async examinePublishedFiles(findings: Finding[]): Promise<number> {
     const missing: string[] = [];
-    const linkedDirs = new Map<string, number>();
+    const replacedDirs = new Map<string, { by: 'symlink' | 'special'; count: number }>();
+    const changed: { file: string; expected: FileFingerprint; actual: FileFingerprint }[] = [];
     let matched = 0;
     for (const file of sortedKeys(this.body.files)) {
       const expected = this.body.files.get(file) as FileFingerprint;
@@ -129,9 +302,20 @@ class Autopsy {
         findings.push(finding(ORGAN, 'FILE_REPLACED_BY_SYMLINK', `${printable(file)} is now a symlink`, { file, detail: `published as a regular file (sha512 ${shortHash(expected.sha512)}); the symlink is not followed` }));
         continue;
       }
-      const linkedDir = this.symlinkAncestor(file);
-      if (linkedDir) {
-        linkedDirs.set(linkedDir, (linkedDirs.get(linkedDir) ?? 0) + 1);
+      if (this.special.has(file)) {
+        findings.push(
+          finding(ORGAN, 'FILE_REPLACED_BY_SPECIAL', `${printable(file)} is now a FIFO, socket or device`, {
+            file,
+            detail: `published as a regular file (sha512 ${shortHash(expected.sha512)}); never opened: Node reads whatever another process feeds it`,
+          }),
+        );
+        continue;
+      }
+      const replaced = this.replacedAncestor(file);
+      if (replaced) {
+        const entry = replacedDirs.get(replaced.dir) ?? { by: replaced.by, count: 0 };
+        entry.count++;
+        replacedDirs.set(replaced.dir, entry);
         continue;
       }
       const actual = installedFingerprint(this.ctx.patient, file);
@@ -148,10 +332,15 @@ class Autopsy {
         matched++;
         continue;
       }
-      findings.push(await this.explainChange(file, expected, actual));
+      changed.push({ file, expected, actual });
     }
-    for (const [dir, count] of [...linkedDirs].sort(([a], [b]) => (a < b ? -1 : 1))) {
-      findings.push(finding(ORGAN, 'FILE_REPLACED_BY_SYMLINK', `${printable(dir)}/ is now a symlink, replacing ${plural(count, 'published file')}`, { file: dir, detail: 'the symlink is not followed; Node will load these files from wherever it points' }));
+    for (const { file, expected, actual } of changed) findings.push(await this.judgeChange(file, expected, actual));
+    for (const [dir, { by, count }] of [...replacedDirs].sort(([a], [b]) => compareText(a, b))) {
+      findings.push(
+        by === 'symlink'
+          ? finding(ORGAN, 'FILE_REPLACED_BY_SYMLINK', `${printable(dir)}/ is now a symlink, replacing ${plural(count, 'published file')}`, { file: dir, detail: 'the symlink is not followed; Node will load these files from wherever it points' })
+          : finding(ORGAN, 'FILE_REPLACED_BY_SPECIAL', `${printable(dir)}/ is now a FIFO, socket or device, replacing ${plural(count, 'published file')}`, { file: dir, detail: 'never opened' }),
+      );
     }
     if (missing.length > 0) {
       const [only] = missing;
@@ -164,38 +353,39 @@ class Autopsy {
     return matched;
   }
 
-  /** Step 3: every installed file (and symlink) that is not in the true body. */
-  examineExtraFiles(findings: Finding[]): void {
+  /** Step 3: every installed file, symlink and special file that is not in the true body. */
+  async examineExtraFiles(findings: Finding[]): Promise<void> {
     const grown: string[] = [];
     const data: string[] = [];
-    const bodyFiles = sortedKeys(this.body.files);
-    const extraLinks = this.installed.symlinks.filter(
-      (l) => !this.body.files.has(l) && !isNestedModulePath(l) && !bodyFiles.some((f) => f.startsWith(`${l}/`)),
-    );
-    const extras = [...sortedKeys(this.installed.files).filter((f) => !this.body.files.has(f)), ...extraLinks].sort();
+    const extraLinks = this.installed.symlinks.filter((l) => this.isExtra(l));
+    const extraSpecial = this.installed.special.filter((s) => this.isExtra(s));
+    const extras = [...sortedKeys(this.installed.files).filter((f) => !this.body.files.has(f)), ...extraLinks, ...extraSpecial].sort(compareText);
+    const links = new Set(extraLinks);
+    const special = new Set(extraSpecial);
     for (const file of extras) {
-      const isLink = !this.installed.files.has(file);
-      const bytes = isLink ? undefined : this.installed.read(file);
-      if (bytes) {
-        const creating = explainByPatch(undefined, bytes, patchesFor(this.ctx, file));
-        if (creating) {
-          findings.push(finding(ORGAN, 'PATCHED', `${printable(file)} created exactly as ${patchNames(this.ctx, creating)} says`, { file }));
-          continue;
-        }
+      if (special.has(file)) {
+        findings.push(finding(ORGAN, 'FILE_ADDED', `${printable(file)} stitched in as a FIFO, socket or device`, { file, detail: 'never opened: Node reads whatever another process feeds it' }));
+        continue;
       }
-      if (this.installScripts.length > 0) {
-        grown.push(file);
-      } else if (isCodeLike(file) || looksExecutable(bytes)) {
-        findings.push(this.addedCode(file, bytes, isLink));
-      } else {
-        data.push(file);
+      const isLink = links.has(file);
+      if (!isLink && this.createdByPatch(file, findings)) continue;
+      let verdict: AddedVerdict;
+      try {
+        verdict = await this.judgeAdded(file, isLink);
+      } catch (err) {
+        verdict = { kind: 'critical', reason: `could not be judged (${printable(errorText(err))})` };
       }
+      const line = (note: string | undefined): string => (note ? `${file} (${note})` : file);
+      if (verdict.kind === 'grown') grown.push(line(verdict.note));
+      else if (verdict.kind === 'data') data.push(line(verdict.note));
+      else if (verdict.kind === 'transplant') findings.push(this.transplantFinding(file, verdict.match, 'copied'));
+      else findings.push(this.addedCode(file, isLink, verdict.reason));
     }
     if (grown.length > 0) {
       findings.push(
         finding(ORGAN, 'FILE_GROWN', `${plural(grown.length, 'file')} grown by the published ${this.installScripts.join('/')} script`, {
           detail: pathList(grown),
-          ...(grown.length === 1 ? { file: grown[0] } : {}),
+          ...(grown.length === 1 && extras.includes(grown[0] ?? '') ? { file: grown[0] } : {}),
         }),
       );
     }
@@ -203,152 +393,286 @@ class Autopsy {
       findings.push(
         finding(ORGAN, 'FILE_ADDED_DATA', data.length === 1 ? `${printable(data[0] ?? '')} added after publication (not code)` : `${plural(data.length, 'non-code file')} added after publication`, {
           detail: pathList(data),
-          ...(data.length === 1 ? { file: data[0] } : {}),
+          ...(data.length === 1 && extras.includes(data[0] ?? '') ? { file: data[0] } : {}),
         }),
       );
     }
   }
 
-  private addedCode(file: string, bytes: Buffer | undefined, isLink: boolean): Finding {
-    if (isLink) {
-      return finding(ORGAN, 'FILE_ADDED', `${printable(file)} stitched in as a symlink`, { file, detail: 'a symlink with a code-like name; not followed' });
+  /** Step 4: evidence for every finding that asked for it. Never throws; never changes a severity. */
+  gatherEvidence(): void {
+    for (const job of this.evidence) {
+      try {
+        job.run();
+      } catch (err) {
+        job.finding.detail = `${job.finding.detail ?? ''}\nevidence unavailable: ${printable(errorText(err))}`.trim();
+      }
     }
-    const content = bytes ?? Buffer.alloc(0);
-    const detail = isProbablyText(content)
-      ? addedFileExcerpt(content.toString('utf8'))
-      : `binary file, ${content.length} bytes, sha512 ${shortHash(this.installed.files.get(file)?.sha512 ?? '')}`;
-    return finding(ORGAN, 'FILE_ADDED', `${printable(file)} stitched in after publication`, { file, detail });
   }
 
+  // ───────────── published files that changed ─────────────
+
   /** A published file whose bytes differ: shebang fix → patch → transplant → FILE_MODIFIED. */
-  private async explainChange(file: string, expected: FileFingerprint, actual: FileFingerprint): Promise<Finding> {
-    const canonical = this.body.read(file);
-    const disk = this.installed.read(file);
-    if (canonical && disk) {
-      if (this.bins.has(file)) {
-        const fixed = npmBinShebangFix(canonical);
-        if (fixed?.equals(disk)) {
-          return finding(ORGAN, 'NPM_BIN_SHEBANG_FIXED', `${printable(file)} hashbang line ending changed from CRLF to LF by npm`, { file, detail: 'npm bin-links rewrites "#!…\\r\\n" to "#!…\\n" in bin targets; nothing else changed' });
-        }
-      }
-      const patches = explainByPatch(canonical, disk, patchesFor(this.ctx, file));
-      if (patches) {
-        const text = isProbablyText(canonical) && isProbablyText(disk) ? lineDiffExcerpt(canonical.toString('utf8'), disk.toString('utf8')) : undefined;
-        return finding(ORGAN, 'PATCHED', `${printable(file)} changed exactly as ${patchNames(this.ctx, patches)} says`, { file, ...(text ? { detail: text.excerpt } : {}) });
-      }
+  private async judgeChange(file: string, expected: FileFingerprint, actual: FileFingerprint): Promise<Finding> {
+    let explained: Finding | undefined;
+    try {
+      explained = await this.explainChange(file, expected, actual);
+    } catch {
+      explained = undefined;
     }
-    const transplant = await this.transplantFor(file, actual);
-    if (transplant) return transplant;
-    const modified = this.modified(file, expected, actual, canonical, disk);
-    const twin = await this.donorDiskTwin(actual.sha512);
-    if (twin) {
-      modified.detail = `${modified.detail ?? ''}\nnot a transplant: the same bytes sit at ${printable(twin)}, but they match no verified dependency body`.trim();
-    }
+    if (explained) return explained;
+    const modified = finding(ORGAN, 'FILE_MODIFIED', `${printable(file)} altered after publication`, { file, detail: hashChange(expected, actual) });
+    this.evidence.push({ finding: modified, run: () => this.describeModified(modified, file, expected, actual) });
     return modified;
   }
 
-  private modified(file: string, expected: FileFingerprint, actual: FileFingerprint, canonical: Buffer | undefined, disk: Buffer | undefined): Finding {
-    const name = printable(file);
-    if (canonical && disk && isProbablyText(canonical) && isProbablyText(disk)) {
-      const before = canonical.toString('utf8');
-      const after = disk.toString('utf8');
-      const diff = lineDiffExcerpt(before, after);
-      if (diff.added === 0 && diff.removed === 0) {
-        return finding(ORGAN, 'FILE_MODIFIED', `${name} altered after publication (final newline only)`, { file, detail: 'only the newline at the end of the file changed' });
+  private async explainChange(file: string, expected: FileFingerprint, actual: FileFingerprint): Promise<Finding | undefined> {
+    const patches = patchesFor(this.ctx, file);
+    const readable = expected.size <= READ_MAX_BYTES && actual.size <= READ_MAX_BYTES;
+    if (readable && (this.bins.has(file) || patches.length > 0)) {
+      const canonical = this.body.read(file);
+      const disk = this.installed.read(file);
+      if (canonical && disk) {
+        if (this.bins.has(file) && npmBinShebangFix(canonical)?.equals(disk)) {
+          return finding(ORGAN, 'NPM_BIN_SHEBANG_FIXED', `${printable(file)} hashbang line ending changed from CRLF to LF by npm`, { file, detail: 'npm bin-links rewrites "#!…\\r\\n" to "#!…\\n" in bin targets; nothing else changed' });
+        }
+        const applied = explainByPatch(canonical, disk, patches);
+        if (applied) {
+          const patched = finding(ORGAN, 'PATCHED', `${printable(file)} changed exactly as ${patchNames(this.ctx, applied)} says`, { file });
+          this.evidence.push({ finding: patched, run: () => this.describePatched(patched, file) });
+          return patched;
+        }
       }
-      const json = file.endsWith('.json') ? jsonChanges(before, after) : undefined;
-      if (json && diff.added + diff.removed > 2 * json.changes.length + 2) {
-        // A rewritten JSON file (e.g. reformatted while a script was stitched in): show what changed, not every line.
-        return finding(ORGAN, 'FILE_MODIFIED', `${name} altered after publication (${json.summary})`, { file, detail: json.excerpt });
-      }
-      return finding(ORGAN, 'FILE_MODIFIED', `${name} altered after publication (+${diff.added} −${diff.removed})`, { file, detail: diff.excerpt });
     }
-    const hashes = `sha512 ${shortHash(expected.sha512)} → ${shortHash(actual.sha512)}`;
-    if (!canonical || !disk) {
-      return finding(ORGAN, 'FILE_MODIFIED', `${name} altered after publication`, { file, detail: `${hashes}\n(content unreadable for a line diff)` });
-    }
-    const detail = `binary content changed (${expected.size} → ${actual.size} bytes)\n${hashes}`;
-    return finding(ORGAN, 'FILE_MODIFIED', `${name} altered after publication (binary)`, { file, detail });
+    return this.transplantFor(file, actual);
   }
 
   /**
-   * Requirement 1.7: a package with a published install script may replace one
-   * of its files with a byte-identical file of a dependency, as esbuild's
-   * postinstall hard-links node_modules/@esbuild/<platform>/bin/esbuild over
-   * bin/esbuild. The donor is compared by its TRUE body, never its disk copy.
+   * Requirement 1.7: a package with a published install script may replace a
+   * published bin target or native binary with a byte-identical file of a
+   * dependency its true body declares, as esbuild's postinstall hard-links
+   * (or, when npm skipped the optional package, downloads and copies)
+   * @esbuild/<platform>/bin/esbuild over bin/esbuild. JavaScript and
+   * package.json files are never transplants, on either side.
    */
   private async transplantFor(file: string, actual: FileFingerprint): Promise<Finding | undefined> {
-    if (this.installScripts.length === 0) return undefined;
-    const match = (await this.donors()).byHash.get(actual.sha512);
-    if (!match) return undefined;
+    if (this.installScripts.length === 0 || !transplantable(file) || !(this.bins.has(file) || isNativeFile(file))) return undefined;
+    const match = await this.donors.find(actual.sha512, transplantable);
+    return match ? this.transplantFinding(file, match, 'transplanted') : undefined;
+  }
+
+  private transplantFinding(file: string, match: DonorMatch, verb: 'transplanted' | 'copied'): Finding {
     const { donor, file: donorFile } = match;
-    const donorName = `${donor.body.name}@${donor.body.version}`;
+    const donorName = `${donor.name}@${donor.version}`;
     const scripts = publishedInstallScripts(this.body.manifest, this.body.files);
-    const scriptText = this.installScripts.map((s) => `${s} (\`${printable(scripts[s] ?? '')}\`)`).join(', ');
-    return finding(ORGAN, 'TRANSPLANT', `${printable(file)} transplanted from ${donorName} by the published ${this.installScripts.join('/')} script`, {
+    const scriptText = this.installScripts.map((s) => `${s} (\`${printable(clipText(scripts[s] ?? '', 200))}\`)`).join(', ');
+    const fp = this.installed.files.get(file) ?? installedFingerprint(this.ctx.patient, file);
+    const action = verb === 'transplanted' ? `replaced ${printable(file)} with` : `wrote ${printable(file)} as`;
+    return finding(ORGAN, 'TRANSPLANT', `${printable(file)} ${verb} from ${printable(donorName)} by the published ${this.installScripts.join('/')} script`, {
       file,
       detail: [
-        `${this.body.name}'s published ${scriptText} replaced ${printable(file)} with the file at ${printable(donor.patient.id)}/${printable(donorFile)}, as esbuild-style installers do with a hard link.`,
-        `That file is byte-identical to ${printable(donorFile)} in the verified true body of ${donorName} (sha512 ${shortHash(actual.sha512)}).`,
+        `${printable(this.body.name)}'s published ${scriptText} ${action} a copy of ${printable(donorFile)} from ${printable(donorName)}, as esbuild-style installers do (a hard link, or a download when npm skipped the optional package).`,
+        `${printable(donor.name)} is declared in the published ${donor.field} (${printable(JSON.stringify(clipText(donor.spec, 100)))})${donor.installedAt ? `; npm installed it at ${printable(donor.installedAt)}` : '; npm did not install it'}.`,
+        `The file is byte-identical to ${printable(donorFile)} in the verified true body of ${printable(donorName)}${fp ? ` (sha512 ${shortHash(fp.sha512)})` : ''}.`,
       ].join('\n'),
     });
   }
 
+  // ───────────── files that were added ─────────────
+
+  /** A file not in the true body, created exactly as a patch-package patch says. */
+  private createdByPatch(file: string, findings: Finding[]): boolean {
+    const patches = patchesFor(this.ctx, file);
+    const size = this.installed.files.get(file)?.size;
+    if (patches.length === 0 || size === undefined || size > READ_MAX_BYTES) return false;
+    const bytes = this.installed.read(file);
+    const creating = bytes && explainByPatch(undefined, bytes, patches);
+    if (!creating) return false;
+    findings.push(finding(ORGAN, 'PATCHED', `${printable(file)} created exactly as ${patchNames(this.ctx, creating)} says`, { file }));
+    return true;
+  }
+
   /**
-   * When a modified file of a package with install scripts equals a file of a
-   * dependency's DISK copy (a hard link was written through, or both were
-   * replaced), say so: it is evidence, never an explanation.
+   * Requirements 1.2, 1.3: is an added file code, data, or grown by a
+   * published install script? An install script only excuses files in a
+   * folder the true body does not have (build/, prebuilds/linux-x64/…), or
+   * non-JavaScript files in a published folder that holds no published native
+   * binary (Prisma's engines in the package root); never a package.json,
+   * never a file Node would resolve in place of published code, never
+   * JavaScript beside published files.
    */
-  private async donorDiskTwin(sha512: string): Promise<string | undefined> {
+  private async judgeAdded(file: string, isLink: boolean): Promise<AddedVerdict> {
+    if (isManifestFile(file)) return { kind: 'critical', reason: 'a package.json at any depth tells Node where this folder\'s code is (main, exports, type)' };
+    const shadow = resolutionShadow(file, this.shape);
+    if (shadow) return { kind: 'critical', reason: shadow };
+    const dir = dirOf(file);
+    const where = dir === '' ? 'the package root' : `${dir}/`;
+    if (this.installScripts.length > 0) {
+      if (!this.shape.dirs.has(dir)) return { kind: 'grown' };
+      if (isScriptFile(file)) return { kind: 'critical', reason: `JavaScript added to ${where}, a folder the true body already has: install scripts grow files in folders of their own` };
+      if (isNativeFile(file) && this.shape.nativeDirs.has(dir)) {
+        if (!isLink) {
+          const fp = this.installed.files.get(file);
+          const own = fp && this.ownCopy(fp.sha512);
+          if (own) return { kind: 'grown', note: `copy of published ${own}` };
+          const match = fp && (await this.donors.find(fp.sha512, transplantable));
+          if (match) return { kind: 'transplant', match };
+        }
+        return { kind: 'critical', reason: `a native binary added beside the published ones in ${where}, where native loaders such as node-gyp-build choose one by name` };
+      }
+      return { kind: 'grown' };
+    }
+    if (isPythonCacheOf(file, this.body.files)) return this.dataUnlessExecutable(file, isLink, 'Python bytecode cache of a published .py');
+    if (isInertFile(file)) return this.dataUnlessExecutable(file, isLink);
+    if (isCodeLike(file)) return { kind: 'critical' };
+    if (isBareFile(file)) return { kind: 'critical', reason: 'an extension-less file: Node loads it whenever its exact path is required' };
+    return { kind: 'critical', reason: 'not one of the inert kinds (documentation, images, fonts, styles, type declarations, source maps, plain data)' };
+  }
+
+  /** Data by name, unless its first bytes say it is a hashbang script or a native executable. */
+  private dataUnlessExecutable(file: string, isLink: boolean, note?: string): AddedVerdict {
+    const size = this.installed.files.get(file)?.size;
+    const bytes = !isLink && size !== undefined && size <= READ_MAX_BYTES ? this.installed.read(file) : undefined;
+    if (looksExecutable(bytes)) return { kind: 'critical', reason: 'a hashbang script or native executable under a data-like name' };
+    return note ? { kind: 'data', note } : { kind: 'data' };
+  }
+
+  /** The first published file (sorted) with these bytes, when the install script copied one of the package's own files. */
+  private ownCopy(sha512: string): string | undefined {
+    for (const f of sortedKeys(this.body.files)) if (this.body.files.get(f)?.sha512 === sha512 && transplantable(f)) return f;
+    return undefined;
+  }
+
+  private addedCode(file: string, isLink: boolean, reason: string | undefined): Finding {
+    if (isLink) {
+      return finding(ORGAN, 'FILE_ADDED', `${printable(file)} stitched in as a symlink`, {
+        file,
+        detail: [reason ? printable(reason) : 'a symlink with a code-like name', 'the symlink is not followed'].join('; '),
+      });
+    }
+    const added = finding(ORGAN, 'FILE_ADDED', `${printable(file)} stitched in after publication`, { file, ...(reason ? { detail: printable(reason) } : {}) });
+    this.evidence.push({ finding: added, run: () => this.describeAdded(added, file, reason) });
+    return added;
+  }
+
+  /** Not in the true body: an extra symlink or special file (one that replaced a published folder is reported there). */
+  private isExtra(entry: string): boolean {
+    return !this.body.files.has(entry) && !this.shape.dirs.has(entry) && !entry.startsWith('node_modules/') && entry !== 'node_modules';
+  }
+
+  private replacedAncestor(file: string): { dir: string; by: 'symlink' | 'special' } | undefined {
+    const parts = file.split('/');
+    for (let i = 1; i < parts.length; i++) {
+      const dir = parts.slice(0, i).join('/');
+      if (this.symlinks.has(dir)) return { dir, by: 'symlink' };
+      if (this.special.has(dir)) return { dir, by: 'special' };
+    }
+    return undefined;
+  }
+
+  // ───────────── evidence (bounded, after every verdict) ─────────────
+
+  private describeModified(f: Finding, file: string, expected: FileFingerprint, actual: FileFingerprint): void {
+    const name = printable(file);
+    const hashes = hashChange(expected, actual);
+    const twin = this.donorDiskTwin(actual.sha512);
+    const withTwin = (detail: string): string =>
+      twin ? `${detail}\nnot a transplant: the same bytes sit at ${printable(twin)}, but they match no verified dependency body` : detail;
+    if (expected.size > DIFF_MAX_BYTES || actual.size > DIFF_MAX_BYTES) {
+      f.message = `${name} altered after publication (${expected.size} → ${actual.size} bytes)`;
+      f.detail = withTwin(`diff omitted: file too large (${Math.max(expected.size, actual.size)} bytes)\n${hashes}`);
+      return;
+    }
+    const canonical = this.body.read(file);
+    const disk = this.installed.read(file);
+    if (!canonical || !disk) {
+      f.detail = withTwin(`${hashes}\n(content unreadable for a line diff)`);
+      return;
+    }
+    if (!isProbablyText(canonical) || !isProbablyText(disk)) {
+      f.message = `${name} altered after publication (binary)`;
+      f.detail = withTwin(`binary content changed (${expected.size} → ${actual.size} bytes)\n${hashes}`);
+      return;
+    }
+    const tooLarge = tooLargeToDiff(canonical, disk);
+    if (tooLarge) {
+      f.message = `${name} altered after publication (${expected.size} → ${actual.size} bytes)`;
+      f.detail = withTwin(`diff omitted: ${tooLarge}\n${hashes}`);
+      return;
+    }
+    const before = canonical.toString('utf8');
+    const after = disk.toString('utf8');
+    const diff = lineDiffExcerpt(before, after);
+    if (diff.added === 0 && diff.removed === 0) {
+      f.message = `${name} altered after publication (final newline only)`;
+      f.detail = withTwin('only the newline at the end of the file changed');
+      return;
+    }
+    const json = file.endsWith('.json') ? jsonChanges(before, after) : undefined;
+    if (json && diff.added + diff.removed > 2 * json.count + 2) {
+      // A rewritten JSON file (e.g. reformatted while a script was stitched in): show what changed, not every line.
+      f.message = `${name} altered after publication (${json.summary})`;
+      f.detail = withTwin(json.excerpt);
+      return;
+    }
+    f.message = `${name} altered after publication (+${diff.added} −${diff.removed})`;
+    f.detail = withTwin(diff.excerpt);
+  }
+
+  private describePatched(f: Finding, file: string): void {
+    const canonical = this.body.read(file);
+    const disk = this.installed.read(file);
+    if (!canonical || !disk || tooLargeToDiff(canonical, disk) || !isProbablyText(canonical) || !isProbablyText(disk)) return;
+    const { excerpt } = lineDiffExcerpt(canonical.toString('utf8'), disk.toString('utf8'));
+    if (excerpt !== '') f.detail = excerpt;
+  }
+
+  private describeAdded(f: Finding, file: string, reason: string | undefined): void {
+    const fp = this.installed.files.get(file);
+    const lead = reason ? `${printable(reason)}\n` : '';
+    if (fp && fp.size > DIFF_MAX_BYTES) {
+      f.detail = `${lead}${fp.size} bytes, sha512 ${shortHash(fp.sha512)}; excerpt omitted: file too large`;
+      return;
+    }
+    const content = this.installed.read(file) ?? Buffer.alloc(0);
+    const excerpt = isProbablyText(content) && !tooLargeToDiff(content)
+      ? addedFileExcerpt(content.toString('utf8'))
+      : `binary file, ${content.length} bytes, sha512 ${shortHash(fp?.sha512 ?? '')}`;
+    f.detail = `${lead}${excerpt}`;
+  }
+
+  /**
+   * When a changed file of a package with install scripts equals a file of a
+   * declared dependency's DISK copy (a hard link was written through, both
+   * were replaced, or a stray folder poses as the dependency), say so: it is
+   * evidence, never an explanation.
+   */
+  private donorDiskTwin(sha512: string): string | undefined {
     if (this.installScripts.length === 0) return undefined;
-    for (const patient of (await this.donors()).patients) {
+    const seen = new Set<string>();
+    for (const donor of this.donors.list()) {
+      const patient = this.ctx.resolveDependency(this.ctx.patient.id, donor.name);
+      if (!patient || patient.id === this.ctx.patient.id || seen.has(patient.id)) continue;
+      seen.add(patient.id);
       const files = patient.installed?.files;
       if (!files) continue;
       for (const f of sortedKeys(files)) if (files.get(f)?.sha512 === sha512) return `${patient.id}/${f}`;
     }
     return undefined;
   }
+}
 
-  /** The resolved dependencies, and sha512 → first donor file with that hash over their TRUE bodies. */
-  private donors(): Promise<DonorIndex> {
-    this.donorIndex ??= this.buildDonorIndex();
-    return this.donorIndex;
-  }
+/** Neither JavaScript nor a package.json: the only kinds an install script may copy from a donor. */
+function transplantable(file: string): boolean {
+  return !isScriptFile(file) && !isManifestFile(file) && !file.endsWith('.json');
+}
 
-  private async buildDonorIndex(): Promise<DonorIndex> {
-    const index: DonorIndex = { byHash: new Map(), patients: [] };
-    const names = new Set<string>();
-    for (const field of ['optionalDependencies', 'dependencies'] as const) {
-      const deps: unknown = this.body.manifest[field];
-      if (deps && typeof deps === 'object' && !Array.isArray(deps)) for (const n of Object.keys(deps)) names.add(n);
-    }
-    for (const depName of [...names].sort()) {
-      const patient = this.ctx.resolveDependency(this.ctx.patient.id, depName);
-      if (!patient || patient.id === this.ctx.patient.id) continue;
-      index.patients.push(patient);
-      let body: Body | undefined;
-      try {
-        body = await this.ctx.bodyOf(patient.id);
-      } catch {
-        body = undefined;
-      }
-      if (!body) continue;
-      for (const f of sortedKeys(body.files)) {
-        const fp = body.files.get(f);
-        if (fp && !index.byHash.has(fp.sha512)) index.byHash.set(fp.sha512, { donor: { patient, body }, file: f });
-      }
-    }
-    return index;
-  }
+function hashChange(expected: FileFingerprint, actual: FileFingerprint): string {
+  return `sha512 ${shortHash(expected.sha512)} → ${shortHash(actual.sha512)}`;
+}
 
-  private symlinkAncestor(file: string): string | undefined {
-    const parts = file.split('/');
-    for (let i = 1; i < parts.length; i++) {
-      const dir = parts.slice(0, i).join('/');
-      if (this.symlinks.has(dir)) return dir;
-    }
-    return undefined;
-  }
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message || err.name : String(err);
 }
 
 function summarize(findings: Finding[], matched: number): string {

@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { Ledger, LedgerEntry } from './types.js';
 
@@ -98,11 +98,69 @@ export function parseLedger(json: unknown, lockfilePath: string, root: string): 
   return { lockfilePath, lockfileVersion: version, root, entries };
 }
 
+// ───────────────────────────── other package managers ─────────────────────────────
+
+const SCOPE = 'Dependency Guard verifies npm installs (package-lock.json or npm-shrinkwrap.json)';
+
+/** Lockfiles of other package managers, in the order they are named. */
+const FOREIGN_LOCKFILES: readonly (readonly [file: string, manager: string])[] = [
+  ['pnpm-lock.yaml', 'pnpm'],
+  ['yarn.lock', 'yarn'],
+  ['bun.lock', 'bun'],
+  ['bun.lockb', 'bun'],
+];
+
+/** Marks another package manager leaves in node_modules (never written by npm). */
+const FOREIGN_MARKS: readonly (readonly [entry: string, manager: string])[] = [
+  ['.pnpm', 'pnpm'],
+  ['.modules.yaml', 'pnpm'],
+  ['.yarn-state.yml', 'yarn (berry)'],
+  ['.bun', 'bun'],
+];
+
+function exists(file: string): boolean {
+  try {
+    lstatSync(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The other package manager that laid out `<dir>/node_modules`, with the entry that proves it; undefined for npm (or no node_modules). */
+export function foreignInstall(dir: string): { manager: string; evidence: string } | undefined {
+  const modules = path.resolve(dir, 'node_modules');
+  for (const [entry, manager] of FOREIGN_MARKS) {
+    if (exists(path.join(modules, entry))) return { manager, evidence: `node_modules/${entry}` };
+  }
+  return undefined;
+}
+
+/**
+ * Throws a LedgerError (exit 2, one line) when node_modules was laid out by
+ * pnpm, yarn berry or bun: their layouts are not what an npm lockfile
+ * describes, so every verdict would be wrong.
+ */
+export function assertNpmInstall(dir: string): void {
+  const foreign = foreignInstall(dir);
+  if (!foreign) return;
+  throw new LedgerError(
+    `node_modules was installed by ${foreign.manager} (${foreign.evidence} exists); ${SCOPE}. Reinstall with \`npm ci\` to verify it, or use ${foreign.manager.split(' ')[0] ?? foreign.manager}'s own integrity checks.`,
+  );
+}
+
 /** Finds, reads and parses the project's lockfile. */
 export function readLedger(dir: string): Ledger {
   const root = path.resolve(dir);
   const lockfilePath = findLockfile(root);
   if (!lockfilePath) {
+    const other = FOREIGN_LOCKFILES.find(([file]) => isFile(path.join(root, file)));
+    const pnp = isFile(path.join(root, '.pnp.cjs')) || isFile(path.join(root, '.pnp.js'));
+    if (other || pnp) {
+      const manager = other?.[1] ?? 'yarn (Plug\'n\'Play)';
+      const evidence = other?.[0] ?? (isFile(path.join(root, '.pnp.cjs')) ? '.pnp.cjs' : '.pnp.js');
+      throw new LedgerError(`${root} is managed by ${manager} (${evidence}), not npm: ${SCOPE}. Create one with \`npm install --package-lock-only\` to verify an npm install of it.`);
+    }
     throw new LedgerError(
       `No package-lock.json or npm-shrinkwrap.json in ${root}. Create one with \`npm install --package-lock-only\`.`,
     );

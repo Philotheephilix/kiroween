@@ -1,18 +1,22 @@
 import type { Body, ExamContext, Examiner, Finding, InstalledBody, Severity } from '../types.js';
 import {
+  DIFF_MAX_BYTES,
   INSTALL_SCRIPTS,
   PREPARE_SCRIPTS,
+  READ_MAX_BYTES,
   addedFileExcerpt,
+  addedLines,
   allLinesAdded,
   binTargets,
   bySeverity,
-  changedLines,
   clipLine,
+  clipText,
   defineExaminer,
   evidenceLine,
   explainByPatch,
   finding,
   installedFingerprint,
+  isBareFile,
   isCodeLike,
   isProbablyText,
   looksExecutable,
@@ -118,7 +122,7 @@ async function examineScripts(ctx: ExamContext): Promise<Examination> {
     const label = (n: string): string => (implicit && n === 'install' ? ` (implicit: ${rootGypFiles(body.files).map(printable).join(', ')})` : '');
     findings.push(
       finding(ORGAN, 'INSTALL_SCRIPT_PUBLISHED', `published ${publishedNames.join('/')} script: ${quote(published[first] ?? '')}${label(first)}`, {
-        detail: publishedNames.map((n) => `${n}: ${printable(published[n] ?? '')}${label(n)}`).join('\n'),
+        detail: publishedNames.map((n) => `${n}: ${printable(clipText(published[n] ?? ''))}${label(n)}`).join('\n'),
       }),
     );
   }
@@ -168,7 +172,7 @@ function scriptChange(name: string, before: string | undefined, after: string | 
       finding(ORGAN, 'INSTALL_SCRIPT_ADDED', `${name} script stitched in: ${quote(after)}`, {
         file: 'package.json',
         severity,
-        detail: `+ "${name}": ${printable(JSON.stringify(after))}${note}`,
+        detail: `+ "${name}": ${printable(clipText(JSON.stringify(after)))}${note}`,
       }),
     ];
   }
@@ -180,7 +184,7 @@ function scriptChange(name: string, before: string | undefined, after: string | 
       finding(ORGAN, 'INSTALL_SCRIPT_CHANGED', `${name} script changed after publication: ${quote(after)}`, {
         file: 'package.json',
         severity,
-        detail: `- "${name}": ${printable(JSON.stringify(before))}\n+ "${name}": ${printable(JSON.stringify(after))}${note}`,
+        detail: `- "${name}": ${printable(clipText(JSON.stringify(before)))}\n+ "${name}": ${printable(clipText(JSON.stringify(after)))}${note}`,
       }),
     ];
   }
@@ -192,7 +196,8 @@ function implicitGyp(body: Body, installed: InstalledBody): Finding {
   const stitched = gyp.filter((f) => !body.files.has(f));
   const shown = (stitched.length > 0 ? stitched : gyp).map(printable).join(', ');
   const [first] = stitched.length > 0 ? stitched : gyp;
-  const bytes = first === undefined ? undefined : installed.read(first);
+  const size = first === undefined ? undefined : installed.files.get(first)?.size;
+  const bytes = first === undefined || size === undefined || size > DIFF_MAX_BYTES ? undefined : installed.read(first);
   const excerpt = bytes && isProbablyText(bytes) ? `\n${addedFileExcerpt(bytes.toString('utf8'), 8)}` : '';
   const message =
     stitched.length > 0
@@ -205,48 +210,56 @@ function implicitGyp(body: Body, installed: InstalledBody): Finding {
 }
 
 /**
- * Code whose added lines the JS-oriented patterns can judge. gyp files are
- * left out: node-gyp writes build/config.gypi (Node's own build config, full
- * of "lib/child_process.js") on every native build, and a stitched *.gyp is
- * already quoted by IMPLICIT_INSTALL_SCRIPT.
+ * Code whose added lines the JS-oriented patterns can judge: code-like names,
+ * extension-less files (Node loads them by exact path, so byte-diff treats
+ * them as code too) and hashbang scripts. gyp files are left out: node-gyp
+ * writes build/config.gypi (Node's own build config, full of
+ * "lib/child_process.js") on every native build, and a stitched *.gyp is
+ * already quoted by IMPLICIT_INSTALL_SCRIPT. Files above READ_MAX_BYTES are
+ * never read (byte-diff still condemns them from their fingerprints).
  */
-function isSniffable(file: string, bytes: Buffer): boolean {
-  if (/\.gypi?$/i.test(file)) return false;
-  return isProbablyText(bytes) && (isCodeLike(file) || looksExecutable(bytes));
+function sniffable(file: string, size: number | undefined, read: () => Buffer | undefined): Buffer | undefined {
+  if (/\.gypi?$/i.test(file) || size === undefined || size > READ_MAX_BYTES) return undefined;
+  const bytes = read();
+  if (!bytes || !isProbablyText(bytes)) return undefined;
+  return isCodeLike(file) || isBareFile(file) || looksExecutable(bytes) ? bytes : undefined;
 }
 
 interface SniffTarget {
   file: string;
   kind: 'altered' | 'added';
-  lines: ChangedLine[];
+  lines: () => ChangedLine[];
 }
 
-/** Altered or added code-like text files, minus the ones exactly explained by npm or a patch. */
+/**
+ * Altered or added code-like text files, minus the ones exactly explained by
+ * npm or a patch. Only the root package.json declares the scripts npm runs
+ * (npm reads `<package>/package.json` and nothing below it), so a nested
+ * package.json is byte-diff's business (FILE_ADDED / FILE_MODIFIED), not a
+ * script to compare here.
+ */
 function sniffTargets(ctx: ExamContext, body: Body, installed: InstalledBody): SniffTarget[] {
   const targets: SniffTarget[] = [];
   const bins = binTargets(body.manifest, body.files.keys());
   for (const file of sortedKeys(body.files)) {
     const actual = installedFingerprint(ctx.patient, file);
     if (!actual || actual.sha512 === body.files.get(file)?.sha512) continue;
-    const disk = installed.read(file);
-    if (!disk || !isSniffable(file, disk)) continue;
-    const canonical = body.read(file);
+    const disk = sniffable(file, actual.size, () => installed.read(file));
+    if (!disk) continue;
+    const expectedSize = body.files.get(file)?.size ?? 0;
+    const canonical = expectedSize <= READ_MAX_BYTES ? body.read(file) : undefined;
     if (canonical) {
       if (bins.has(file) && npmBinShebangFix(canonical)?.equals(disk)) continue;
       if (explainByPatch(canonical, disk, patchesFor(ctx, file))) continue;
     }
-    const lines =
-      canonical && isProbablyText(canonical)
-        ? changedLines(canonical.toString('utf8'), disk.toString('utf8')).filter((l) => l.op === '+')
-        : allLinesAdded(disk.toString('utf8'));
-    targets.push({ file, kind: 'altered', lines });
+    targets.push({ file, kind: 'altered', lines: () => addedLines(canonical, disk) });
   }
   for (const file of sortedKeys(installed.files)) {
     if (body.files.has(file)) continue;
-    const disk = installed.read(file);
-    if (!disk || !isSniffable(file, disk)) continue;
+    const disk = sniffable(file, installed.files.get(file)?.size, () => installed.read(file));
+    if (!disk) continue;
     if (explainByPatch(undefined, disk, patchesFor(ctx, file))) continue;
-    targets.push({ file, kind: 'added', lines: allLinesAdded(disk.toString('utf8')) });
+    targets.push({ file, kind: 'added', lines: () => allLinesAdded(disk.toString('utf8')) });
   }
   return targets;
 }
@@ -268,28 +281,41 @@ export function capabilitiesOf(line: string): { families: string[]; at: number }
   return { families, at: Math.max(0, at) };
 }
 
-/** Requirement 2.4. */
+/** Requirement 2.4. Each file is sniffed in its own guard: evidence never costs the organ its vote. */
 function sniffCapabilities(ctx: ExamContext, body: Body, installed: InstalledBody): Finding[] {
   const findings: Finding[] = [];
-  for (const target of sniffTargets(ctx, body, installed)) {
-    const families = new Set<string>();
-    const quoted: string[] = [];
-    for (const line of target.lines) {
-      const hit = capabilitiesOf(line.text);
-      if (hit.families.length === 0) continue;
-      for (const f of hit.families) families.add(f);
-      if (quoted.length < MAX_QUOTED_LINES) quoted.push(`${evidenceLine('+ ', line.text, hit.at)}   (line ${line.lineNo}: ${hit.families.join(', ')})`);
+  let targets: SniffTarget[];
+  try {
+    targets = sniffTargets(ctx, body, installed);
+  } catch {
+    return findings;
+  }
+  for (const target of targets) {
+    try {
+      const hit = sniffOne(target);
+      if (hit) findings.push(hit);
+    } catch {
+      // a file too strange to sniff loses its capability evidence; byte-diff still judges its bytes
     }
-    if (families.size === 0) continue;
-    const ordered = CAPABILITIES.map((c) => c.family).filter((f) => families.has(f));
-    findings.push(
-      finding(ORGAN, 'SUSPICIOUS_CAPABILITY', `${printable(target.file)} reaches for ${ordered.join(', ')} in ${target.kind} code`, {
-        file: target.file,
-        detail: quoted.join('\n'),
-      }),
-    );
   }
   return findings;
+}
+
+function sniffOne(target: SniffTarget): Finding | undefined {
+  const families = new Set<string>();
+  const quoted: string[] = [];
+  for (const line of target.lines()) {
+    const hit = capabilitiesOf(line.text);
+    if (hit.families.length === 0) continue;
+    for (const f of hit.families) families.add(f);
+    if (quoted.length < MAX_QUOTED_LINES) quoted.push(`${evidenceLine('+ ', line.text, hit.at)}   (line ${line.lineNo}: ${hit.families.join(', ')})`);
+  }
+  if (families.size === 0) return undefined;
+  const ordered = CAPABILITIES.map((c) => c.family).filter((f) => families.has(f));
+  return finding(ORGAN, 'SUSPICIOUS_CAPABILITY', `${printable(target.file)} reaches for ${ordered.join(', ')} in ${target.kind} code`, {
+    file: target.file,
+    detail: quoted.join('\n'),
+  });
 }
 
 function summarize(findings: Finding[], publishedNames: string[]): string {

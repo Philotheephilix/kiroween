@@ -27,19 +27,22 @@ const ENTRIES = {
   FILE_ADDED: {
     organ: 'byte-diff',
     severity: 'critical',
-    meaning: 'A code-like file was stitched in, and the package has no install script that could have created it.',
-    remedy: `Inspect the added file before anything runs it. ${REINSTALL}`,
+    meaning:
+      'A file Node could load as code was stitched in: a script, a native binary, an extension-less file, a package.json at any depth, a FIFO/socket/device, or any file Node would resolve in place of published code (e.g. full.js beside the published full/). A published install script excuses only files in folders the true body lacks, or non-JavaScript files beside no published native binary.',
+    remedy: `Inspect the added file before anything runs it (the detail says how Node would reach it). ${REINSTALL}`,
   },
   FILE_ADDED_DATA: {
     organ: 'byte-diff',
     severity: 'warn',
-    meaning: 'A non-code file appeared in a package that has no install script (aggregated).',
-    remedy: 'Usually caches or tool output written into node_modules. Check the listed paths; `npm ci` removes them.',
+    meaning:
+      'An inert file appeared in a package that has no install script (aggregated): documentation, images, fonts, styles, type declarations, source maps, plain data that shadows no module, or a Python bytecode cache beside a published .py. Every other kind is FILE_ADDED.',
+    remedy: 'Usually caches or tool output written into node_modules. Check the listed paths; `npm ci` removes them. A planted __pycache__ file would run with the next node-gyp build: delete it if unsure.',
   },
   FILE_GROWN: {
     organ: 'byte-diff',
     severity: 'info',
-    meaning: 'Files added by a published install script, e.g. a native build (aggregated).',
+    meaning:
+      'Files added by a published install script (aggregated): anything in a folder the true body lacks (build/, prebuilds/<platform>/), or a non-JavaScript file in a published folder that holds no published native binary (Prisma engines), or a copy of one of the package\'s own published binaries. Never a package.json, JavaScript beside published files, or a file that shadows published code.',
     remedy: 'Expected for packages that build or download on install. Review the install script if the package is unfamiliar.',
   },
   FILE_MISSING: {
@@ -54,6 +57,12 @@ const ENTRIES = {
     meaning: 'A published file (or directory of published files) is now a symbolic link, so code is loaded from elsewhere.',
     remedy: `Check where the link points (\`ls -l\`). ${REINSTALL}`,
   },
+  FILE_REPLACED_BY_SPECIAL: {
+    organ: 'byte-diff',
+    severity: 'critical',
+    meaning: 'A published file (or directory of published files) is now a FIFO, socket or device. Node reads whatever another process writes into a FIFO; Dependency Guard never opens it.',
+    remedy: `Find the process feeding it (\`ls -l\`, \`lsof\`) and stop it. ${REINSTALL}`,
+  },
   PATCHED: {
     organ: 'byte-diff',
     severity: 'warn',
@@ -63,7 +72,8 @@ const ENTRIES = {
   TRANSPLANT: {
     organ: 'byte-diff',
     severity: 'warn',
-    meaning: 'A file was replaced by a byte-identical file from a verified dependency, by a package with a published install script (esbuild hard-links its platform binary this way).',
+    meaning:
+      "A published bin target or native binary was replaced (or a native binary added) by a byte-identical file from the verified published body of a dependency the package's own published manifest declares, at the version the ledger records or the manifest pins, by a package with a published install script (esbuild hard-links or downloads its platform binary this way). Never JavaScript or a package.json; never a stray or the donor's disk copy.",
     remedy: 'Expected for esbuild-style installers. Nothing to do unless the donor package is unexpected.',
   },
   NPM_BIN_SHEBANG_FIXED: {
@@ -207,8 +217,38 @@ const ENTRIES = {
   PACKAGE_DIR_SYMLINK: {
     organ: 'graph-drift',
     severity: 'critical',
-    meaning: 'The package folder in node_modules is a symbolic link the lockfile does not record. Node loads whatever it points to; Dependency Guard never follows links, so those bytes are unverified.',
+    meaning: 'A package folder in node_modules is a symbolic link the lockfile does not record (and not a link npm\'s linked install strategy made into node_modules/.store), or a scope folder, a package\'s own node_modules folder or a .bin folder is a symbolic link. Node loads whatever it points to; Dependency Guard never follows links, so those bytes are unverified.',
     remedy: `If you ran \`npm link\` on purpose, unlink it before scanning. Otherwise: ${REINSTALL}`,
+  },
+  LINK_RETARGETED: {
+    organ: 'graph-drift',
+    severity: 'critical',
+    meaning: 'A link the lockfile records (a workspace, a file: directory, a linked-strategy store link) points somewhere other than recorded, or a real folder sits where the lockfile records a link.',
+    remedy: `Check where the link points (\`ls -l\`). If you did not re-link it yourself: ${REINSTALL}`,
+  },
+  LOOSE_FILE: {
+    organ: 'graph-drift',
+    severity: 'critical',
+    meaning: 'A regular file, FIFO, socket or device sits directly in a node_modules or scope folder (or where the lockfile records a package folder). Node tries x, x.js, x.json and x.node there before the package folder x/, so it hijacks require(\'x\').',
+    remedy: `npm never writes such files. Inspect it before anything runs, then delete it. ${REINSTALL}`,
+  },
+  UNLISTED_DIRECTORY: {
+    organ: 'graph-drift',
+    severity: 'critical',
+    meaning: 'A folder without package.json, not recorded in the lockfile, holds files in a node_modules folder. Node still loads its index.js for require() of that name, shadowing any verified copy further up.',
+    remedy: `npm installs every package with its package.json. Inspect the folder, then delete it. ${REINSTALL}`,
+  },
+  BIN_LINK_HIJACKED: {
+    organ: 'graph-drift',
+    severity: 'critical',
+    meaning: 'A node_modules/.bin entry is not a link to the file an installed package declares as that bin (a regular file, or a link elsewhere). npm run, npx and package scripts run it by name. POSIX only: on Windows npm writes cmd-shims, which are not checked.',
+    remedy: `Check where it points (\`ls -l node_modules/.bin\`). ${REINSTALL}`,
+  },
+  SHADOW_MODULE: {
+    organ: 'graph-drift',
+    severity: 'critical',
+    meaning: 'A node_modules folder inside a package\'s own files (e.g. src/node_modules) holds entries the true body does not. Node searches it first for require() calls made from that folder\'s parent, before every verified package.',
+    remedy: `Inspect the listed entries, then delete them. ${REINSTALL}`,
   },
   IDENTITY_SWAP: {
     organ: 'graph-drift',
@@ -245,6 +285,12 @@ const ENTRIES = {
     severity: 'warn',
     meaning: 'The lockfile resolves this package over plain http.',
     remedy: 'Use an https registry URL and regenerate the lockfile.',
+  },
+  BUNDLE_FORGED: {
+    organ: 'graph-drift',
+    severity: 'critical',
+    meaning: 'The lockfile marks a package inBundle without an integrity, but no package above it bundles it (or the bundler\'s verified tarball does not contain it). npm only writes inBundle for packages shipped inside a parent\'s tarball; the flag hides the package from verification. It is examined as an ordinary registry package instead.',
+    remedy: `Treat the lockfile change as hostile: restore package-lock.json from a trusted commit and review who changed it. ${REINSTALL}`,
   },
   ORGAN_ERROR: {
     organ: 'any',

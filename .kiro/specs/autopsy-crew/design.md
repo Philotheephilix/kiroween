@@ -42,13 +42,14 @@ export function lineDiffExcerpt(before: string, after: string, maxLines?: number
 | Code | Organ | Severity | Meaning |
 |---|---|---|---|
 | `FILE_MODIFIED` | byte-diff | critical | Installed bytes differ from the true body |
-| `FILE_ADDED` | byte-diff | critical | Code-like file stitched in, package has no install script |
-| `FILE_ADDED_DATA` | byte-diff | warn | Non-code file added, package has no install script |
-| `FILE_GROWN` | byte-diff | info | Files added by a published install script (aggregated) |
+| `FILE_ADDED` | byte-diff | critical | File Node could load as code stitched in (script, native, extension-less, package.json, FIFO, or a file shadowing published code), not excused by an install script |
+| `FILE_ADDED_DATA` | byte-diff | warn | Inert file (docs, images, types, maps, plain data, Python cache) added, package has no install script |
+| `FILE_GROWN` | byte-diff | info | Files added by a published install script in folders the true body lacks, or non-JS files beside no published native binary (aggregated) |
 | `FILE_MISSING` | byte-diff | warn | Published files absent from disk (aggregated) |
 | `FILE_REPLACED_BY_SYMLINK` | byte-diff | critical | Published file is now a symlink |
+| `FILE_REPLACED_BY_SPECIAL` | byte-diff | critical | Published file (or folder) is now a FIFO, socket or device; never opened |
 | `PATCHED` | byte-diff | warn | Difference exactly explained by a patch-package patch |
-| `TRANSPLANT` | byte-diff | warn | File replaced by a byte-identical file of a verified dependency, by a package with an install script |
+| `TRANSPLANT` | byte-diff | warn | Bin target or native binary replaced by a byte-identical file of a declared dependency's verified published body, by a package with an install script |
 | `NPM_BIN_SHEBANG_FIXED` | byte-diff | info | npm's bin-links CRLF→LF shebang rewrite |
 | `LEDGER_BODY_MISMATCH` | byte-diff | critical | Registry tarball does not match ledger integrity |
 | `NO_BODY` | byte-diff | info | True body unavailable (reason given); organ abstains |
@@ -72,24 +73,30 @@ export function lineDiffExcerpt(before: string, after: string, maxLines?: number
 | `ATTESTATION_UNAVAILABLE` | provenance | warn | Attestation URL advertised but unreadable |
 | `REGISTRY_UNREACHABLE` | provenance | warn | Network failure; organ abstains |
 | `STRAY_PACKAGE` | graph-drift | warn | On disk, not in ledger |
-| `PACKAGE_DIR_SYMLINK` | graph-drift | critical | Package folder is a symlink the ledger does not record as a link |
+| `PACKAGE_DIR_SYMLINK` | graph-drift | critical | Package folder is a symlink the ledger does not record (and not a linked-strategy store link), or a scope / own node_modules / .bin folder is a symlink |
+| `LINK_RETARGETED` | graph-drift | critical | A recorded link points elsewhere than recorded, or a real folder sits where the ledger records a link |
+| `LOOSE_FILE` | graph-drift | critical | Regular file / FIFO / socket / device directly in a node_modules or scope folder: hijacks `require('x')` |
+| `UNLISTED_DIRECTORY` | graph-drift | critical | Folder without package.json, not in the ledger, holding files Node loads (index.js) |
+| `BIN_LINK_HIJACKED` | graph-drift | critical | node_modules/.bin entry is not a link to the file its package declares as that bin (POSIX) |
+| `SHADOW_MODULE` | graph-drift | critical | node_modules folder inside a package's own files holds entries the true body does not |
 | `IDENTITY_SWAP` | graph-drift | critical | Installed name ≠ ledger name |
 | `VERSION_DRIFT` | graph-drift | warn | Installed version ≠ ledger version |
 | `INTEGRITY_AMBIGUOUS` | graph-drift | critical | Ledger integrity lists several digests of one algorithm (decoy hash) |
 | `NO_INTEGRITY_RECORDED` | graph-drift | warn | Ledger entry lacks integrity |
 | `NON_REGISTRY_SOURCE` | graph-drift | info | git/file/link dependency |
 | `INSECURE_RESOLVED` | graph-drift | warn | `resolved` uses plain http |
+| `BUNDLE_FORGED` | graph-drift | critical | `inBundle` without integrity, but no package above bundles it (or the bundler's tarball lacks it); examined as a registry package |
 | `ORGAN_ERROR` | any | warn | Unexpected exception inside an organ; it abstains |
 
 ## Organ algorithms
 
 ### byte-diff
 1. No `installed` → abstain. No `body`: `INTEGRITY_MISMATCH` → `LEDGER_BODY_MISMATCH`. Otherwise `NO_BODY` (info) + abstain.
-2. For each true-body file: symlink on disk → `FILE_REPLACED_BY_SYMLINK`. Missing → collect. Fingerprints equal → ok. Otherwise try the explanations in order: shebang fix → patch → transplant. If none applies → `FILE_MODIFIED`.
+2. For each true-body file: symlink on disk → `FILE_REPLACED_BY_SYMLINK`; FIFO/socket/device (`installed.special`, never opened) → `FILE_REPLACED_BY_SPECIAL`. Missing → collect. Fingerprints equal → ok. Otherwise try the explanations in order: shebang fix → patch → transplant. If none applies → `FILE_MODIFIED`. The verdict comes from fingerprints alone; explanations read at most 32 MiB per file and any exception in them leaves the file `FILE_MODIFIED`.
    Files under a bundled `node_modules/` path are read with `installed.read()`.
-3. For each installed file not in the true body: patch-created & equal → `PATCHED`. Published install script → collect into `FILE_GROWN`. Code-like → `FILE_ADDED`. Else → `FILE_ADDED_DATA`.
-4. Transplant donors: names in the true body's `optionalDependencies` ∪ `dependencies`, resolved with `ctx.resolveDependency`, bodies via `ctx.bodyOf`. Match = any donor file with an equal sha512.
-5. Excerpts: `lineDiffExcerpt` (jsdiff `diffLines`), max 12 lines, each ≤ 160 chars, `+ ` / `- ` prefixes. Binary: `binary content changed (a → b bytes)`.
+3. For each installed file, symlink or special file not in the true body: special → `FILE_ADDED`. Patch-created & equal → `PATCHED`. A package.json at any depth, or a file that shadows published code in Node's resolution (inside a folder that replaced a published file; under `<published dir>/node_modules/`; or answering `require('./x')` beside a published `x.js`/`x.json`/`x.node`/`x/`) → `FILE_ADDED`. With a published install script: in a folder the true body lacks → `FILE_GROWN`; JavaScript in a published folder → `FILE_ADDED`; a native binary in a published folder that holds published native binaries → own-copy (`FILE_GROWN`) or donor copy (`TRANSPLANT`), else `FILE_ADDED`; anything else → `FILE_GROWN`. Without one: inert kinds (allowlist: docs, images, fonts, styles, type declarations, source maps, plain data, dotfiles, Python caches of published `.py`) whose first bytes are no hashbang/executable header → `FILE_ADDED_DATA`; everything else (scripts, native, extension-less, unknown kinds) → `FILE_ADDED`.
+4. Transplant donors (only for patients with a published install script, only for bin targets and native binaries, never JavaScript or JSON on either side): packages the TRUE-BODY manifest declares in `optionalDependencies` ∪ `dependencies`, at the version the ledger records for the copy `ctx.resolveDependency` finds (never a stray) or the exact version the manifest pins, read through `ctx.publishedBody(name, version)` (verified, works when npm skipped the package). Tried lazily: installed first, then names that read like this machine's platform, then the rest (≤ 64); first match wins.
+5. Evidence is gathered after every verdict, one guarded job per finding: an exception degrades only that finding's detail. Excerpts: `lineDiffExcerpt` (jsdiff `diffLines`), max 12 lines, each ≤ 160 chars, `+ ` / `- ` prefixes; skipped above 1 MiB or 20 000 lines ("diff omitted: file too large"). JSON key changes are depth-bounded and iterative (`jsonEqual`, `jsonPreview`). Binary: `binary content changed (a → b bytes)`.
 
 ### script-sniffer
 Compare `INSTALL_SCRIPTS` (+ `prepare`, `preprepare`, `postprepare` at warn) between `body.manifest.scripts` and `installed.manifest.scripts`. Implicit gyp check per Req 2.2. Capability patterns (case-sensitive regexes, applied only to added lines of altered/added code-like text files not covered by a patch):
@@ -107,6 +114,10 @@ Identity is `body ?? patient` name@version. Ledger integrity is compared only wh
 
 ### graph-drift
 Pure comparison of `patient.ledger` against `patient.installed.manifest` and the ledger flags. Always examines (never abstains).
+- Census anomalies (`patient.anomaly`, set by the orchestrator from `disk.ts surveyNodeModules` → `census.ts planCensus`): one critical finding per anomaly kind (`LOOSE_FILE`, `UNLISTED_DIRECTORY`, `PACKAGE_DIR_SYMLINK`, `LINK_RETARGETED`, `BIN_LINK_HIJACKED`); no disk access in the organ.
+- `patient.forgedBundle` → `BUNDLE_FORGED` (the ledger copy it sees has no `inBundle`, so `NO_INTEGRITY_RECORDED` applies too).
+- A patient whose ledger entry is a `link` exists only when a real folder sits there → `LINK_RETARGETED`.
+- Installed paths under a `node_modules` folder inside the package (any segment but the first, not followed by a dot entry): links and special files always, regular files when the true body lacks them → `SHADOW_MODULE`, one finding per folder.
 
 ## Correctness properties
 Implemented in `cli/test/properties/crew.prop.test.ts` and `verdict.prop.test.ts`. Each test names itself `Feature: autopsy-crew, Property N`.
@@ -116,7 +127,7 @@ Implemented in `cli/test/properties/crew.prop.test.ts` and `verdict.prop.test.ts
 - **Property 3: Scan verdict is an existential over patients.** *For any* patient results, `overallVerdict(r, s)` is MONSTER iff some patient is MONSTER, for both values of `s`. **Validates: Requirement 5.3**
 - **Property 4: A true body passes its own autopsy.** *For any* generated file tree, byte-diff examining an installed body identical to the true body votes `alive` with no warn or critical findings. **Validates: Requirement 1.1**
 - **Property 5: Any single-byte stitch is caught and located.** *For any* tree, any file in it and any byte change to that file, byte-diff reports exactly one `FILE_MODIFIED` and it names that file. **Validates: Requirement 1.1**
-- **Property 6: Stitched-in code is caught unless an install script explains it.** *For any* tree and any added code-like file, byte-diff reports `FILE_ADDED` (critical) iff the true body declares no install script. **Validates: Requirements 1.2, 1.3**
+- **Property 6: Stitched-in code is caught unless an install script explains it.** *For any* tree and any added code-like file, byte-diff reports `FILE_ADDED` (critical) when the true body declares no install script; with one, a file in a folder the true body lacks is `FILE_GROWN`, and JavaScript beside published files is still `FILE_ADDED`. **Validates: Requirements 1.2, 1.3, 1.11**
 - **Property 7: Stitched-in install scripts are caught.** *For any* true manifest and any script text injected into `preinstall`/`install`/`postinstall` that differs from the published one, script-sniffer votes `monster`. **Validates: Requirement 2.1**
 - **Property 8: Determinism.** *For any* tree, examining the same patient twice, or with map insertion order shuffled, yields deep-equal reports. **Validates: Requirement 5.4**
 
