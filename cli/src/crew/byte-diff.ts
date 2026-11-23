@@ -526,10 +526,12 @@ class Autopsy {
       if (preempted) return { kind: 'critical', reason: preempted };
       if (!this.shape.dirs.has(dir)) return { kind: 'grown' };
       if (isScriptFile(file)) return { kind: 'critical', reason: `JavaScript added to ${where}, a folder the true body already has: install scripts grow files in folders of their own` };
-      if (!isNativeFile(file) && !isBareFile(file)) return { kind: 'grown' };
-      // A binary written beside published files: a copy of one of the package's own published
-      // binaries, of a declared dependency's (esbuild's lib/downloaded-*), or, where no published
-      // binary sits, a native executable an installer downloaded (Prisma's engines).
+      const inert = isInertFile(file) || isPythonCacheOf(file, this.body.files);
+      if (inert && (isLink || !looksExecutable(this.head(file)))) return { kind: 'grown' };
+      // Anything else Node could load by exact path, written beside published files: only a copy
+      // of one of the package's own published binaries, of a declared dependency's (esbuild's
+      // lib/downloaded-*), or, where no published binary sits, a native executable an installer
+      // downloaded (Prisma's engines).
       if (!isLink) {
         const fp = this.installed.files.get(file);
         const own = fp && this.ownCopy(fp.sha512);
@@ -543,9 +545,11 @@ class Autopsy {
       }
       return {
         kind: 'critical',
-        reason: isBareFile(file)
-          ? `an extension-less file in ${where} that is not a native executable: Node loads it as JavaScript whenever its exact path is required`
-          : `a native-named file in ${where} that is not a native binary`,
+        reason: inert
+          ? `a hashbang script or native executable under a data-like name in ${where}`
+          : isNativeFile(file)
+            ? `a native-named file in ${where} that is not a native binary`
+            : `${isBareFile(file) ? 'an extension-less file' : 'a file of no inert kind'} in ${where} that is not a native executable: Node loads it as JavaScript whenever its exact path is required`,
       };
     }
     if (isPythonCacheOf(file, this.body.files)) return this.dataUnlessExecutable(file, isLink, 'Python bytecode cache of a published .py');
