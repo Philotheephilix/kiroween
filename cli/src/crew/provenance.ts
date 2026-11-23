@@ -436,11 +436,19 @@ function provenanceVerified(statement: unknown, certificate: X509Certificate): F
   return finding(ORGAN, 'PROVENANCE_VERIFIED', message, { detail: [...lines.map(printable), NOT_CHECKED].join('\n') });
 }
 
+/** Summaries for the condemning codes, whose messages are too long to cut well. */
+const CRITICAL_SUMMARY: Record<string, string> = {
+  LEDGER_FORGED: 'forged ledger: integrity differs from the registry',
+  SIGNATURE_INVALID: 'registry signature does not verify',
+  PROVENANCE_MISMATCH: 'SLSA provenance attests a different tarball',
+  PROVENANCE_SIGNATURE_INVALID: 'SLSA provenance signature does not verify',
+};
+
 function summarize(findings: Finding[]): string {
   const critical = bySeverity(findings, 'critical');
   const warn = bySeverity(findings, 'warn');
   const [firstCritical] = critical;
-  if (critical.length === 1 && firstCritical) return summaryOf(firstCritical);
+  if (critical.length === 1 && firstCritical) return CRITICAL_SUMMARY[firstCritical.code] ?? summaryOf(firstCritical);
   if (critical.length > 1) return `${critical.length} cryptographic contradictions`;
   const signed = findings.some((f) => f.code === 'SIGNATURE_VERIFIED');
   const proven = findings.some((f) => f.code === 'PROVENANCE_VERIFIED');

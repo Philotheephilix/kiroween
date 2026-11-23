@@ -11,6 +11,7 @@ import {
   isCodeLike,
   isNestedModulePath,
   isProbablyText,
+  jsonChanges,
   lineDiffExcerpt,
   looksExecutable,
   npmBinShebangFix,
@@ -66,6 +67,9 @@ async function examineBytes(ctx: ExamContext): Promise<Examination> {
 function noBody(ctx: ExamContext, bundledMissing: string | undefined): Examination {
   const failure = ctx.reanimationError;
   const { name, version } = ctx.patient;
+  const poisoned = failure && cachePoisonNotes([failure.message]).length > 0
+    ? [finding(ORGAN, 'CACHE_POISONED', 'an npm cache entry failed verification and was ignored', { detail: printable(failure.message) })]
+    : [];
   if (!bundledMissing && failure?.reason === 'INTEGRITY_MISMATCH') {
     return {
       examined: false,
@@ -74,6 +78,7 @@ function noBody(ctx: ExamContext, bundledMissing: string | undefined): Examinati
         finding(ORGAN, 'LEDGER_BODY_MISMATCH', `the tarball served for ${name}@${version} does not match the lockfile integrity`, {
           detail: printable(failure.message),
         }),
+        ...poisoned,
       ],
     };
   }
@@ -82,10 +87,7 @@ function noBody(ctx: ExamContext, bundledMissing: string | undefined): Examinati
     .filter((s): s is string => !!s)
     .map(printable)
     .join('\n');
-  const findings = [finding(ORGAN, 'NO_BODY', `true body unavailable: ${why}${failure && !bundledMissing ? ` (${failure.reason})` : ''}`, { detail })];
-  if (failure && cachePoisonNotes([failure.message]).length > 0) {
-    findings.push(finding(ORGAN, 'CACHE_POISONED', 'an npm cache entry failed verification and was ignored', { detail: printable(failure.message) }));
-  }
+  const findings = [finding(ORGAN, 'NO_BODY', `true body unavailable: ${why}${failure && !bundledMissing ? ` (${failure.reason})` : ''}`, { detail }), ...poisoned];
   return { examined: false, summary: `no true body: ${why}`, findings };
 }
 
@@ -94,12 +96,17 @@ interface Donor {
   body: Body;
 }
 
+interface DonorIndex {
+  byHash: Map<string, { donor: Donor; file: string }>;
+  patients: Patient[];
+}
+
 /** One examination of one installed body against its true body. */
 class Autopsy {
   private readonly symlinks: Set<string>;
   private readonly bins: Set<string>;
   private readonly installScripts: string[];
-  private donorIndex: Promise<Map<string, { donor: Donor; file: string }>> | undefined;
+  private donorIndex: Promise<DonorIndex> | undefined;
 
   constructor(
     private readonly ctx: ExamContext,
@@ -232,15 +239,27 @@ class Autopsy {
     }
     const transplant = await this.transplantFor(file, actual);
     if (transplant) return transplant;
-    return this.modified(file, expected, actual, canonical, disk);
+    const modified = this.modified(file, expected, actual, canonical, disk);
+    const twin = await this.donorDiskTwin(actual.sha512);
+    if (twin) {
+      modified.detail = `${modified.detail ?? ''}\nnot a transplant: the same bytes sit at ${printable(twin)}, but they match no verified dependency body`.trim();
+    }
+    return modified;
   }
 
   private modified(file: string, expected: FileFingerprint, actual: FileFingerprint, canonical: Buffer | undefined, disk: Buffer | undefined): Finding {
     const name = printable(file);
     if (canonical && disk && isProbablyText(canonical) && isProbablyText(disk)) {
-      const diff = lineDiffExcerpt(canonical.toString('utf8'), disk.toString('utf8'));
+      const before = canonical.toString('utf8');
+      const after = disk.toString('utf8');
+      const diff = lineDiffExcerpt(before, after);
       if (diff.added === 0 && diff.removed === 0) {
         return finding(ORGAN, 'FILE_MODIFIED', `${name} altered after publication (final newline only)`, { file, detail: 'only the newline at the end of the file changed' });
+      }
+      const json = file.endsWith('.json') ? jsonChanges(before, after) : undefined;
+      if (json && diff.added + diff.removed > 2 * json.changes.length + 2) {
+        // A rewritten JSON file (e.g. reformatted while a script was stitched in): show what changed, not every line.
+        return finding(ORGAN, 'FILE_MODIFIED', `${name} altered after publication (${json.summary})`, { file, detail: json.excerpt });
       }
       return finding(ORGAN, 'FILE_MODIFIED', `${name} altered after publication (+${diff.added} −${diff.removed})`, { file, detail: diff.excerpt });
     }
@@ -260,7 +279,7 @@ class Autopsy {
    */
   private async transplantFor(file: string, actual: FileFingerprint): Promise<Finding | undefined> {
     if (this.installScripts.length === 0) return undefined;
-    const match = (await this.donors()).get(actual.sha512);
+    const match = (await this.donors()).byHash.get(actual.sha512);
     if (!match) return undefined;
     const { donor, file: donorFile } = match;
     const donorName = `${donor.body.name}@${donor.body.version}`;
@@ -275,14 +294,29 @@ class Autopsy {
     });
   }
 
-  /** sha512 → first donor file with that hash, over the true bodies of resolved dependencies. */
-  private donors(): Promise<Map<string, { donor: Donor; file: string }>> {
+  /**
+   * When a modified file of a package with install scripts equals a file of a
+   * dependency's DISK copy (a hard link was written through, or both were
+   * replaced), say so: it is evidence, never an explanation.
+   */
+  private async donorDiskTwin(sha512: string): Promise<string | undefined> {
+    if (this.installScripts.length === 0) return undefined;
+    for (const patient of (await this.donors()).patients) {
+      const files = patient.installed?.files;
+      if (!files) continue;
+      for (const f of sortedKeys(files)) if (files.get(f)?.sha512 === sha512) return `${patient.id}/${f}`;
+    }
+    return undefined;
+  }
+
+  /** The resolved dependencies, and sha512 → first donor file with that hash over their TRUE bodies. */
+  private donors(): Promise<DonorIndex> {
     this.donorIndex ??= this.buildDonorIndex();
     return this.donorIndex;
   }
 
-  private async buildDonorIndex(): Promise<Map<string, { donor: Donor; file: string }>> {
-    const index = new Map<string, { donor: Donor; file: string }>();
+  private async buildDonorIndex(): Promise<DonorIndex> {
+    const index: DonorIndex = { byHash: new Map(), patients: [] };
     const names = new Set<string>();
     for (const field of ['optionalDependencies', 'dependencies'] as const) {
       const deps: unknown = this.body.manifest[field];
@@ -291,6 +325,7 @@ class Autopsy {
     for (const depName of [...names].sort()) {
       const patient = this.ctx.resolveDependency(this.ctx.patient.id, depName);
       if (!patient || patient.id === this.ctx.patient.id) continue;
+      index.patients.push(patient);
       let body: Body | undefined;
       try {
         body = await this.ctx.bodyOf(patient.id);
@@ -300,7 +335,7 @@ class Autopsy {
       if (!body) continue;
       for (const f of sortedKeys(body.files)) {
         const fp = body.files.get(f);
-        if (fp && !index.has(fp.sha512)) index.set(fp.sha512, { donor: { patient, body }, file: f });
+        if (fp && !index.byHash.has(fp.sha512)) index.byHash.set(fp.sha512, { donor: { patient, body }, file: f });
       }
     }
     return index;
@@ -327,8 +362,9 @@ function summarize(findings: Finding[], matched: number): string {
   }
   const [firstWarn] = warn;
   if (warn.length === 1 && firstWarn) return summaryOf(firstWarn);
-  if (warn.length > 1) return `${plural(matched, 'file')} match; ${warn.length} scars, none fatal`;
+  const match = `${plural(matched, 'file')} ${matched === 1 ? 'matches' : 'match'}`;
+  if (warn.length > 1) return `${match}; ${warn.length} scars, none fatal`;
   const explained = findings.filter((f) => f.code === 'NPM_BIN_SHEBANG_FIXED').length;
-  if (explained > 0) return `${plural(matched, 'file')} match, ${explained} fixed up by npm`;
+  if (explained > 0) return `${match}, ${explained} fixed up by npm`;
   return matched === 1 ? 'the only file matches the true body' : `all ${matched} files match the true body`;
 }

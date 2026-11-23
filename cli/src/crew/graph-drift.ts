@@ -33,16 +33,18 @@ async function examineGraph(ctx: ExamContext): Promise<Examination> {
   }
 
   const findings: Finding[] = [];
+  /** Short summaries for findings whose message is too long to summarise well. */
+  const short = new Map<Finding, string>();
   const manifest = patient.installed?.manifest;
   const installedName = text(manifest?.name);
   const installedVersion = text(manifest?.version);
   if (installedName !== undefined && installedName !== ledger.name) {
-    findings.push(
-      finding(ORGAN, 'IDENTITY_SWAP', `${id} holds ${printable(installedName)}, but the ledger records ${printable(ledger.name)}`, {
-        file: 'package.json',
-        detail: `ledger:    ${printable(ledger.name)}@${printable(ledger.version)}\ninstalled: ${printable(installedName)}@${printable(installedVersion ?? '?')}`,
-      }),
-    );
+    const swap = finding(ORGAN, 'IDENTITY_SWAP', `${id} holds ${printable(installedName)}, but the ledger records ${printable(ledger.name)}`, {
+      file: 'package.json',
+      detail: `ledger:    ${printable(ledger.name)}@${printable(ledger.version)}\ninstalled: ${printable(installedName)}@${printable(installedVersion ?? '?')}`,
+    });
+    short.set(swap, `identity swap: ${printable(installedName)} posing as ${printable(ledger.name)}`);
+    findings.push(swap);
   }
   if (installedVersion !== undefined && ledger.version !== '' && installedVersion !== ledger.version) {
     findings.push(
@@ -65,13 +67,13 @@ async function examineGraph(ctx: ExamContext): Promise<Examination> {
   if (!ledger.integrity && !ledger.link && !ledger.inBundle && remote) {
     findings.push(finding(ORGAN, 'NO_INTEGRITY_RECORDED', `the ledger records no integrity for ${printable(ledger.name)}@${printable(ledger.version)}`, { detail: 'the download was never pinned to a hash' }));
   }
-  return { examined: true, summary: summarize(findings), findings };
+  return { examined: true, summary: summarize(findings, short), findings };
 }
 
-function summarize(findings: Finding[]): string {
+function summarize(findings: Finding[], short: Map<Finding, string>): string {
   const serious = [...bySeverity(findings, 'critical'), ...bySeverity(findings, 'warn')];
   const [first] = serious;
-  if (serious.length === 1 && first) return summaryOf(first);
+  if (serious.length === 1 && first) return short.get(first) ?? summaryOf(first);
   if (serious.length > 1) return bySeverity(findings, 'critical').length > 0 ? `${serious.length} contradictions with the ledger` : `${serious.length} scars, none fatal`;
   if (findings.some((f) => f.code === 'NON_REGISTRY_SOURCE')) return 'matches the ledger (not a registry source)';
   return 'matches the ledger';

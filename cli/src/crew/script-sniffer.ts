@@ -114,9 +114,11 @@ async function examineScripts(ctx: ExamContext): Promise<Examination> {
   const publishedNames = Object.keys(published);
   if (publishedNames.length > 0) {
     const first = publishedNames[0] ?? '';
+    const implicit = scriptsOf(body.manifest)['install'] === undefined && published['install'] !== undefined;
+    const label = (n: string): string => (implicit && n === 'install' ? ` (implicit: ${rootGypFiles(body.files).map(printable).join(', ')})` : '');
     findings.push(
-      finding(ORGAN, 'INSTALL_SCRIPT_PUBLISHED', `published ${publishedNames.join('/')} script: ${quote(published[first] ?? '')}`, {
-        detail: publishedNames.map((n) => `${n}: ${printable(published[n] ?? '')}`).join('\n'),
+      finding(ORGAN, 'INSTALL_SCRIPT_PUBLISHED', `published ${publishedNames.join('/')} script: ${quote(published[first] ?? '')}${label(first)}`, {
+        detail: publishedNames.map((n) => `${n}: ${printable(published[n] ?? '')}${label(n)}`).join('\n'),
       }),
     );
   }
@@ -202,6 +204,17 @@ function implicitGyp(body: Body, installed: InstalledBody): Finding {
   });
 }
 
+/**
+ * Code whose added lines the JS-oriented patterns can judge. gyp files are
+ * left out: node-gyp writes build/config.gypi (Node's own build config, full
+ * of "lib/child_process.js") on every native build, and a stitched *.gyp is
+ * already quoted by IMPLICIT_INSTALL_SCRIPT.
+ */
+function isSniffable(file: string, bytes: Buffer): boolean {
+  if (/\.gypi?$/i.test(file)) return false;
+  return isProbablyText(bytes) && (isCodeLike(file) || looksExecutable(bytes));
+}
+
 interface SniffTarget {
   file: string;
   kind: 'altered' | 'added';
@@ -216,7 +229,7 @@ function sniffTargets(ctx: ExamContext, body: Body, installed: InstalledBody): S
     const actual = installedFingerprint(ctx.patient, file);
     if (!actual || actual.sha512 === body.files.get(file)?.sha512) continue;
     const disk = installed.read(file);
-    if (!disk || !isProbablyText(disk) || (!isCodeLike(file) && !looksExecutable(disk))) continue;
+    if (!disk || !isSniffable(file, disk)) continue;
     const canonical = body.read(file);
     if (canonical) {
       if (bins.has(file) && npmBinShebangFix(canonical)?.equals(disk)) continue;
@@ -231,7 +244,7 @@ function sniffTargets(ctx: ExamContext, body: Body, installed: InstalledBody): S
   for (const file of sortedKeys(installed.files)) {
     if (body.files.has(file)) continue;
     const disk = installed.read(file);
-    if (!disk || !isProbablyText(disk) || (!isCodeLike(file) && !looksExecutable(disk))) continue;
+    if (!disk || !isSniffable(file, disk)) continue;
     if (explainByPatch(undefined, disk, patchesFor(ctx, file))) continue;
     targets.push({ file, kind: 'added', lines: allLinesAdded(disk.toString('utf8')) });
   }

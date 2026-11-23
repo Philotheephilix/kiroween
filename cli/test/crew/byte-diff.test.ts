@@ -58,8 +58,27 @@ describe('byte-diff: FILE_MODIFIED (Req 1.1)', () => {
     const published = smallPackage();
     const { ctx } = scenario({ published, installed: { ...published, 'package.json': manifestText({ name: 'pkg', version: '1.0.0', main: 'index.js', scripts: { postinstall: 'node x' } }) } });
     const report = await byteDiff.examine(ctx);
-    expect(report.findings[0]).toMatchObject({ code: 'FILE_MODIFIED', file: 'package.json' });
-    expect(report.findings[0]?.detail).toContain('+   "scripts": {');
+    expect(report.findings).toEqual([
+      { organ: 'byte-diff', severity: 'critical', code: 'FILE_MODIFIED', message: 'package.json altered after publication (1 key added)', file: 'package.json', detail: '+ scripts: {"postinstall":"node x"}' },
+    ]);
+  });
+
+  it('a reformatted JSON file shows the keys that changed, not every line', async () => {
+    const original = { name: 'color-name', version: '1.1.4', main: 'index.js', files: ['index.js'], keywords: ['color', 'name', 'css'], license: 'MIT' };
+    const published = { 'package.json': `${JSON.stringify(original, null, '\t')}\n`, 'index.js': 'x\n' };
+    const swapped = `${JSON.stringify({ ...original, name: 'colour-name-evil', dependencies: { '@evil/x': '1.0.0' } }, null, 2)}\n`;
+    const { ctx } = scenario({ published, installed: { ...published, 'package.json': swapped } });
+    const [f] = (await byteDiff.examine(ctx)).findings;
+    expect(f?.message).toBe('package.json altered after publication (1 key added, 1 value changed)');
+    expect(f?.detail).toBe('+ dependencies: {"@evil/x":"1.0.0"}\n- name: "color-name"\n+ name: "colour-name-evil"');
+  });
+
+  it('a JSON file with the same content in different bytes says so', async () => {
+    const published = { 'package.json': '{\n\t"name": "pkg",\n\t"version": "1.0.0",\n\t"main": "index.js"\n}\n' };
+    const { ctx } = scenario({ published, installed: { 'package.json': '{\n  "main": "index.js",\n  "name": "pkg",\n  "version": "1.0.0"\n}\n' } });
+    expect((await byteDiff.examine(ctx)).findings).toMatchObject([
+      { code: 'FILE_MODIFIED', severity: 'critical', message: 'package.json altered after publication (formatting only)', detail: 'same JSON, different bytes (whitespace or key order)' },
+    ]);
   });
 });
 
@@ -269,11 +288,12 @@ describe('byte-diff: TRANSPLANT, the esbuild postinstall (Req 1.7)', () => {
     expect(f?.detail).toContain('byte-identical to bin/esbuild in the verified true body of @esbuild/linux-x64@0.25.0');
   });
 
-  it('a binary that only matches the donor disk copy (not its true body) is FILE_MODIFIED', async () => {
+  it('a binary that only matches the donor disk copy (not its true body) is FILE_MODIFIED, with that evidence', async () => {
     const forged = Buffer.from('forged binary, also planted in the donor dir');
     const report = await byteDiff.examine(esbuildCase({ installedBinary: forged }));
     expect(report.vote).toBe('monster');
     expect(report.findings).toMatchObject([{ code: 'FILE_MODIFIED', file: 'bin/esbuild' }]);
+    expect(report.findings[0]?.detail?.split('\n').at(-1)).toBe('not a transplant: the same bytes sit at node_modules/@esbuild/linux-x64/bin/esbuild, but they match no verified dependency body');
   });
 
   it('without a published install script a matching file is still FILE_MODIFIED', async () => {

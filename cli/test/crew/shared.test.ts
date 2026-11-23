@@ -249,9 +249,18 @@ describe('summaries, text and the examiner wrapper', () => {
     expect(finding('graph-drift', 'STRAY_PACKAGE', 'm', { detail: '' })).not.toHaveProperty('detail');
   });
   it('cachePoisonNotes picks out failed cache verification notes', () => {
-    expect(cachePoisonNotes(['npm cache entry failed integrity, re-downloaded', 'served from registry', 'possible cache poisoning'])).toEqual([
-      'npm cache entry failed integrity, re-downloaded',
+    expect(
+      cachePoisonNotes([
+        'npm cache entry failed integrity; the tarball was re-downloaded and verified',
+        'served from registry',
+        'possible cache poisoning',
+        'The npm cache does not hold a verified tarball for x (an npm cache entry for it exists but failed verification)',
+        'not in the npm cache, and the download failed: ECONNRESET',
+      ]),
+    ).toEqual([
+      'npm cache entry failed integrity; the tarball was re-downloaded and verified',
       'possible cache poisoning',
+      'The npm cache does not hold a verified tarball for x (an npm cache entry for it exists but failed verification)',
     ]);
   });
   it('defineExaminer turns a throw into ORGAN_ERROR and an abstain', async () => {

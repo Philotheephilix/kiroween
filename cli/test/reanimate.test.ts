@@ -3,11 +3,11 @@ import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cachePathFor } from '../src/cache.js';
-import { NOTE_CACHE_POISONED, reanimate, ReanimationError } from '../src/reanimate.js';
+import { bundledBody, locateBundle, NOTE_CACHE_POISONED, reanimate, ReanimationError } from '../src/reanimate.js';
 import type { ReanimateTarget } from '../src/reanimate.js';
 import { createRegistryClient, RegistryHttpError } from '../src/registry.js';
 import { parseSri, sriOf } from '../src/sri.js';
-import type { RegistryClient, ReanimationReason, VersionManifest } from '../src/types.js';
+import type { LedgerEntry, RegistryClient, ReanimationReason, VersionManifest } from '../src/types.js';
 import { buildTgz, fingerprintsOf, makeTempDir, removeDir, sha512Hex } from './helpers/tarballs.js';
 import type { FileTree } from './helpers/tarballs.js';
 
@@ -252,6 +252,13 @@ describe('reanimate: every failure reason', () => {
     );
   });
 
+  it('FETCH_FAILED (not INTEGRITY_MISMATCH) when the registry contradicts its own integrity and the ledger vouched for nothing', async () => {
+    const other = await buildTgz({ 'index.js': 'other' });
+    const registry = fakeRegistry({ manifest: { name: 'demo', version: '1.0.0', dist: { integrity } }, tarball: other });
+    const error = await expectFailure(reanimate(target({ integrity: undefined }), { cacheDir, registry }), 'FETCH_FAILED');
+    expect(error.message).toMatch(/its own published integrity/);
+  });
+
   it('CORRUPT_TARBALL when verified bytes are not a readable tarball', async () => {
     const notTar = gzipSync(Buffer.alloc(1024, 0x41));
     await expectFailure(
@@ -261,6 +268,65 @@ describe('reanimate: every failure reason', () => {
     const badGzip = Buffer.from([0x1f, 0x8b, 0x08, 0, 1, 2, 3, 4]);
     await putInCache(sriOf(badGzip), badGzip);
     await expectFailure(reanimate(target({ integrity: sriOf(badGzip) }), { cacheDir, registry: null }), 'CORRUPT_TARBALL');
+  });
+});
+
+describe('bundled dependencies', () => {
+  const entries = new Map<string, Pick<LedgerEntry, 'inBundle'>>([
+    ['node_modules/npm', {}],
+    ['node_modules/npm/node_modules/a', { inBundle: true }],
+    ['node_modules/npm/node_modules/a/node_modules/@s/b', { inBundle: true }],
+    ['node_modules/top-bundled', { inBundle: true }],
+    ['node_modules/x', {}],
+    ['node_modules/x/node_modules/y', {}],
+    ['node_modules/orphan/node_modules/z', { inBundle: true }],
+  ]);
+  const at = (p: string) => entries.get(p);
+
+  it('locates the nearest ancestor that is not itself bundled', () => {
+    expect(locateBundle('node_modules/npm/node_modules/a', at)).toEqual({ bundler: 'node_modules/npm', subpath: 'node_modules/a' });
+    expect(locateBundle('node_modules/npm/node_modules/a/node_modules/@s/b', at)).toEqual({
+      bundler: 'node_modules/npm',
+      subpath: 'node_modules/a/node_modules/@s/b',
+    });
+  });
+
+  it('does not treat ordinary, top-level or orphaned entries as bundled', () => {
+    expect(locateBundle('node_modules/npm', at)).toBeUndefined();
+    expect(locateBundle('node_modules/x/node_modules/y', at)).toBeUndefined();
+    // A root project's own bundleDependencies are installed from the registry.
+    expect(locateBundle('node_modules/top-bundled', at)).toBeUndefined();
+    expect(locateBundle('node_modules/orphan/node_modules/z', at)).toBeUndefined();
+  });
+
+  it('re-roots the bundled folder of the bundler body', async () => {
+    const parentTree: FileTree = {
+      'package.json': '{"name":"npm","version":"10.0.0"}',
+      'node_modules/a/package.json': '{"name":"a","version":"1.0.0"}',
+      'node_modules/a/index.js': 'bundled a',
+      'node_modules/a/.gitignore': 'x',
+      'node_modules/a/node_modules/@s/b/package.json': '{"name":"@s/b","version":"2.0.0"}',
+    };
+    const parentTgz = await buildTgz(parentTree);
+    const parent = await reanimate({ name: 'npm', version: '10.0.0', integrity: sriOf(parentTgz) }, { cacheDir, registry: fakeRegistry({ tarball: parentTgz }) });
+
+    const a = bundledBody(parent, 'node_modules/a', { name: 'a', version: '1.0.0' });
+    expect(a?.files).toEqual(
+      fingerprintsOf({
+        'package.json': parentTree['node_modules/a/package.json'] ?? '',
+        'index.js': 'bundled a',
+        '.npmignore': 'x',
+        'node_modules/@s/b/package.json': parentTree['node_modules/a/node_modules/@s/b/package.json'] ?? '',
+      }),
+    );
+    expect(a).toMatchObject({ name: 'a', version: '1.0.0', integrity: parent.integrity, source: 'registry', manifest: { name: 'a' } });
+    expect(a?.read('index.js')?.toString()).toBe('bundled a');
+    expect(a?.read('../package.json')).toBeUndefined();
+    expect(a?.notes[0]).toMatch(/bundled inside npm@10\.0\.0/);
+
+    const b = bundledBody(parent, 'node_modules/a/node_modules/@s/b', { name: '@s/b', version: '2.0.0' });
+    expect([...(b?.files.keys() ?? [])]).toEqual(['package.json']);
+    expect(bundledBody(parent, 'node_modules/missing', { name: 'missing', version: '1.0.0' })).toBeUndefined();
   });
 });
 

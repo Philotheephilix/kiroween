@@ -105,6 +105,7 @@ describe('script-sniffer: implicit node-gyp (Req 2.2)', () => {
     const report = await scriptSniffer.examine(ctx);
     expect(report.vote).toBe('alive');
     expect(report.findings.map((f) => f.code)).toEqual(['INSTALL_SCRIPT_PUBLISHED']);
+    expect(report.summary).toBe('install script as published');
   });
 
   it('a stitched preinstall suppresses the implicit install: ADDED (critical) + REMOVED (warn)', async () => {
@@ -186,6 +187,16 @@ describe('script-sniffer: capability toxicology (Req 2.4)', () => {
       patches: [makePatch('lib/a.js', 'a();\n', patched)],
     });
     expect((await scriptSniffer.examine(ctx)).findings).toEqual([]);
+  });
+
+  it('leaves node-gyp build config alone (build/config.gypi lists lib/child_process.js on every native build)', async () => {
+    const published = pkg({}, { 'binding.gyp': '{ "targets": [] }\n' });
+    const configGypi = '{\n  "variables": {\n    "node_builtin_shareable_builtins": [\n      "lib/child_process.js",\n      "lib/dns.js"\n    ],\n    "userconfig": "/root/.npmrc"\n  }\n}\n';
+    const { ctx } = scenario({ published, installed: { ...published, 'build/config.gypi': configGypi, 'build/Release/tiny.node': Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0]) } });
+    const report = await scriptSniffer.examine(ctx);
+    expect(report.findings).toEqual([
+      { organ: 'script-sniffer', severity: 'info', code: 'INSTALL_SCRIPT_PUBLISHED', message: 'published install script: node-gyp rebuild (implicit: binding.gyp)', detail: 'install: node-gyp rebuild (implicit: binding.gyp)' },
+    ]);
   });
 
   it('sniffs hashbang scripts added under innocent names', async () => {

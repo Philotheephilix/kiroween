@@ -4,7 +4,7 @@ import { NPM_REGISTRY, tarballUrl } from './registry.js';
 import { parseSri, shasumToSri, sriOf, strongest, verifySri } from './sri.js';
 import { extractFile, gunzipTarball, indexTarball } from './tarball.js';
 import type { TarballIndex, TarOptions } from './tarball.js';
-import type { Body, ReanimationReason, RegistryClient, VersionManifest } from './types.js';
+import type { Body, FileFingerprint, LedgerEntry, ReanimationReason, RegistryClient, VersionManifest } from './types.js';
 
 /**
  * Dead sources → the true body. Bytes are trusted only after they verify
@@ -134,24 +134,30 @@ export async function reanimate(target: ReanimateTarget, deps: ReanimateDeps): P
     try {
       tgz = await registry.tarball(downloadUrl);
     } catch (error) {
-      if ((error as { status?: unknown }).status === 404) {
+      if (typeof error === 'object' && error !== null && (error as { status?: unknown }).status === 404) {
         fail('NOT_FOUND', `The registry has no tarball for ${id} at ${downloadUrl}.`);
       }
       fail('FETCH_FAILED', `Could not download ${downloadUrl}: ${errorText(error)}`);
     }
     if (!verifySri(tgz, integrity)) {
       const actual = sriOf(tgz, strongest(parseSri(integrity)));
-      fail('INTEGRITY_MISMATCH', `The tarball downloaded for ${id} from ${downloadUrl} is ${actual}, but the expected integrity is ${integrity}${poisonedHint}.`);
+      if (target.integrity === undefined || integrity !== target.integrity) {
+        // The ledger vouched for nothing here: the registry contradicts itself.
+        // That is a transport/registry fault, not evidence against the ledger.
+        fail('FETCH_FAILED', `The registry served ${actual} for ${id} from ${downloadUrl}, which does not match its own published integrity ${integrity}.`);
+      }
+      fail('INTEGRITY_MISMATCH', `The tarball downloaded for ${id} from ${downloadUrl} is ${actual}, but the ledger integrity is ${integrity}${poisonedHint}.`);
     }
     source = 'registry';
     if (cached.poisoned) notes.push(`${NOTE_CACHE_POISONED}; the tarball was re-downloaded and verified`);
   }
 
   // 6. Read the verified tarball the way npm extracts it.
+  let tar: Buffer;
   let index: TarballIndex;
   let manifestBytes: Buffer | undefined;
   try {
-    const tar = gunzipTarball(tgz);
+    tar = gunzipTarball(tgz);
     index = indexTarball(tar, AS_INSTALLED);
     manifestBytes = index.files.has('package.json') ? extractFile(tar, 'package.json', AS_INSTALLED) : undefined;
   } catch (error) {
@@ -162,6 +168,7 @@ export async function reanimate(target: ReanimateTarget, deps: ReanimateDeps): P
   if (!manifest) notes.push('the tarball has no readable package.json');
 
   const files = index.files;
+  const readInflated = inflatedReader(tgz, tar);
   return {
     name,
     version,
@@ -169,7 +176,78 @@ export async function reanimate(target: ReanimateTarget, deps: ReanimateDeps): P
     source,
     files,
     manifest: manifest ?? {},
-    read: (file: string) => (files.has(file) ? extractFile(tgz, file, AS_INSTALLED) : undefined),
+    read: (file: string) => (files.has(file) ? readInflated(file) : undefined),
     notes,
+  };
+}
+
+/**
+ * Body.read keeps only the compressed tarball alive. The inflated archive is
+ * held through a WeakRef, so repeated reads (bundled packages, diffs) skip
+ * re-inflating while the garbage collector may still reclaim it at any time.
+ */
+function inflatedReader(tgz: Buffer, inflated: Buffer): (file: string) => Buffer | undefined {
+  let cache = new WeakRef(inflated);
+  return (file) => {
+    let tar = cache.deref();
+    if (!tar) {
+      tar = gunzipTarball(tgz);
+      cache = new WeakRef(tar);
+    }
+    return extractFile(tar, file, AS_INSTALLED);
+  };
+}
+
+// ───────────────────────────── bundled dependencies ─────────────────────────────
+
+/** "node_modules/a/node_modules/@s/b" → "node_modules/a"; undefined at the top level. */
+function parentPackagePath(entryPath: string): string | undefined {
+  const at = entryPath.lastIndexOf('/node_modules/');
+  return at < 0 ? undefined : entryPath.slice(0, at);
+}
+
+/**
+ * A bundled dependency (lockfile `inBundle`) has no body of its own: npm
+ * installs it from inside the tarball of the nearest ancestor that is not
+ * itself bundled, and that copy may legitimately differ from the dependency's
+ * standalone registry tarball (npm, for one, trims the packages it bundles).
+ * Returns that ancestor's lockfile path and the bundled package's folder inside
+ * its body, or undefined when `entryPath` is not bundled inside another package.
+ */
+export function locateBundle(
+  entryPath: string,
+  entryAt: (lockPath: string) => Pick<LedgerEntry, 'inBundle'> | undefined,
+): { bundler: string; subpath: string } | undefined {
+  if (entryAt(entryPath)?.inBundle !== true) return undefined;
+  for (let parent = parentPackagePath(entryPath); parent !== undefined; parent = parentPackagePath(parent)) {
+    const entry = entryAt(parent);
+    if (!entry) return undefined;
+    if (entry.inBundle !== true) return { bundler: parent, subpath: entryPath.slice(parent.length + 1) };
+  }
+  return undefined;
+}
+
+/**
+ * The true body of a package bundled inside `bundler`'s verified body: the
+ * files under `subpath/`, re-rooted. Undefined when the bundler's tarball does
+ * not carry a package there.
+ */
+export function bundledBody(bundler: Body, subpath: string, identity: { name: string; version: string }): Body | undefined {
+  const prefix = `${subpath}/`;
+  const files = new Map<string, FileFingerprint>();
+  for (const [file, fingerprint] of bundler.files) {
+    if (file.startsWith(prefix)) files.set(file.slice(prefix.length), fingerprint);
+  }
+  if (!files.has('package.json')) return undefined;
+  const manifestBytes = bundler.read(`${prefix}package.json`);
+  return {
+    name: identity.name,
+    version: identity.version,
+    integrity: bundler.integrity,
+    source: bundler.source,
+    files,
+    manifest: (manifestBytes && parseManifest(manifestBytes)) ?? {},
+    read: (file: string) => (files.has(file) ? bundler.read(`${prefix}${file}`) : undefined),
+    notes: [`bundled inside ${bundler.name}@${bundler.version}: the true body is ${prefix} in that verified tarball`],
   };
 }

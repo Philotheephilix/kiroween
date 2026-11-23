@@ -232,6 +232,68 @@ export function lineDiffExcerpt(before: string, after: string, maxLines = 12): {
   return { added, removed, excerpt: excerpt.join('\n') };
 }
 
+export interface JsonChange {
+  op: '+' | '-';
+  /** Dotted key path; non-identifier keys are quoted, e.g. dependencies."@s/x". */
+  path: string;
+  value: unknown;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function walkJson(a: unknown, b: unknown, path: string, out: JsonChange[]): void {
+  if (isPlainObject(a) && isPlainObject(b)) {
+    for (const key of [...new Set([...Object.keys(a), ...Object.keys(b)])].sort()) {
+      const segment = /^[A-Za-z_$][\w$-]*$/.test(key) ? key : JSON.stringify(key);
+      const at = path === '' ? segment : `${path}.${segment}`;
+      if (!Object.hasOwn(b, key)) out.push({ op: '-', path: at, value: a[key] });
+      else if (!Object.hasOwn(a, key)) out.push({ op: '+', path: at, value: b[key] });
+      else walkJson(a[key], b[key], at, out);
+    }
+    return;
+  }
+  if (JSON.stringify(a) === JSON.stringify(b)) return;
+  const at = path === '' ? '(root)' : path;
+  out.push({ op: '-', path: at, value: a }, { op: '+', path: at, value: b });
+}
+
+/**
+ * Key-level changes between two JSON texts (as JSON.parse sees them, so
+ * duplicate keys resolve the way npm reads them). Undefined when either side
+ * is not JSON.
+ */
+export function jsonChanges(before: string, after: string, maxLines = 12): { changes: JsonChange[]; summary: string; excerpt: string } | undefined {
+  let a: unknown;
+  let b: unknown;
+  try {
+    a = JSON.parse(before);
+    b = JSON.parse(after);
+  } catch {
+    return undefined;
+  }
+  const changes: JsonChange[] = [];
+  walkJson(a, b, '', changes);
+  const removedPaths = new Set(changes.filter((c) => c.op === '-').map((c) => c.path));
+  const addedPaths = new Set(changes.filter((c) => c.op === '+').map((c) => c.path));
+  const changed = [...addedPaths].filter((p) => removedPaths.has(p)).length;
+  const parts = [
+    addedPaths.size - changed > 0 ? `${plural(addedPaths.size - changed, 'key')} added` : '',
+    removedPaths.size - changed > 0 ? `${plural(removedPaths.size - changed, 'key')} removed` : '',
+    changed > 0 ? `${plural(changed, 'value')} changed` : '',
+  ].filter((p) => p !== '');
+  const limit = Math.max(1, maxLines);
+  const shown = changes.length > limit ? changes.slice(0, limit - 1) : changes;
+  const lines = shown.map((c) => evidenceLine(`${c.op} `, `${c.path}: ${JSON.stringify(c.value)}`));
+  if (changes.length > shown.length) lines.push(`… ${changes.length - shown.length} more changed values`);
+  return {
+    changes,
+    summary: parts.length > 0 ? parts.join(', ') : 'formatting only',
+    excerpt: lines.length > 0 ? lines.join('\n') : 'same JSON, different bytes (whitespace or key order)',
+  };
+}
+
 /** The first lines of a text, as "+ " evidence (for files that were added whole). */
 export function addedFileExcerpt(text: string, maxLines = 12): string {
   const lines = splitLines(text);
@@ -442,9 +504,13 @@ export async function trueBodyOf(ctx: ExamContext): Promise<TrueBody> {
   return { missing: 'bundled inside a parent package whose true body is unavailable' };
 }
 
-/** Body notes that say an npm cache entry failed verification. */
+/**
+ * Notes that say an npm cache entry failed verification (reanimate.ts writes
+ * NOTE_CACHE_POISONED, "npm cache entry failed integrity", or says the entry
+ * "exists but failed verification"). A download that merely failed does not count.
+ */
 export function cachePoisonNotes(notes: readonly string[]): string[] {
-  return notes.filter((n) => /poison/i.test(n) || (/cache/i.test(n) && /fail|did not verify|mismatch|corrupt|invalid/i.test(n)));
+  return notes.filter((n) => /poison/i.test(n) || (/\bcache\b/i.test(n) && /\bfail(?:ed|s)?\s+(?:integrity|verification)\b/i.test(n)));
 }
 
 // ───────────────────────────── findings & reports ─────────────────────────────
