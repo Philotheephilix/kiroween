@@ -3,6 +3,7 @@ import type { Release } from '../release.ts';
 import { formatSize } from '../release.ts';
 import { REPO_URL, repoFile, sitePath } from '../site.ts';
 import { CopyButton } from '../components/CopyButton.tsx';
+import { ReplayButton } from '../components/ReplayButton.tsx';
 import { Terminal } from '../components/Terminal.tsx';
 import { VerdictWord } from '../components/VerdictWord.tsx';
 
@@ -11,7 +12,7 @@ export function Hero({ release, demo }: { release: Release | null; demo: DemoLin
     <section className="hero" aria-labelledby="hero-title">
       <div className="hero-copy">
         <p className="eyebrow">
-          Dependency Guard <span aria-hidden="true">·</span> an autopsy for <code>node_modules</code>
+          An autopsy for <code>node_modules</code>
         </p>
         <h1 id="hero-title">
           <span className="h1-line">Your lockfile verifies the download.</span>{' '}
@@ -34,15 +35,19 @@ export function Hero({ release, demo }: { release: Release | null; demo: DemoLin
         </div>
 
         <div className="hero-actions">
+          <ReplayButton className="btn btn-primary" target="demo">
+            <PlayIcon />
+            <span>Watch it catch a tamper</span>
+          </ReplayButton>
           {release ? (
-            <a className="btn btn-primary" href={sitePath(`/downloads/${release.latest}`)} download={release.file}>
+            <a className="btn btn-ghost" href={sitePath(`/downloads/${release.latest}`)} download={release.file}>
               <DownloadIcon />
               <span>
-                Download <span className="btn-sub">v{release.version} · .tgz · {formatSize(release.size)}</span>
+                Download <span className="btn-sub">.tgz · {formatSize(release.size)}</span>
               </span>
             </a>
           ) : (
-            <a className="btn btn-primary" href="#downloads">
+            <a className="btn btn-ghost" href="#downloads">
               <DownloadIcon />
               <span>Download</span>
             </a>
@@ -60,6 +65,7 @@ export function Hero({ release, demo }: { release: Release | null; demo: DemoLin
 
       <div className="hero-figure">
         <Terminal
+          id="demo"
           lines={demo}
           title="~/depguard-demo"
           label="Recorded terminal session: a clean scan, a tamper, and a second scan"
@@ -73,6 +79,14 @@ export function Hero({ release, demo }: { release: Release | null; demo: DemoLin
         />
       </div>
     </section>
+  );
+}
+
+function PlayIcon() {
+  return (
+    <svg className="btn-icon btn-icon-fill" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+      <path d="M6 3.8v12.4c0 .5.5.8.9.5l9.3-6.2c.4-.3.4-.8 0-1L6.9 3.3c-.4-.3-.9 0-.9.5Z" />
+    </svg>
   );
 }
 

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { posix } from 'node:path';
 import { applyPatch, diffLines } from 'diff';
 import { severityOf } from '../catalogue.js';
@@ -94,7 +95,7 @@ const INERT_EXTENSIONS = new Set([
 ]);
 /** Files operating systems drop into folders someone browsed. */
 const INERT_NAMES = new Set(['.ds_store', 'thumbs.db', 'desktop.ini']);
-/** LICENSE-MIT, README.ko, CHANGELOG.old…: documentation by name, whatever the extension says. */
+/** README.ko, LICENSE-MIT.old, CHANGELOG.old…: documentation by name, whatever the extension says (but with one: an extension-less name is loadable by exact path). */
 const DOC_NAME = /^(?:licen[cs]e|readme|changelog|changes|history|authors|contributors|notice|copying|patents|security|contributing)[.-]/i;
 
 function baseName(file: string): string {
@@ -164,7 +165,7 @@ export function isInertFile(file: string): boolean {
   if (isDeclarationFile(base) || INERT_NAMES.has(base)) return true;
   if (isCodeLike(file)) return false;
   if (base.startsWith('.') && !base.slice(1).includes('.')) return true;
-  if (DOC_NAME.test(base)) return true;
+  if (DOC_NAME.test(base) && extensionOf(base) !== '') return true;
   return INERT_EXTENSIONS.has(extensionOf(base));
 }
 
@@ -238,9 +239,13 @@ export function resolutionShadow(file: string, shape: PublishedShape): string | 
 
 /** Content sniff for code with an unhelpful name: hashbang scripts and native executables. */
 export function looksExecutable(buf: Buffer | undefined): boolean {
+  return !!buf && (buf.subarray(0, 2).toString('latin1') === '#!' || looksNative(buf));
+}
+
+/** Content sniff for a native executable, shared library or WebAssembly module (ELF, Mach-O, PE, wasm). A hashbang script is not native. */
+export function looksNative(buf: Buffer | undefined): boolean {
   if (!buf || buf.length < 2) return false;
-  const two = buf.subarray(0, 2).toString('latin1');
-  if (two === '#!' || two === 'MZ') return true; // hashbang script, PE executable
+  if (buf.subarray(0, 2).toString('latin1') === 'MZ') return true; // PE executable
   if (buf.length < 4) return false;
   const magic = buf.readUInt32BE(0);
   return (
@@ -249,6 +254,91 @@ export function looksExecutable(buf: Buffer | undefined): boolean {
     magic === 0xcafebabe || // Mach-O universal
     magic === 0x0061736d // WebAssembly
   );
+}
+
+// ───────────────────────────── node-gyp-build ─────────────────────────────
+
+/** Does one of these install scripts run node-gyp-build (directly, or after env setup such as cross-env)? */
+export function runsNodeGypBuild(scripts: Record<string, string>): boolean {
+  return Object.values(scripts).some((s) => /(?:^|[\s;&|(])node-gyp-build(?=$|[\s;&|)])/.test(s));
+}
+
+/** What node-gyp-build matches prebuilds against (its module-level constants, for the running Node). */
+export interface PrebuildHost {
+  platform: string;
+  arch: string;
+  abi: string;
+  uv: string;
+  armv: string;
+  libc: string;
+}
+
+let thisHost: PrebuildHost | undefined;
+
+/** The host as node-gyp-build sees it when Node runs it (runtime "node"). */
+export function prebuildHost(): PrebuildHost {
+  if (!thisHost) {
+    const vars = (process.config as { variables?: { arm_version?: unknown } }).variables;
+    const armv = process.arch === 'arm64' ? '8' : typeof vars?.arm_version === 'string' ? vars.arm_version : '';
+    thisHost = {
+      platform: process.platform,
+      arch: process.arch,
+      abi: process.versions.modules ?? '',
+      uv: (process.versions.uv ?? '').split('.')[0] ?? '',
+      armv,
+      libc: process.platform === 'linux' && existsSync('/etc/alpine-release') ? 'musl' : 'glibc',
+    };
+  }
+  return thisHost;
+}
+
+/**
+ * The published prebuild node-gyp-build 4.x would load for `host` from
+ * `<dir>prebuilds/` (dir '' or ending in '/'), or undefined: the first
+ * matching `<platform>-<arch>[+arch]` folder (single-arch first), then any
+ * `*.node` in it whose tags (runtime, napi, abiN, uvN, armvN, glibc/musl)
+ * suit the host.
+ */
+export function hostPrebuild(files: Iterable<string>, dir: string, host: PrebuildHost = prebuildHost()): string | undefined {
+  const prefix = `${dir}prebuilds/`;
+  const byTuple = new Map<string, string[]>();
+  for (const file of files) {
+    if (!file.startsWith(prefix)) continue;
+    const [tuple, name, ...rest] = file.slice(prefix.length).split('/');
+    if (tuple === undefined || name === undefined || rest.length > 0) continue;
+    byTuple.set(tuple, [...(byTuple.get(tuple) ?? []), name]);
+  }
+  const tuples = [...byTuple.keys()]
+    .map((name) => {
+      const parts = name.split('-');
+      const architectures = parts[1]?.split('+') ?? [];
+      return parts.length === 2 && parts[0] && architectures.every(Boolean) ? { name, platform: parts[0], architectures } : undefined;
+    })
+    .filter((t): t is { name: string; platform: string; architectures: string[] } => !!t && t.platform === host.platform && t.architectures.includes(host.arch))
+    .sort((a, b) => a.architectures.length - b.architectures.length || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const [tuple] = tuples;
+  if (!tuple) return undefined;
+  const names = [...(byTuple.get(tuple.name) ?? [])].sort();
+  const winner = names.find((name) => {
+    const tags = name.split('.');
+    if (tags.pop() !== 'node') return false;
+    const napi = tags.includes('napi');
+    for (const tag of tags) {
+      if (tag === 'node' || tag === 'electron' || tag === 'node-webkit') {
+        if (tag !== 'node') return false;
+      } else if (/^abi\d/.test(tag)) {
+        if (tag.slice(3) !== host.abi && !napi) return false;
+      } else if (/^uv\d/.test(tag)) {
+        if (tag.slice(2) !== host.uv) return false;
+      } else if (/^armv\d/.test(tag)) {
+        if (tag.slice(4) !== host.armv) return false;
+      } else if (tag === 'glibc' || tag === 'musl') {
+        if (tag !== host.libc) return false;
+      }
+    }
+    return true;
+  });
+  return winner === undefined ? undefined : `${prefix}${tuple.name}/${winner}`;
 }
 
 /** Text heuristic: no NUL byte in the first 8 KiB. */

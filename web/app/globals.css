@@ -250,7 +250,28 @@ main > section,
 
 .seam {
   height: 14px;
-  background: var(--seam) repeat-x left center / 30px 14px;
+  /* round: a whole number of stitches at every width, never a half stitch at the end. */
+  background: var(--seam) left center / 30px 14px;
+  background-repeat: round no-repeat;
+}
+
+/* Grid and flex children that hold scrolling code may shrink below their longest line,
+   so a long command scrolls inside its own box instead of widening the page. */
+.sources > *,
+.source .card,
+.organs > *,
+.panel-grid > *,
+.downloads > *,
+.downloads-side > *,
+.jar-facts > *,
+.jar-facts dd {
+  min-width: 0;
+}
+
+/* In-page jumps land below the sticky top bar. */
+section[id],
+figure[id] {
+  scroll-margin-top: 84px;
 }
 
 /* ───────────────────────────── top bar ───────────────────────────── */
@@ -324,15 +345,47 @@ main > section,
 @media (max-width: 719px) {
   .topbar nav {
     order: 3;
-    width: 100%;
+    width: calc(100% + 2 * var(--gutter));
+    margin-inline: calc(-1 * var(--gutter));
+    /* One row that scrolls sideways, fading out at the edges, instead of a stray second row. */
+    -webkit-mask-image: linear-gradient(90deg, transparent, #000 var(--gutter), #000 calc(100% - var(--gutter)), transparent);
+    mask-image: linear-gradient(90deg, transparent, #000 var(--gutter), #000 calc(100% - var(--gutter)), transparent);
   }
 
   .nav-links {
-    gap: 0.1rem 1rem;
+    flex-wrap: nowrap;
+    gap: 1.1rem;
+    overflow-x: auto;
+    padding-inline: var(--gutter);
+    scrollbar-width: none;
+    white-space: nowrap;
+  }
+
+  .nav-links::-webkit-scrollbar {
+    display: none;
   }
 }
 
-@media (min-width: 1040px) {
+/* Tablets: one row (brand, nav, GitHub), so the sticky bar stays one line tall. */
+@media (min-width: 720px) and (max-width: 1039px) {
+  .topbar {
+    flex-wrap: nowrap;
+    gap: 1rem;
+  }
+
+  .brand-name {
+    font-size: 1.15rem;
+    white-space: nowrap;
+  }
+
+  .nav-links {
+    flex-wrap: nowrap;
+    gap: 0.85rem;
+    white-space: nowrap;
+  }
+}
+
+@media (min-width: 720px) {
   .topbar {
     position: sticky;
     top: 0;
@@ -398,7 +451,19 @@ main > section,
 
 @media (min-width: 1040px) {
   .hero h1 {
-    font-size: clamp(3rem, 1.2rem + 2.6vw, 3.9rem);
+    font-size: clamp(2.75rem, 1rem + 2.3vw, 3.4rem);
+  }
+}
+
+@media (max-width: 419px) {
+  .hero h1 {
+    font-size: 2.2rem;
+  }
+}
+
+@media (max-width: 379px) {
+  .hero h1 {
+    font-size: 2.05rem;
   }
 }
 
@@ -453,7 +518,7 @@ main > section,
 .hero-cmd code {
   white-space: normal;
   font-size: 0.95rem;
-  color: var(--alive);
+  color: var(--parchment);
   background: none;
   border: 0;
   padding: 0;
@@ -599,6 +664,7 @@ main > section,
 }
 
 .term-fig {
+  white-space: nowrap;
   font-family: var(--font-display);
   font-style: italic;
   font-size: 1rem;
@@ -629,7 +695,7 @@ main > section,
   color: var(--parchment-dim);
   border: 1px solid var(--brass-hair);
   border-radius: 2px;
-  font: 500 0.72rem/1 var(--font-mono);
+  font: 500 0.75rem/1 var(--font-mono);
   letter-spacing: 0.04em;
   cursor: pointer;
 }
@@ -681,11 +747,29 @@ main > section,
   outline-offset: -3px;
 }
 
+/* The two groups of lines are layout-neutral; they only let the frame below pick what shows. */
+.term-prologue,
+.term-act {
+  display: contents;
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  /* Until the replay starts, the server-rendered final frame stays hidden (scripts are running). */
-  html.js .term[data-phase='static'] .term-screen code {
+  /* Until the replay takes over, the server-rendered frame shows only the prologue (scripts are running)
+     and the instrument strip waits, so it never flashes the final MONSTER before the clean scan. */
+  html.js .term[data-phase='static'] .term-act {
+    display: none;
+  }
+
+  html.js .term[data-phase='static'] .lamps-patient,
+  html.js .term[data-phase='static'] .lamp-row,
+  html.js .term[data-phase='static'] .verdict-word {
     visibility: hidden;
   }
+}
+
+/* Without scripts the frame is the whole recorded run; there is nothing to pause or replay. */
+html:not(.js) .term-controls {
+  display: none;
 }
 
 /* One block per line, with a hanging indent so wrapped text lines up under its first character. */
@@ -837,7 +921,7 @@ main > section,
 
 .lamps-label {
   display: block;
-  font-size: 0.62rem;
+  font-size: 0.75rem;
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--brass);
@@ -877,7 +961,7 @@ main > section,
 }
 
 .lamp-name {
-  font-size: 0.66rem;
+  font-size: 0.75rem;
   color: var(--parchment-mute);
   line-height: 1.2;
 }
@@ -995,6 +1079,9 @@ main > section,
 .term-caption code {
   font-family: var(--font-mono);
   font-style: normal;
+  background: none;
+  border: 0;
+  padding: 0;
 }
 
 /* ───────────────────────────── plates ───────────────────────────── */
@@ -1029,7 +1116,7 @@ main > section,
 }
 
 .plate-word {
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   letter-spacing: 0.3em;
   text-transform: uppercase;
   color: var(--brass);
@@ -1089,6 +1176,9 @@ main > section,
   font-family: var(--font-mono);
   font-style: normal;
   font-size: 0.8em;
+  background: none;
+  border: 0;
+  padding: 0;
 }
 
 /* A card on the plate, with brass corner ticks. */
@@ -1170,10 +1260,11 @@ main > section,
   padding: 0.75rem 0.9rem;
   background: var(--ink-term);
   border-left: 2px solid var(--brass-line);
-  font-size: 0.74rem;
+  font-size: 0.75rem;
   line-height: 1.65;
+  /* Wrap at spaces; break inside a token (a long hash) only when it cannot fit at all. */
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   color: var(--parchment);
 }
 
@@ -1318,7 +1409,7 @@ main > section,
 }
 
 .body-sheet thead th {
-  font-size: 0.66rem;
+  font-size: 0.75rem;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--parchment-mute);
@@ -1356,6 +1447,7 @@ main > section,
   display: flex;
   flex-direction: column;
   gap: 1rem;
+  min-width: 0;
   padding: clamp(1.2rem, 2.6vw, 1.6rem);
 }
 
@@ -1387,7 +1479,7 @@ main > section,
 
 .organ-no {
   margin: 0;
-  font-size: 0.66rem;
+  font-size: 0.75rem;
   letter-spacing: 0.22em;
   text-transform: uppercase;
   color: var(--brass);
@@ -1426,10 +1518,10 @@ main > section,
   background: var(--ink-term);
   border: 1px solid var(--brass-hair);
   border-left: 2px solid rgb(255 77 77 / 0.6);
-  font-size: 0.74rem;
+  font-size: 0.75rem;
   line-height: 1.6;
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .evidence figcaption {
@@ -1441,12 +1533,12 @@ main > section,
 }
 
 .organ-codes {
-  margin-top: auto;
+  margin-top: 0;
 }
 
 .organ-codes-label {
   margin: 0 0 0.45rem;
-  font-size: 0.64rem;
+  font-size: 0.75rem;
   letter-spacing: 0.18em;
   text-transform: uppercase;
   color: var(--parchment-mute);
@@ -1468,7 +1560,7 @@ main > section,
   padding: 0.12rem 0.5rem;
   border: 1px solid;
   border-radius: 2px;
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   overflow-wrap: anywhere;
 }
 
@@ -1562,7 +1654,7 @@ main > section,
 
 .catalogue-group h3 {
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   letter-spacing: 0.18em;
   text-transform: uppercase;
   color: var(--brass);
@@ -1605,7 +1697,7 @@ main > section,
 }
 
 .catalogue-row .severity {
-  font-size: 0.64rem;
+  font-size: 0.75rem;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--parchment-mute);
@@ -1939,7 +2031,7 @@ main > section,
 
 .flags dt code,
 .tools dt code {
-  color: var(--alive);
+  color: var(--brass-bright);
   background: none;
   border: 0;
   padding: 0;
@@ -2030,7 +2122,7 @@ main > section,
 }
 
 .snippet-title {
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   color: var(--brass);
   min-width: 0;
   overflow-wrap: anywhere;
@@ -2041,9 +2133,25 @@ main > section,
   padding: 0.85rem 0.95rem 0.95rem;
   font-size: 0.78rem;
   line-height: 1.65;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  /* Commands keep their shape: long lines scroll inside the box, never break mid-token. */
+  white-space: pre;
+  overflow-x: auto;
+  overflow-wrap: normal;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: var(--brass-line) transparent;
   color: var(--parchment);
+}
+
+.snippet-code:focus-visible {
+  outline-offset: -3px;
+}
+
+.snippet-note {
+  margin: -0.5rem 0 1.1rem;
+  font-size: 0.8rem;
+  line-height: 1.6;
+  color: var(--parchment-mute);
 }
 
 .copy {
@@ -2057,7 +2165,7 @@ main > section,
   color: var(--parchment-dim);
   border: 1px solid var(--brass-hair);
   border-radius: 2px;
-  font: 500 0.72rem/1 var(--font-mono);
+  font: 500 0.75rem/1 var(--font-mono);
   cursor: pointer;
   transition: color 0.15s ease, border-color 0.15s ease;
 }
@@ -2136,7 +2244,7 @@ main > section,
 }
 
 .jar-facts dt {
-  font-size: 0.64rem;
+  font-size: 0.75rem;
   letter-spacing: 0.18em;
   text-transform: uppercase;
   color: var(--brass);
@@ -2163,7 +2271,7 @@ main > section,
   min-width: 0;
   font-size: 0.76rem;
   line-height: 1.6;
-  color: var(--alive);
+  color: var(--parchment);
   overflow-wrap: anywhere;
   word-break: break-all;
 }
@@ -2327,8 +2435,56 @@ main > section,
 
 .footer-fine {
   margin: 2.25rem 0 0;
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   color: var(--parchment-mute);
+}
+
+/* ───────────────────────────── back to top (narrow screens) ───────────────────────────── */
+
+.back-to-top {
+  position: fixed;
+  right: max(12px, env(safe-area-inset-right));
+  bottom: max(16px, env(safe-area-inset-bottom));
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 44px;
+  padding: 0.5rem 0.85rem;
+  border: 1px solid var(--brass-line);
+  border-radius: 2px;
+  background: rgb(11 12 10 / 0.92);
+  color: var(--parchment);
+  font-size: 0.8rem;
+  text-decoration: none;
+  box-shadow: 0 8px 24px -8px rgb(0 0 0 / 0.8);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(8px);
+  transition: opacity 0.2s ease, transform 0.2s ease, visibility 0.2s;
+}
+
+.back-to-top[data-shown='true'] {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+}
+
+.back-to-top svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* The top bar stays in view from 720 px up, so the shortcut is for phones only. */
+@media (min-width: 720px) {
+  .back-to-top {
+    display: none;
+  }
 }
 
 /* ───────────────────────────── motion ───────────────────────────── */

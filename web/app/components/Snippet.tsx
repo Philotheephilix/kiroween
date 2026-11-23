@@ -55,7 +55,8 @@ export function Snippet({ title, label, lang, code, children }: SnippetProps) {
         <span className="snippet-title">{title ?? LANG_NAMES[lang]}</span>
         <CopyButton label={label} />
       </figcaption>
-      <pre className="snippet-code">
+      {/* Focusable: long lines scroll sideways inside the box, and keyboard users can scroll it too. */}
+      <pre className="snippet-code" tabIndex={0}>
         <code data-copy-source="">{code !== undefined ? highlight(code, lang) : children}</code>
       </pre>
     </figure>

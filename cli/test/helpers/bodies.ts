@@ -183,6 +183,8 @@ export interface ScenarioOptions {
   /** What is on disk (defaults to the published tree). */
   installed?: Tree;
   symlinks?: string[];
+  /** Package-relative paths that are FIFOs, sockets or devices on disk. */
+  special?: string[];
   /** Ledger overrides; null makes the patient a stray. */
   ledger?: Partial<LedgerEntry> | null;
   patches?: PackagePatch[];
@@ -190,6 +192,8 @@ export interface ScenarioOptions {
   bodyOptions?: BodyOptions;
   patients?: Patient[];
   bodies?: Record<string, Body>;
+  /** Published bodies by "name@version", for publishedBody (installed or not). */
+  publishedBodies?: Record<string, Body>;
 }
 
 /** One patient whose true body and installed body come from trees. */
@@ -198,7 +202,7 @@ export function scenario(opts: ScenarioOptions): { ctx: ExamContext; body: Body;
   const version = opts.version ?? '1.0.0';
   const id = opts.id ?? `node_modules/${name}`;
   const body = makeBody(opts.published, { name, version, ...opts.bodyOptions });
-  const installed = makeInstalled(opts.installed ?? opts.published, { dir: `${ROOT}/${id}`, symlinks: opts.symlinks ?? [] });
+  const installed = makeInstalled(opts.installed ?? opts.published, { dir: `${ROOT}/${id}`, symlinks: opts.symlinks ?? [], special: opts.special ?? [] });
   const patient: Patient = { id, name, version, installed };
   if (opts.ledger !== null) patient.ledger = makeLedgerEntry({ name, version, path: id, integrity: body.integrity, ...opts.ledger });
   const ctx = makeContext({
@@ -208,6 +212,7 @@ export function scenario(opts: ScenarioOptions): { ctx: ExamContext; body: Body;
     patches: opts.patches ?? [],
     patients: opts.patients ?? [],
     bodies: opts.bodies ?? {},
+    published: opts.publishedBodies ?? {},
   });
   return { ctx, body, patient };
 }

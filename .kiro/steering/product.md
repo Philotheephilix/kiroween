@@ -30,4 +30,4 @@ Gothic-laboratory metaphors in the *presentation* (ALIVE / MONSTER, organs, rean
 - A package that is malicious **as published** (typosquat, hijacked maintainer) matches its own hash. We catch *post-publication* tampering, not upstream evil.
 - `postinstall`-triggered scans are a convenience. A malicious package can run first. CI is the trustworthy gate.
 - npm (lockfile v2/v3) only. Yarn and pnpm layouts are out of scope.
-- Install scripts may legitimately grow files (native builds). These are reported as scars, not hidden.
+- Install scripts may legitimately grow files (native builds). These are recorded as `FILE_GROWN` (info): never condemned, and shown in the report only with `--verbose`. Patch-package patches and esbuild-style binary transplants are scars (warn).

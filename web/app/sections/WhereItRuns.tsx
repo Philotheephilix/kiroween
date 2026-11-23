@@ -5,7 +5,9 @@ import { POWER_URL, repoFile, repoTree } from '../site.ts';
 
 /**
  * Plate IV. Every snippet mirrors a file in the repository: README.md,
- * action.yml, kiro-power/, .kiro/settings/mcp.json and cli/src/mcp.ts.
+ * action.yml, kiro-power/ and cli/src/mcp.ts. The Kiro MCP snippet is the npx
+ * form for the reader's own project; this repository's .kiro/settings/mcp.json
+ * runs the local build instead, and the panel says so.
  */
 
 const CLI = `# the project in this directory
@@ -138,7 +140,11 @@ function McpPanel() {
         </dl>
       </div>
       <div className="panel-code">
-        <Snippet title="Kiro: .kiro/settings/mcp.json" label="the Kiro MCP configuration" lang="json" code={KIRO_MCP} />
+        <Snippet title="Kiro: .kiro/settings/mcp.json in your project" label="the Kiro MCP configuration for your project" lang="json" code={KIRO_MCP} />
+        <p className="snippet-note">
+          This repository’s own <a href={repoFile('.kiro/settings/mcp.json')}>.kiro/settings/mcp.json</a> is for developing Dependency
+          Guard: it runs the local build (<code>node cli/dist/cli.js mcp</code>) instead of <code>npx</code>.
+        </p>
         <Snippet title="Other MCP clients" label="the generic MCP configuration" lang="json" code={OTHER_MCP} />
       </div>
     </div>

@@ -1,3 +1,4 @@
+import { BackToTop } from '../components/BackToTop.tsx';
 import { HeartMark } from '../components/drawings.tsx';
 import { REPO_URL, repoFile, repoTree } from '../site.ts';
 
@@ -17,8 +18,9 @@ export function Footer() {
         <div className="footer-kiro">
           <p className="fig">Built with Kiro</p>
           <p>
-            Specs with numbered correctness properties, steering, hooks, custom agents and an MCP power live in{' '}
-            <a href={repoTree('.kiro')}>.kiro/</a>. Every property test names the spec property it checks.
+            Specs with numbered correctness properties, steering, hooks, custom agents and MCP settings live in{' '}
+            <a href={repoTree('.kiro')}>.kiro/</a>; the Kiro power is in <a href={repoTree('kiro-power')}>kiro-power/</a>. Every property
+            test names the spec property it checks.
           </p>
         </div>
         <ul className="footer-links">
@@ -37,6 +39,7 @@ export function Footer() {
         </ul>
       </div>
       <p className="footer-fine">This page makes no third-party requests and sets no cookies. Fonts are served from this site.</p>
+      <BackToTop />
     </footer>
   );
 }

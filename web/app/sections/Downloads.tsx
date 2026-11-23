@@ -78,9 +78,10 @@ function Tarball({ release }: { release: Release }) {
         npm i -g <DownloadUrl file={release.latest} />
       </Snippet>
       <Snippet title="Or check its sha512 first, then install" label="the verify-then-install commands" lang="sh">
-        curl -fsSLo dependency-guard.tgz <DownloadUrl file={release.file} />
-        {'\n'}sri=&quot;sha512-$(openssl dgst -sha512 -binary dependency-guard.tgz | openssl base64 -A)&quot;{'\n'}[ &quot;$sri&quot; = &quot;
-        {release.integrity}&quot; ] &amp;&amp; npm i -g ./dependency-guard.tgz
+        {'curl -fsSLo dependency-guard.tgz \\\n  '}
+        <DownloadUrl file={release.file} />
+        {'\nsri="sha512-$(openssl dgst -sha512 -binary dependency-guard.tgz \\\n  | openssl base64 -A)"'}
+        {`\n[ "$sri" = "${release.integrity}" ] \\\n  && npm i -g ./dependency-guard.tgz`}
       </Snippet>
     </article>
   );
@@ -106,7 +107,7 @@ export function Downloads({ release }: { release: Release | null }) {
       id="downloads"
       numeral={null}
       kicker="Downloads"
-      title="Take It Home"
+      title="Install & Download"
       lede={
         <p>
           Node.js 22 or newer. One runtime dependency (<code>diff</code>): a supply-chain tool keeps its own supply chain small.

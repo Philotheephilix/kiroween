@@ -1,8 +1,8 @@
-import { writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { findLockfile, LedgerError, nameFromPath, parseLedger, readLedger } from '../src/lockfile.js';
+import { assertNpmInstall, findLockfile, foreignInstall, LedgerError, nameFromPath, parseLedger, readLedger } from '../src/lockfile.js';
 import { makeTempDir, removeDir } from './helpers/tarballs.js';
 
 const v3 = {
@@ -138,6 +138,30 @@ describe('readLedger / findLockfile', () => {
   it('tolerates a UTF-8 BOM like npm does', async () => {
     await writeFile(path.join(dir, 'package-lock.json'), `﻿${JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/x': { version: '1.0.0' } } })}`);
     expect(readLedger(dir).entries).toHaveLength(1);
+  });
+
+  it('names the package manager of a project without an npm lockfile', async () => {
+    for (const [file, manager] of [['pnpm-lock.yaml', 'pnpm'], ['yarn.lock', 'yarn'], ['bun.lockb', 'bun'], ['.pnp.cjs', "yarn (Plug'n'Play)"]] as const) {
+      const sub = path.join(dir, file.replace(/\W/g, '_'));
+      await mkdir(sub);
+      await writeFile(path.join(sub, file), '');
+      expect(() => readLedger(sub)).toThrow(LedgerError);
+      expect(() => readLedger(sub)).toThrow(`is managed by ${manager} (${file}), not npm`);
+    }
+  });
+
+  it('refuses node_modules laid out by pnpm, yarn berry or bun, and accepts npm\'s', async () => {
+    await mkdir(path.join(dir, 'node_modules', '.store'), { recursive: true });
+    await writeFile(path.join(dir, 'node_modules', '.package-lock.json'), '{}');
+    expect(foreignInstall(dir)).toBeUndefined();
+    expect(() => assertNpmInstall(dir)).not.toThrow();
+    for (const [mark, manager] of [['.modules.yaml', 'pnpm'], ['.yarn-state.yml', 'yarn (berry)'], ['.bun', 'bun'], ['.pnpm', 'pnpm']] as const) {
+      await writeFile(path.join(dir, 'node_modules', mark), '');
+      expect(foreignInstall(dir)).toEqual({ manager, evidence: `node_modules/${mark}` });
+      expect(() => assertNpmInstall(dir)).toThrow(LedgerError);
+      expect(() => assertNpmInstall(dir)).toThrow(`node_modules was installed by ${manager}`);
+      await rm(path.join(dir, 'node_modules', mark));
+    }
   });
 
   it('reads this project\'s real lockfile', () => {

@@ -24,7 +24,7 @@ export const metadata: Metadata = {
     title: TITLE,
     description: DESCRIPTION,
     url: `${BASE_PATH}/`,
-    locale: 'en',
+    locale: 'en_US',
   },
   twitter: { card: 'summary_large_image', title: TITLE, description: DESCRIPTION },
   formatDetection: { telephone: false, email: false, address: false },

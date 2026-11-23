@@ -1,10 +1,28 @@
 # Dependency Guard
 
+> **Kiroween 2026 · Frankenstein category** · [Live site](https://philotheephilix.github.io/kiroween/) · [MIT](LICENSE)
+
 **Is the code in `node_modules` still the code that was published?**
 
 `npm install` checks a tarball's integrity once, at download time. After that, nothing re-checks `node_modules`. One appended line, or a stitched-in `postinstall`, runs on every build until someone deletes the folder.
 
 Dependency Guard rebuilds every installed package from its published sources (the *true body*). An autopsy crew then rules each copy on disk **ALIVE** (it matches what was published) or a **MONSTER** (something was stitched in after publication).
+
+## At a glance
+
+| | |
+|---|---|
+| **Problem** | Your lockfile verifies the download. Nothing verifies what is on your disk now. |
+| **What it does** | Rebuilds each installed npm package from its verified published tarball and compares it with `node_modules`: four examiners vote ALIVE, MONSTER or UNKNOWN; a MONSTER exits 1. |
+| **Try it** | `npx dependency-guard scan` in a project with a `package-lock.json`, or the [tamper demo](#30-second-demo) from a clone. |
+| **Runs in** | A terminal, CI (a GitHub Action), any MCP client, and Kiro (MCP settings and a Kiro power). |
+| **Frankenstein fit** | It stitches dead sources into a true body, and the tool is itself stitched from parts never meant to meet ([below](#why-it-is-a-frankenstein)). |
+| **Built with Kiro** | Five specs (EARS requirements, designs with numbered correctness properties, tasks), steering, hooks, custom agents, MCP settings and a power ([how](#how-kiro-is-used)). |
+| **Limits** | Catches tampering *after* publication, not packages that were malicious as published. npm lockfiles only ([all limits](#honest-limits)). |
+
+## Why it is a Frankenstein
+
+The product is the theme. Dependency Guard stitches a true body together from dead sources (the lockfile's integrity, the tarball from the npm cache or the registry, the registry's signature and SLSA provenance) and lays it beside the body in `node_modules`. The tool is stitched the same way, from parts that were never meant to work together: npm's lockfile ledger, npm's cacache content store, registry tarballs opened by a hand-written tar reader, the registry's ECDSA keys, Sigstore DSSE envelopes carrying in-toto SLSA statements, an MCP server, a GitHub Action and a Kiro power, on one runtime dependency. The irony is deliberate: the product calls anything stitched in after publication a monster, while the category rewards the stitching.
 
 ## 30-second demo
 
@@ -61,7 +79,7 @@ Something was stitched into node_modules after publication. Reinstall with `npm 
    - `graph-drift`: does the installed graph match the lockfile (strays, version drift, swapped identities)?
 3. **The vote.** One critical finding from any organ makes a **MONSTER**. A body that cannot be rebuilt is **UNKNOWN**, never a silent pass (`--strict` fails on it). Otherwise it is **ALIVE**.
 
-Patch-package patches, native builds, esbuild's binary hard-link and npm's own shebang fix are recognised and reported as scars, not as tampering.
+Patch-package patches and esbuild's binary hard-link are recognised and reported as scars (warn), not as tampering. Files grown by native builds (`FILE_GROWN`) and npm's own shebang fix are recorded as info: never condemned, and shown only with `--verbose`.
 
 ## Install
 
@@ -126,9 +144,11 @@ Every finding has a stable code, an organ and a severity. The catalogue is the t
 
 - A package that is malicious **as published** (typosquat, hijacked maintainer) matches its own hash. Dependency Guard catches post-publication tampering, not upstream evil.
 - A scan triggered by `postinstall` is a convenience: a malicious package can run first. CI is the trustworthy gate.
-- npm only (lockfile v2/v3). Yarn and pnpm layouts are out of scope.
+- npm only (lockfile v2/v3), with npm's hoisted or linked (`--install-strategy=linked`, `node_modules/.store`) layout. A `node_modules` laid out by pnpm, yarn berry or bun is refused with exit 2 rather than misjudged.
+- Dot entries of `node_modules` other than `.bin` and `.store` (`.package-lock.json`, `.cache`, `.vite`, generated `.prisma`) are not examined. Node can still `require('.prisma/client')`: that is generated code, not a published body, so it is out of scope.
+- `.bin` entries are checked on POSIX only: on Windows npm writes cmd-shims (regular files), which are not verified.
 - The provenance organ checks the registry signature, the SLSA subject digest and the DSSE signature. It does not check the Fulcio certificate chain or Rekor inclusion. `npm audit signatures` does.
-- Install scripts may legitimately grow files (native builds). These are reported as scars, not hidden.
+- Install scripts may legitimately grow files (native builds). These are recorded as `FILE_GROWN` (info): never condemned, and listed only with `--verbose`.
 
 ## Repository layout
 
@@ -160,18 +180,16 @@ The runtime has exactly one dependency (`diff`). SRI, tar parsing, npm-cache loo
 
 ## How Kiro is used
 
-An index of what is in `.kiro/` and the files that tie it to the code:
+Built spec-first: the five specs and the steering were committed before the engine, crew and CLI code (`1977b76` "Spec the autopsy crew before any code" holds them with only the package scaffolding and shared types; the code commits follow; see `git log`). The code was written by an AI coding agent working from these specs. The hooks, custom agents and MCP settings were added later, together with the CLI (`4258e62`). Everything below is in the repository; open the folder in Kiro and it reads `.kiro/` from there.
 
-| What | Where |
-|---|---|
-| Specs: requirements in EARS form, designs with numbered correctness properties, tasks linked to requirements | [`.kiro/specs/`](.kiro/specs): `reanimation-engine`, `autopsy-crew`, `cli-and-ci`, `mcp-server`, `landing-site` |
-| Property-based tests, each naming the spec property it checks (`// Feature: <spec>, Property N`) | [`cli/test/properties/`](cli/test/properties) |
-| Spec ↔ code check: the catalogue table in the autopsy-crew design must equal `catalogue.ts` | [`cli/test/crew/catalogue.test.ts`](cli/test/crew/catalogue.test.ts) |
-| Steering: product, tech, structure, plus organ rules scoped to the crew sources (`fileMatch`) | [`.kiro/steering/`](.kiro/steering) |
-| Hooks: CLI typecheck + tests on save, an autopsy when a lockfile is saved, a spec-drift check when the agent stops | [`.kiro/hooks/`](.kiro/hooks) |
-| Custom agents: `coroner` (read-only, runs autopsies over MCP) and one maintainer per organ, each allowed to write only its organ and its tests | [`.kiro/agents/`](.kiro/agents) |
-| MCP server settings for this workspace | [`.kiro/settings/mcp.json`](.kiro/settings/mcp.json) |
-| Kiro power (Agent Plugins format): MCP server + `autopsy` skill | [`kiro-power/`](kiro-power) |
+| Artifact | What it is | How to use it |
+|---|---|---|
+| **5 specs** in [`.kiro/specs/`](.kiro/specs) | `reanimation-engine`, `autopsy-crew`, `cli-and-ci`, `mcp-server`, `landing-site`. Each is `requirements.md` (user stories with EARS criteria: *WHEN … THE engine SHALL …*) → `design.md` → `tasks.md` (each task cites its requirements). Four designs define 22 numbered correctness properties, e.g. *Property 1: SRI round-trip … Validates: Requirements 2.1, 2.2*. | Read a design before changing its module; continue or re-run work from `tasks.md`. Each property-based test in [`cli/test/properties/`](cli/test/properties) names the property it checks (`// Feature: cli-and-ci, Property 1: JSON mode is pure JSON`), and [`catalogue.test.ts`](cli/test/crew/catalogue.test.ts) fails if the finding table in the autopsy-crew design and [`catalogue.ts`](cli/src/catalogue.ts) disagree. |
+| **4 steering files** in [`.kiro/steering/`](.kiro/steering) | `product.md` (vocabulary, verdict rules, honest limits), `tech.md`, `structure.md` (always included) and `crew-organs.md` (included only for files under `cli/src/crew/` and `cli/src/verdict.ts`). | Nothing to do: Kiro adds them to the agent's context. Edit them when a rule changes. |
+| **3 hooks** in [`.kiro/hooks/`](.kiro/hooks) | [`cli-checks-on-save`](.kiro/hooks/cli-checks-on-save.json): typecheck and offline tests when a `.ts` file under `cli/src` or `cli/test` is saved. [`autopsy-on-lockfile-save`](.kiro/hooks/autopsy-on-lockfile-save.json): an agent prompt that runs `autopsy_project` over MCP when a lockfile is saved and lists every MONSTER and UNKNOWN with its evidence. [`spec-drift-on-stop`](.kiro/hooks/spec-drift-on-stop.json): when the agent stops after editing `cli/src`, compares task checkboxes and the finding table with the code. | Each fires on its trigger once Kiro loads `.kiro/hooks/`; set `"enabled": false` to turn one off. The lockfile hook needs the MCP server below (build the CLI first). |
+| **5 custom agents** in [`.kiro/agents/`](.kiro/agents) | [`coroner`](.kiro/agents/coroner.json): runs autopsies over MCP and explains verdicts; file writes and shell are denied. One maintainer per organ ([`byte-diff`](.kiro/agents/byte-diff.json), `script-sniffer`, `provenance`, `graph-drift`): each may write only its organ source and its tests, and runs those tests at session start. Prompts are in [`prompts/`](.kiro/agents/prompts). | Start a Kiro session with one of them: ask the coroner whether `node_modules` in a path was tampered with, or ask an organ's maintainer to change what that organ flags. |
+| **MCP settings** [`.kiro/settings/mcp.json`](.kiro/settings/mcp.json) | This workspace's `dependency-guard` server, run from the local build (`node cli/dist/cli.js mcp`), with its three read-only tools auto-approved. | `npm --prefix cli ci && npm --prefix cli run build`, then the tools are available to Kiro's agent in this repo. In your own project use the npx form from [MCP and Kiro](#mcp-and-kiro). |
+| **Kiro power** [`kiro-power/`](kiro-power) | [`plugin.json`](kiro-power/plugin.json) (name and the keywords that activate it), [`mcp.json`](kiro-power/mcp.json) (`npx -y dependency-guard mcp`) and the [`autopsy` skill](kiro-power/skills/autopsy/SKILL.md) (when to run an autopsy and how to read each verdict). | Powers panel → **Add Custom Power** → import from the repository URL or from the `kiro-power/` folder, then ask whether `node_modules` has been tampered with. |
 
 ## License
 

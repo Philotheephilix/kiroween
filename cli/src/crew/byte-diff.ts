@@ -11,6 +11,7 @@ import {
   dirOf,
   explainByPatch,
   finding,
+  hostPrebuild,
   installedFingerprint,
   isBareFile,
   isCodeLike,
@@ -23,15 +24,18 @@ import {
   jsonChanges,
   lineDiffExcerpt,
   looksExecutable,
+  looksNative,
   npmBinShebangFix,
   patchesFor,
   patchNames,
   pathList,
   plural,
+  prebuildHost,
   printable,
   publishedInstallScripts,
   publishedShape,
   resolutionShadow,
+  runsNodeGypBuild,
   shortHash,
   sortedKeys,
   summaryOf,
@@ -66,6 +70,12 @@ const NO_BODY_REASONS: Record<ReanimationReason, string> = {
 
 /** Declared dependencies examined as transplant donors, at most. */
 const MAX_DONORS = 64;
+
+/**
+ * Largest added binary whose first bytes are sniffed (read whole once: the
+ * installed-body contract has no partial read). Prisma's engines are ~20 MB.
+ */
+const SNIFF_MAX_BYTES = 128 * 1024 * 1024;
 
 export const byteDiff: Examiner = defineExaminer(ORGAN, 'Byte-diff', examineBytes);
 
@@ -193,7 +203,8 @@ class DonorSearch {
     const list = this.list();
     for (let i = 0; i < list.length; i++) {
       const loaded = await this.load(i);
-      const file = loaded?.byHash.get(sha512)?.find(accept);
+      // Only native binaries transplant: never a donor's script, whatever its name.
+      const file = loaded?.byHash.get(sha512)?.find((f) => accept(f) && looksNative(loaded.body.read(f)?.subarray(0, 8)));
       const donor = list[i];
       if (loaded && donor && file !== undefined) return { donor, body: loaded.body, file };
     }
@@ -495,38 +506,71 @@ class Autopsy {
   /**
    * Requirements 1.2, 1.3: is an added file code, data, or grown by a
    * published install script? An install script only excuses files in a
-   * folder the true body does not have (build/, prebuilds/linux-x64/…), or
-   * non-JavaScript files in a published folder that holds no published native
-   * binary (Prisma's engines in the package root); never a package.json,
-   * never a file Node would resolve in place of published code, never
-   * JavaScript beside published files.
+   * folder the true body does not have (build/, prebuilds/linux-x64/…); in a
+   * published folder, only data, verified copies of a published native binary
+   * (its own or a declared dependency's) and, where no published binary sits,
+   * files whose content is a native executable (Prisma's engines in the
+   * package root). Never a package.json, never a file Node would resolve in
+   * place of published code (or of a published module that is gone), never
+   * JavaScript or an extension-less script beside published files, never a
+   * build/Release addon node-gyp-build would load before a published prebuild.
    */
   private async judgeAdded(file: string, isLink: boolean): Promise<AddedVerdict> {
     if (isManifestFile(file)) return { kind: 'critical', reason: 'a package.json at any depth tells Node where this folder\'s code is (main, exports, type)' };
-    const shadow = resolutionShadow(file, this.shape);
+    const shadow = resolutionShadow(file, this.shape) ?? this.answersMissingModule(file);
     if (shadow) return { kind: 'critical', reason: shadow };
     const dir = dirOf(file);
     const where = dir === '' ? 'the package root' : `${dir}/`;
     if (this.installScripts.length > 0) {
+      const preempted = this.preemptsPrebuild(file);
+      if (preempted) return { kind: 'critical', reason: preempted };
       if (!this.shape.dirs.has(dir)) return { kind: 'grown' };
       if (isScriptFile(file)) return { kind: 'critical', reason: `JavaScript added to ${where}, a folder the true body already has: install scripts grow files in folders of their own` };
-      if (isNativeFile(file) && this.shape.nativeDirs.has(dir)) {
-        if (!isLink) {
-          const fp = this.installed.files.get(file);
-          const own = fp && this.ownCopy(fp.sha512);
-          if (own) return { kind: 'grown', note: `copy of published ${own}` };
-          const match = fp && (await this.donors.find(fp.sha512, transplantable));
-          if (match) return { kind: 'transplant', match };
-        }
+      if (!isNativeFile(file) && !isBareFile(file)) return { kind: 'grown' };
+      // A binary written beside published files: a copy of one of the package's own published
+      // binaries, of a declared dependency's (esbuild's lib/downloaded-*), or, where no published
+      // binary sits, a native executable an installer downloaded (Prisma's engines).
+      if (!isLink) {
+        const fp = this.installed.files.get(file);
+        const own = fp && this.ownCopy(fp.sha512);
+        if (own) return { kind: 'grown', note: `copy of published ${own}` };
+        const match = fp && (await this.donors.find(fp.sha512, transplantable));
+        if (match) return { kind: 'transplant', match };
+        if (!this.shape.nativeDirs.has(dir) && looksNative(this.head(file))) return { kind: 'grown', note: 'native executable' };
+      }
+      if (this.shape.nativeDirs.has(dir)) {
         return { kind: 'critical', reason: `a native binary added beside the published ones in ${where}, where native loaders such as node-gyp-build choose one by name` };
       }
-      return { kind: 'grown' };
+      return {
+        kind: 'critical',
+        reason: isBareFile(file)
+          ? `an extension-less file in ${where} that is not a native executable: Node loads it as JavaScript whenever its exact path is required`
+          : `a native-named file in ${where} that is not a native binary`,
+      };
     }
     if (isPythonCacheOf(file, this.body.files)) return this.dataUnlessExecutable(file, isLink, 'Python bytecode cache of a published .py');
     if (isInertFile(file)) return this.dataUnlessExecutable(file, isLink);
     if (isCodeLike(file)) return { kind: 'critical' };
     if (isBareFile(file)) return { kind: 'critical', reason: 'an extension-less file: Node loads it whenever its exact path is required' };
     return { kind: 'critical', reason: 'not one of the inert kinds (documentation, images, fonts, styles, type declarations, source maps, plain data)' };
+  }
+
+  /**
+   * Requirement 1.3: node-gyp-build loads the first `*.node` in build/Release
+   * (then build/Debug) before any prebuild. When the package's install script
+   * is node-gyp-build and the true body publishes a prebuild it would pick on
+   * this machine, that install loads the prebuild and builds nothing, so a
+   * native binary in build/Release is not its output: it preempts the
+   * published prebuild.
+   */
+  private preemptsPrebuild(file: string): string | undefined {
+    const m = /^((?:[^/]+\/)*)build\/(?:Release|Debug)\/[^/]+\.node$/.exec(file);
+    if (!m) return undefined;
+    if (!runsNodeGypBuild(publishedInstallScripts(this.body.manifest, this.body.files))) return undefined;
+    const prebuild = hostPrebuild(this.body.files.keys(), m[1] ?? '');
+    if (!prebuild) return undefined;
+    const { platform, arch } = prebuildHost();
+    return `node-gyp-build loads it before the published prebuild ${prebuild}, which suits ${platform}-${arch}: the published install script builds nothing here unless forced to build from source`;
   }
 
   /** Data by name, unless its first bytes say it is a hashbang script or a native executable. */
@@ -537,10 +581,41 @@ class Autopsy {
     return note ? { kind: 'data', note } : { kind: 'data' };
   }
 
-  /** The first published file (sorted) with these bytes, when the install script copied one of the package's own files. */
+  /** The first published native binary (sorted) with these bytes, when the install script copied one of the package's own (electron-winstaller's vendor/7z-x64.exe → vendor/7z.exe). */
   private ownCopy(sha512: string): string | undefined {
-    for (const f of sortedKeys(this.body.files)) if (this.body.files.get(f)?.sha512 === sha512 && transplantable(f)) return f;
+    for (const f of sortedKeys(this.body.files)) {
+      if (this.body.files.get(f)?.sha512 === sha512 && transplantable(f) && looksNative(this.body.read(f)?.subarray(0, 8))) return f;
+    }
     return undefined;
+  }
+
+  /**
+   * A file in a folder the true body lacks, where that folder now answers a
+   * request for published code: Node resolves require('./lib/util') to
+   * lib/util.js first and to the folder lib/util/ only when lib/util.js is
+   * gone. A deleted module plus a "grown" folder of the same name is a hijack.
+   */
+  private answersMissingModule(file: string): string | undefined {
+    const parts = file.split('/');
+    for (let i = 1; i < parts.length; i++) {
+      const folder = parts.slice(0, i).join('/');
+      if (this.shape.dirs.has(folder)) continue;
+      for (const ext of ['.js', '.json', '.node']) {
+        const module = `${folder}${ext}`;
+        if (this.body.files.has(module) && !this.installed.files.has(module)) {
+          return `it sits in ${folder}/, which answers require('./${folder}') now that the published ${module} is gone`;
+        }
+      }
+      return undefined;
+    }
+    return undefined;
+  }
+
+  /** The first bytes of an installed file, for a content sniff (never more than SNIFF_MAX_BYTES read). */
+  private head(file: string): Buffer | undefined {
+    const size = this.installed.files.get(file)?.size;
+    if (size === undefined || size > SNIFF_MAX_BYTES) return undefined;
+    return this.installed.read(file)?.subarray(0, 16);
   }
 
   private addedCode(file: string, isLink: boolean, reason: string | undefined): Finding {

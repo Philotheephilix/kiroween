@@ -7,12 +7,12 @@ An 1818 laboratory notebook meets a green-phosphor terminal.
 - Ornament: thin brass hairlines, numbered plate captions ("Plate I: The Dead Sources"), stitched dashed seams between sections. Motion: terminal replay and organ lights only. All of it is disabled under `prefers-reduced-motion`.
 
 ## Page structure (`web/app/page.tsx`, single page)
-1. **Hero**: headline, sub-line, `npx dependency-guard scan` copy pill, buttons [Download] [GitHub], and the replay terminal.
+1. **Hero**: headline, sub-line, `npx dependency-guard scan` copy pill, buttons [Watch it catch a tamper] (primary: scrolls to the terminal and replays it) [Download .tgz] [GitHub], and the replay terminal.
 2. **Plate I: The Dead Sources**: three source cards stitched (SVG seam) into "the true body".
 3. **Plate II: The Autopsy Crew**: four organ cards (byte-diff, script-sniffer, provenance, graph-drift), each with its question and a sample finding code.
 4. **Plate III: The Vote**: ALIVE / MONSTER / UNKNOWN rules and exit codes.
 5. **Plate IV: Where it runs**: tabs for CLI · GitHub Action · MCP (Kiro / other clients) · Kiro power.
-6. **Downloads**: npm, direct tarball (version, size, SRI, install one-liner), source.
+6. **Install & Download**: npm, direct tarball (version, size, SRI, install one-liner), source.
 7. **What it does not catch**: the honest limits.
 8. **Footer**: MIT, GitHub, "built with Kiro" note, #KiroweenHackathon26.
 
@@ -22,8 +22,13 @@ An 1818 laboratory notebook meets a green-phosphor terminal.
 2. Compute the sha512 SRI and size, write `web/public/downloads/dependency-guard-latest.tgz` (copy), and write `web/app/release.json` `{ version, file, latest, integrity, size, builtAt }`.
 Both outputs are git-ignored. The page imports `release.json`.
 
+## Navigation
+Nav labels repeat the headings: Sources, Crew, Vote, Where it runs, Install, Limits. From 720 px the top bar is one row and sticky; below 720 px the nav is one sideways-scrolling row and a "Top" link appears after two screens of scrolling.
+
 ## Demo recording
 `web/app/demo-run.json` is a committed recording of a **real** run, captured by `web/scripts/record-demo.mjs`, which executes `cli/scripts/demo.sh` non-interactively with `FORCE_COLOR=1`. It is an array of `{ kind: 'cmd' | 'out', text }`. The terminal component converts SGR colour codes to spans (`web/app/ansi.ts`), types commands, and streams output.
+
+Pacing (`web/app/replay.ts`): the *prologue* (setup and the clean scan, up to the first narration line after the first VERDICT, "# Tamper: …") is shown at once as already printed; typing starts at the tamper, and the MONSTER verdict arrives about 8 s later (whole replay about 9 s). Replay and the hero button play from the same point. Without scripts, and with reduced motion, the terminal shows the whole recording. The organ lights keep the worst patient of a scan on the table (MONSTER over UNKNOWN over ALIVE), so the final frame shows the condemned `is-odd` beside the MONSTER verdict.
 
 ## Components (`web/app/components/`)
 `Terminal.tsx` (client), `CopyButton.tsx` (client), `Tabs.tsx` (client), `OrganCard.tsx`, `Plate.tsx`. Everything else is server-rendered static HTML.

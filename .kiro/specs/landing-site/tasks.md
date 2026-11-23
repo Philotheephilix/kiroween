@@ -10,5 +10,9 @@
   - _Requirements: 1.1, 2.1–2.3, 3.1–3.3, 4.1_
 - [x] 5. Responsive + reduced-motion + contrast pass; Playwright screenshots at 390 px and 1440 px
   - _Requirements: 5.2, 5.3_
-- [ ] 6. GitHub Pages workflow (`.github/workflows/pages.yml`)
+- [ ] 6. GitHub Pages workflow (`.github/workflows/pages.yml`): workflow written (build job `contents: read` only, no configure-pages step); tick after the repository owner enables Pages (Source: GitHub Actions) and the first deployment succeeds
   - _Requirements: 5.1_
+- [x] 7. Replay pacing and end state: prologue shown at once, typing from the tamper, MONSTER patient kept on the table, hero "Watch it catch a tamper" plays it (`replay.ts`, `Terminal.tsx`, `ReplayButton.tsx`; `test/replay.test.ts`)
+  - _Requirements: 1.1, 1.3, 1.4_
+- [x] 8. Field-test fixes: H1 sizes at 360–1440 px, snippets scroll instead of breaking tokens, 12 px text floor, nav labels match headings, sticky one-row bar from 720 px and back-to-top below, Kiro MCP snippet labelled for the reader's project, `FILE_GROWN` described as info, no Replay control without scripts (audited at 360/390/768/1440 px with base path `/kiroween`)
+  - _Requirements: 3.2, 3.3, 4.1, 5.2, 5.4_

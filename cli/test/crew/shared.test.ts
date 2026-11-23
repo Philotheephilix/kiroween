@@ -9,17 +9,31 @@ import {
   explainByPatch,
   finding,
   fitSummary,
+  hostPrebuild,
+  isBareFile,
   isCodeLike,
+  isInertFile,
+  isManifestFile,
   isProbablyText,
+  jsonChanges,
+  jsonEqual,
+  jsonPreview,
+  lineCount,
   lineDiffExcerpt,
   looksExecutable,
+  looksNative,
   npmBinShebangFix,
   printable,
   publishedInstallScripts,
+  publishedShape,
+  resolutionShadow,
   rootGypFiles,
+  runsNodeGypBuild,
   summaryOf,
+  tooLargeToDiff,
   trueBodyOf,
 } from '../../src/crew/shared.js';
+import type { PrebuildHost } from '../../src/crew/shared.js';
 import type { Patient } from '../../src/types.js';
 import { makeBody, makeContext, makeInstalled, makeLedgerEntry, makePatch, smallPackage } from '../helpers/bodies.js';
 
@@ -282,5 +296,98 @@ describe('summaries, text and the examiner wrapper', () => {
     expect(report.vote).toBe('monster');
     expect(report.summary).toBe('two findings');
     expect(report.findings.map((f) => f.code)).toEqual(['IDENTITY_SWAP', 'NON_REGISTRY_SOURCE']);
+  });
+});
+
+describe('what Node could load (field test: added-file hijacks)', () => {
+  it('only an allowlist of inert kinds is data; extension-less names never are', () => {
+    for (const f of ['README.md', 'docs/a.markdown', 'notes.txt', 'a.js.map', 'index.d.ts', 'x.d.mts', 'y.d.cts', 'logo.png', 'i.svg', 'data.json', 'npm-debug.log', 'README.ko', 'LICENSE-MIT.txt', '.DS_Store', '.eslintcache']) {
+      expect(isInertFile(f), f).toBe(true);
+    }
+    for (const f of ['LICENSE', 'LICENSE-MIT', 'src/common', 'index.js', 'a.node', 'x.cjs', 'run.sh', 'x.unknownext', 'readme.js']) {
+      expect(isInertFile(f), f).toBe(false);
+    }
+    expect(isBareFile('src/common')).toBe(true);
+    expect(isBareFile('.gitignore')).toBe(false);
+    expect(isManifestFile('lib/package.json')).toBe(true);
+    expect(isManifestFile('lib/package.json.bak')).toBe(false);
+  });
+
+  it('resolutionShadow names how Node would reach an added file in place of published code', () => {
+    const shape = publishedShape(new Map<string, unknown>([['src/common.js', 1], ['full/index.js', 1], ['lib/index.js', 1], ['index.js', 1]]));
+    expect(resolutionShadow('src/common', shape)).toBe("require('./src/common') loads it before the published src/common.js");
+    expect(resolutionShadow('full.js', shape)).toBe("require('./full') loads it before the published folder full/");
+    expect(resolutionShadow('lib/index.json', shape)).toBe("it answers require('./lib/index') next to the published lib/index.js");
+    expect(resolutionShadow('index.js/evil.js', shape)).toBe('it sits in index.js/, a folder that replaced the published file index.js');
+    expect(resolutionShadow('lib/node_modules/x/index.js', shape)).toMatch(/^it sits in lib\/node_modules\//);
+    expect(resolutionShadow('lib/other.json', shape)).toBeUndefined();
+    expect(resolutionShadow('build/Release/a.node', shape)).toBeUndefined();
+  });
+
+  it('looksNative accepts ELF, Mach-O, PE and wasm, never a hashbang script', () => {
+    expect(looksNative(Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1]))).toBe(true);
+    expect(looksNative(Buffer.from('MZ\x90\x00'))).toBe(true);
+    expect(looksNative(Buffer.from([0x00, 0x61, 0x73, 0x6d, 1, 0]))).toBe(true);
+    expect(looksNative(Buffer.from('#!/usr/bin/env node\n'))).toBe(false);
+    expect(looksExecutable(Buffer.from('#!/usr/bin/env node\n'))).toBe(true);
+    expect(looksNative(Buffer.from('module.exports = 1'))).toBe(false);
+    expect(looksNative(undefined)).toBe(false);
+  });
+});
+
+describe('node-gyp-build prebuild selection (field test 44: bcrypt)', () => {
+  const host: PrebuildHost = { platform: 'linux', arch: 'x64', abi: '127', uv: '1', armv: '', libc: 'glibc' };
+  const files = (...names: string[]): string[] => names;
+
+  it('runsNodeGypBuild recognises the command, also behind env setup, but not look-alikes', () => {
+    expect(runsNodeGypBuild({ install: 'node-gyp-build' })).toBe(true);
+    expect(runsNodeGypBuild({ install: 'cross-env ZERO_AR_DATE=1 node-gyp-build' })).toBe(true);
+    expect(runsNodeGypBuild({ install: 'node-gyp-build "node build.js"' })).toBe(true);
+    expect(runsNodeGypBuild({ install: 'node-gyp rebuild' })).toBe(false);
+    expect(runsNodeGypBuild({ install: 'node-gyp-build-optional-packages' })).toBe(false);
+    expect(runsNodeGypBuild({ install: 'prebuild-install || node-gyp rebuild' })).toBe(false);
+  });
+
+  it('picks a prebuild the way node-gyp-build 4.x does', () => {
+    expect(hostPrebuild(files('prebuilds/linux-x64/bcrypt.glibc.node', 'prebuilds/linux-x64/bcrypt.musl.node'), '', host)).toBe('prebuilds/linux-x64/bcrypt.glibc.node');
+    expect(hostPrebuild(files('prebuilds/linux-x64/bcrypt.musl.node'), '', host)).toBeUndefined();
+    expect(hostPrebuild(files('prebuilds/linux-x64/node.napi.node'), '', host)).toBe('prebuilds/linux-x64/node.napi.node');
+    expect(hostPrebuild(files('prebuilds/linux-x64/node.abi115.node'), '', host)).toBeUndefined();
+    expect(hostPrebuild(files('prebuilds/linux-x64/node.abi127.node'), '', host)).toBe('prebuilds/linux-x64/node.abi127.node');
+    expect(hostPrebuild(files('prebuilds/linux-x64/electron.abi127.node'), '', host)).toBeUndefined();
+    expect(hostPrebuild(files('prebuilds/darwin-x64+arm64/x.node', 'prebuilds/win32-x64/x.node'), '', host)).toBeUndefined();
+    expect(hostPrebuild(files('prebuilds/linux-arm64+x64/x.node'), '', host)).toBe('prebuilds/linux-arm64+x64/x.node');
+    // single-arch folders win, and node-gyp-build looks in that one only
+    expect(hostPrebuild(files('prebuilds/linux-arm64+x64/x.node', 'prebuilds/linux-x64/x.musl.node'), '', host)).toBeUndefined();
+    expect(hostPrebuild(files('prebuilds/linux-x64/README.md', 'prebuilds/linux-x64/deep/x.node'), '', host)).toBeUndefined();
+    expect(hostPrebuild(files('lib/binding/prebuilds/linux-x64/x.node'), 'lib/binding/', host)).toBe('lib/binding/prebuilds/linux-x64/x.node');
+    expect(hostPrebuild(files('prebuilds/linux-x64/x.node'), '', { ...host, libc: 'musl' })).toBe('prebuilds/linux-x64/x.node');
+  });
+});
+
+describe('bounded evidence (field tests 30, 31)', () => {
+  it('tooLargeToDiff stops line diffs above 1 MiB or 20 000 lines', () => {
+    expect(tooLargeToDiff(Buffer.from('a\n'))).toBeUndefined();
+    expect(tooLargeToDiff(Buffer.alloc(1024 * 1024 + 1, 0x61))).toBe(`file too large (${1024 * 1024 + 1} bytes)`);
+    expect(tooLargeToDiff(Buffer.from('a\n'.repeat(20_001)))).toBe('file too large (20001 lines)');
+    expect(lineCount(Buffer.from('a\nb'))).toBe(2);
+    expect(lineCount(Buffer.from(''))).toBe(0);
+  });
+
+  it('jsonEqual and jsonChanges survive a 10 000-deep value without recursion', () => {
+    const deep = `${'['.repeat(10_000)}${']'.repeat(10_000)}`;
+    expect(jsonEqual(JSON.parse(deep), JSON.parse(deep))).toBe(true);
+    const changes = jsonChanges('{"name":"x"}', `{"name":"x","x":${deep}}`);
+    expect(changes?.summary).toBe('1 key added');
+    expect(changes?.excerpt.startsWith('+ x: [[[[')).toBe(true);
+    expect((changes?.excerpt.length ?? 0) <= 200).toBe(true);
+    const deepObject = JSON.parse(`${'{"a":'.repeat(5_000)}1${'}'.repeat(5_000)}`) as unknown;
+    expect(jsonChanges('{"a":1}', JSON.stringify({ b: 1 }))?.count).toBe(2);
+    expect(jsonPreview(deepObject).length).toBeLessThanOrEqual(160);
+  });
+
+  it('jsonEqual gives up (undefined) beyond its budget instead of running away', () => {
+    const wide = Array.from({ length: 100 }, (_, i) => i);
+    expect(jsonEqual(wide, [...wide], 10)).toBeUndefined();
   });
 });

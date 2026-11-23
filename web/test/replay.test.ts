@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { stripAnsi } from '../app/ansi.ts';
-import { START, advance, endOf, isScanCommand, lightsAfter, totalDuration } from '../app/replay.ts';
+import { START, advance, endOf, isScanCommand, lightsAfter, prologueEnd, startOf, totalDuration } from '../app/replay.ts';
 import type { DemoLine } from '../app/replay.ts';
 
 const recording: DemoLine[] = JSON.parse(readFileSync(new URL('../app/demo-run.json', import.meta.url), 'utf8'));
@@ -41,12 +41,28 @@ describe('organ lights', () => {
     const lights = lightsAfter(recording, recording.length);
     assert.equal(lights.verdict, 'MONSTER');
     assert.equal(lights.scanning, false);
-    assert.equal(lights.patient, 'is-number@6.0.0');
-    // The last patient on the table is the ALIVE one, after the MONSTER block.
+    // The clean is-number examined after the MONSTER block does not take its place on the table.
+    assert.equal(lights.patient, 'is-odd@3.0.1');
+    assert.equal(lights.patientVerdict, 'MONSTER');
     assert.deepEqual(
       Object.values(lights.organs).map((o) => o.lamp),
-      ['alive', 'alive', 'alive', 'alive'],
+      ['monster', 'alive', 'alive', 'alive'],
     );
+  });
+
+  it('keep the worst patient on the table, and clear it when a new scan starts', () => {
+    const lines: DemoLine[] = [
+      { kind: 'cmd', text: 'npx dependency-guard scan' },
+      { kind: 'out', text: '? UNKNOWN  u@1.0.0  node_modules/u' },
+      { kind: 'out', text: '✓ ALIVE    a@1.0.0  node_modules/a' },
+      { kind: 'out', text: '☠ MONSTER  m@1.0.0  node_modules/m' },
+      { kind: 'out', text: '? UNKNOWN  v@1.0.0  node_modules/v' },
+      { kind: 'cmd', text: 'npx dependency-guard scan' },
+      { kind: 'out', text: '✓ ALIVE    a@1.0.0  node_modules/a' },
+    ];
+    assert.equal(lightsAfter(lines, 3).patient, 'u@1.0.0');
+    assert.equal(lightsAfter(lines, 5).patient, 'm@1.0.0');
+    assert.equal(lightsAfter(lines, 7).patient, 'a@1.0.0');
   });
 
   it('light up organ by organ inside the MONSTER block', () => {
@@ -103,9 +119,25 @@ describe('timeline', () => {
     assert.equal(frames, typed + outputs);
   });
 
-  it('is deterministic and lasts a watchable 15 to 40 seconds', () => {
+  it('starts with the clean scan already printed, at the tamper', () => {
+    const from = prologueEnd(recording);
+    assert.ok(from > 0);
+    assert.match(stripAnsi(recording[from]?.text ?? ''), /^# Tamper/);
+    assert.deepEqual(startOf(recording), { line: from, typed: 0 });
+    const shown = lightsAfter(recording, from);
+    assert.equal(shown.verdict, 'ALIVE');
+    assert.equal(shown.scanning, false);
+  });
+
+  it('has no prologue when there is no finished scan to show', () => {
+    assert.equal(prologueEnd([{ kind: 'cmd', text: 'ls' }, { kind: 'out', text: '# note' }]), 0);
+  });
+
+  it('is deterministic and reaches the verdict in a watchable 5 to 10 seconds', () => {
     const total = totalDuration(recording);
     assert.equal(total, totalDuration(recording));
-    assert.ok(total >= 15_000 && total <= 40_000, `replay lasts ${total} ms`);
+    assert.ok(total >= 5_000 && total <= 10_000, `replay lasts ${total} ms`);
+    // From the very first line it is longer, but still under 25 s.
+    assert.ok(totalDuration(recording, START) <= 25_000);
   });
 });

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readFromCache, defaultCacheDir } from '../src/cache.js';
-import { listInstalledPackages, readInstalled } from '../src/disk.js';
+import { listInstalledPackages, readInstalled, surveyNodeModules } from '../src/disk.js';
 import { readLedger } from '../src/lockfile.js';
 import { indexTarball } from '../src/tarball.js';
 import { fingerprintsOf, makeTempDir, removeDir, sha512Hex, writeTree } from './helpers/tarballs.js';
@@ -123,7 +123,7 @@ describe('readInstalled', () => {
 });
 
 describe('listInstalledPackages', () => {
-  it('lists scoped and nested packages, sorted, skipping dot-entries, links and non-packages', async () => {
+  it('lists scoped and nested packages (also below folders without package.json), sorted, skipping dot-entries, links and non-packages', async () => {
     await writeTree(tmp, {
       'node_modules/a/package.json': '{}',
       'node_modules/a/node_modules/b/package.json': '{}',
@@ -147,6 +147,8 @@ describe('listInstalledPackages', () => {
       'node_modules/a/node_modules/@s/c',
       'node_modules/a/node_modules/@s/c/node_modules/d',
       'node_modules/a/node_modules/b',
+      // Node resolves through not-a-package/node_modules too, so it is listed.
+      'node_modules/not-a-package/node_modules/hidden',
       'node_modules/z',
     ]);
   });
@@ -159,6 +161,75 @@ describe('listInstalledPackages', () => {
 
   it('returns [] without node_modules', () => {
     expect(listInstalledPackages(tmp)).toEqual([]);
+  });
+});
+
+describe('surveyNodeModules (the census)', () => {
+  it('accounts for every entry Node can resolve, without following links', async () => {
+    await writeTree(tmp, {
+      'node_modules/a/package.json': '{}',
+      'node_modules/a/src/node_modules/x.js': 'inside the package: readInstalled covers it',
+      'node_modules/is-number.js': 'loose file',
+      'node_modules/@s/loose.json': '{}',
+      'node_modules/shadow/index.js': 'no package.json',
+      'node_modules/wrapper/node_modules/inner/package.json': '{}',
+      'node_modules/a/node_modules/b/index.js': 'nested, no package.json',
+      'node_modules/.bin/real': 'a regular file',
+      'node_modules/.cache/c/index.js': 'dot entries are not examined',
+      'node_modules/.prisma/client/index.js': 'generated',
+      'node_modules/.package-lock.json': '{}',
+      'packages/ws/package.json': '{}',
+      'packages/ws/node_modules/d/package.json': '{}',
+      'elsewhere/index.js': '',
+    });
+    await symlink('../packages/ws', path.join(tmp, 'node_modules/ws'));
+    await symlink('../a/index.js', path.join(tmp, 'node_modules/.bin/a'));
+    await mkdir(path.join(tmp, 'node_modules/z'));
+    await symlink('../../../elsewhere', path.join(tmp, 'node_modules/z/node_modules'));
+    await writeFile(path.join(tmp, 'node_modules/z/package.json'), '{}');
+    await symlink('../elsewhere', path.join(tmp, 'node_modules/@linked'));
+    expect(surveyNodeModules(tmp, ['packages/ws'])).toEqual([
+      { id: 'node_modules/.bin/a', kind: 'bin', link: '../a/index.js' },
+      { id: 'node_modules/.bin/real', kind: 'bin', what: 'file' },
+      { id: 'node_modules/@linked', kind: 'folder-link', link: '../elsewhere' },
+      { id: 'node_modules/@s/loose.json', kind: 'file' },
+      { id: 'node_modules/a', kind: 'package' },
+      { id: 'node_modules/a/node_modules/b', kind: 'directory', holds: ['index.js'] },
+      { id: 'node_modules/is-number.js', kind: 'file' },
+      { id: 'node_modules/shadow', kind: 'directory', holds: ['index.js'] },
+      { id: 'node_modules/wrapper/node_modules/inner', kind: 'package' },
+      { id: 'node_modules/ws', kind: 'symlink', link: '../packages/ws' },
+      { id: 'node_modules/z', kind: 'package' },
+      { id: 'node_modules/z/node_modules', kind: 'folder-link', link: '../../../elsewhere' },
+      { id: 'packages/ws/node_modules/d', kind: 'package' },
+    ]);
+  });
+
+  it('reports a FIFO among the packages as special', async () => {
+    if (process.platform === 'win32') return;
+    await mkdir(path.join(tmp, 'node_modules'), { recursive: true });
+    execFileSync('mkfifo', [path.join(tmp, 'node_modules', 'pipe')]);
+    expect(surveyNodeModules(tmp)).toEqual([{ id: 'node_modules/pipe', kind: 'special' }]);
+  });
+
+  it('lists npm\'s linked-strategy store trees and never reaches a workspace through a link', async () => {
+    const key = 'is-odd@3.0.1-6I_Y0S8g8dpI-_3nzyUbcQ';
+    await writeTree(tmp, {
+      [`node_modules/.store/${key}/node_modules/is-odd/package.json`]: '{}',
+      'node_modules/.store/@s/x@1.0.0-AAAAAAAAAAAAAAAAAAAAAA/node_modules/@s/x/package.json': '{}',
+      'real/node_modules/q/package.json': '{}',
+    });
+    await symlink(`.store/${key}/node_modules/is-odd`, path.join(tmp, 'node_modules/is-odd'));
+    await symlink('real', path.join(tmp, 'ws'));
+    expect(surveyNodeModules(tmp, ['ws']).map((e) => `${e.kind} ${e.id}`)).toEqual([
+      'package node_modules/.store/@s/x@1.0.0-AAAAAAAAAAAAAAAAAAAAAA/node_modules/@s/x',
+      `package node_modules/.store/${key}/node_modules/is-odd`,
+      'symlink node_modules/is-odd',
+    ]);
+  });
+
+  it('is empty without node_modules', () => {
+    expect(surveyNodeModules(tmp)).toEqual([]);
   });
 });
 

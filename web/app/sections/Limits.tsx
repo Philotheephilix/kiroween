@@ -51,7 +51,8 @@ const LIMITS: { lead: string; text: ReactNode }[] = [
     lead: 'Files grown by native builds.',
     text: (
       <>
-        Install scripts may legitimately add files. They are reported as scars (<code>FILE_GROWN</code>), not hidden and not condemned.
+        Install scripts may legitimately add files. They are recorded as <code>FILE_GROWN</code> (info): never condemned, and listed
+        only with <code>--verbose</code>.
       </>
     ),
   },

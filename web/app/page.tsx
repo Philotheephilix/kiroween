@@ -16,8 +16,8 @@ const NAV = [
   ['#sources', 'Sources'],
   ['#crew', 'Crew'],
   ['#vote', 'Vote'],
-  ['#install', 'Install'],
-  ['#downloads', 'Download'],
+  ['#install', 'Where it runs'],
+  ['#downloads', 'Install'],
   ['#limits', 'Limits'],
 ] as const;
 
@@ -30,8 +30,8 @@ export default function Page() {
       <a className="skip-link" href="#main">
         Skip to content
       </a>
-      <header className="topbar">
-        <a className="brand" href="#main" aria-label="Dependency Guard, top of page">
+      <header className="topbar" id="top">
+        <a className="brand" href="#top" aria-label="Dependency Guard, top of page">
           <HeartMark className="brand-mark" />
           <span className="brand-name">Dependency Guard</span>
         </a>

@@ -178,7 +178,7 @@ if (result.verdict !== 'ALIVE') process.exitCode = 1;
 
 - A package that is malicious **as published** (typosquat, hijacked maintainer) matches its own hash. Dependency Guard catches post-publication tampering, not upstream evil.
 - A scan from a `postinstall` script is a convenience: a malicious package can run first. CI is the trustworthy gate.
-- npm only (lockfile v2/v3). Yarn and pnpm layouts are out of scope. Registries that need authentication are not supported: their bodies are UNKNOWN.
+- npm only (lockfile v2/v3), hoisted or linked (`node_modules/.store`) layout; a `node_modules` laid out by pnpm, yarn berry or bun is refused with exit 2. Dot entries of `node_modules` other than `.bin` and `.store` (`.cache`, `.vite`, generated `.prisma`, which Node can still require) are not examined, and `.bin` entries are checked on POSIX only (Windows cmd-shims are not). Registries that need authentication are not supported: their bodies are UNKNOWN.
 - The provenance organ checks the registry signature, the SLSA subject digest and the DSSE signature. It does not check the Fulcio certificate chain or Rekor inclusion. `npm audit signatures` does.
 - It reads and never writes: not `node_modules`, not the npm cache, not the lockfile.
 

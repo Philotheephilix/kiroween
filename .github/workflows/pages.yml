@@ -9,6 +9,9 @@ on:
       - .github/workflows/pages.yml
   workflow_dispatch:
 
+# Least privilege: the build job only reads the repository. It does not run
+# actions/configure-pages (the base path is set explicitly below), so it needs
+# no pages scope; only the deploy job may write to Pages.
 permissions:
   contents: read
 
@@ -32,7 +35,6 @@ jobs:
           cache-dependency-path: |
             web/package-lock.json
             cli/package-lock.json
-      - uses: actions/configure-pages@v5
       - run: npm ci --no-audit --no-fund
       # The build also packs cli/ into web/public/downloads (scripts/pack-cli.mjs).
       - run: npm run build

@@ -47,6 +47,7 @@ const PATIENT_LINE = /^[✓☠?] (ALIVE|MONSTER|UNKNOWN)\s+(\S+)/;
 const ORGAN_LINE = /^\s+([✓✗·])\s+(byte-diff|script-sniffer|provenance|graph-drift)\b/;
 const VERDICT_LINE = /^VERDICT\s+[✓☠?]\s+(ALIVE|MONSTER|UNKNOWN)\b/;
 const MARK_LAMP: Record<string, Lamp> = { '✓': 'alive', '✗': 'monster', '·': 'abstain' };
+const VERDICT_RANK: Record<Verdict, number> = { ALIVE: 0, UNKNOWN: 1, MONSTER: 2 };
 
 export function isScanCommand(line: DemoLine): boolean {
   return line.kind === 'cmd' && SCAN_COMMAND.test(line.text);
@@ -78,6 +79,9 @@ export function nextLights(state: Lights, line: DemoLine): Lights {
   const patient = PATIENT_LINE.exec(text);
   if (patient) {
     const patientVerdict = patient[1] as Verdict;
+    // The worst patient so far stays on the table: a clean body examined after a MONSTER
+    // does not hide it, so the final frame agrees with the scan's verdict.
+    if (state.patientVerdict !== null && VERDICT_RANK[patientVerdict] < VERDICT_RANK[state.patientVerdict]) return state;
     // An ALIVE one-liner means no organ condemned the body; MONSTER/UNKNOWN blocks list each organ next.
     const lamp: Lamp = patientVerdict === 'ALIVE' ? 'alive' : 'pending';
     return { ...state, patient: patient[2] ?? null, patientVerdict, organs: allOrgans(state.organs, lamp) };
@@ -109,6 +113,28 @@ export interface Cursor {
 
 export const START: Cursor = { line: 0, typed: 0 };
 
+/**
+ * Where the replay starts typing. Everything before it (the setup and the clean
+ * scan) is shown at once as already printed, so the first frame already says
+ * something and the tamper → MONSTER moment arrives within seconds. It is the
+ * first narration line ("# Tamper: …") after the first VERDICT; 0 if there is none.
+ */
+export function prologueEnd(lines: readonly DemoLine[]): number {
+  const firstVerdict = lines.findIndex((line) => line.kind === 'out' && VERDICT_LINE.test(stripAnsi(line.text)));
+  if (firstVerdict < 0) return 0;
+  for (let i = firstVerdict + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (line?.kind === 'cmd') return 0;
+    if (line && stripAnsi(line.text).startsWith('# ')) return i;
+  }
+  return 0;
+}
+
+/** The first frame the replay shows: the prologue already printed. */
+export function startOf(lines: readonly DemoLine[]): Cursor {
+  return { line: prologueEnd(lines), typed: 0 };
+}
+
 export function endOf(lines: readonly DemoLine[]): Cursor {
   return { line: lines.length, typed: 0 };
 }
@@ -120,8 +146,8 @@ export function isEnd(lines: readonly DemoLine[], cursor: Cursor): boolean {
 /** Milliseconds to type one character: steady, with a deterministic wobble. */
 export function keystrokeDelay(text: string, index: number): number {
   const ch = text.charCodeAt(index) || 0;
-  const wobble = ((ch * 7 + index * 13) % 5) * 7;
-  return 20 + wobble + (text[index] === ' ' ? 24 : 0);
+  const wobble = ((ch * 7 + index * 13) % 5) * 4;
+  return 12 + wobble + (text[index] === ' ' ? 14 : 0);
 }
 
 /** Milliseconds before output line `index` appears. */
@@ -129,15 +155,15 @@ export function outputDelay(lines: readonly DemoLine[], index: number): number {
   const line = lines[index];
   const previous = lines[index - 1];
   if (!line) return 0;
-  if (previous && isScanCommand(previous)) return 950; // the autopsy itself
-  if (previous?.kind === 'cmd') return 260;
+  if (previous && isScanCommand(previous)) return 900; // the autopsy itself
+  if (previous?.kind === 'cmd') return 220;
   const text = stripAnsi(line.text);
-  if (text.startsWith('# ')) return index === 0 ? 400 : 850;
-  if (text === '') return 90;
-  if (VERDICT_LINE.test(text)) return 520;
-  if (ORGAN_LINE.test(text)) return 300;
+  if (text.startsWith('# ')) return index === 0 ? 400 : 650;
+  if (text === '') return 70;
+  if (VERDICT_LINE.test(text)) return 480;
+  if (ORGAN_LINE.test(text)) return 260;
   if (PATIENT_LINE.test(text)) return 240;
-  return 80;
+  return 70;
 }
 
 /** The next frame and how long to wait before showing it; null at the end. */
@@ -146,15 +172,15 @@ export function advance(lines: readonly DemoLine[], cursor: Cursor): { next: Cur
   if (!line) return null;
   if (line.kind === 'out') return { next: { line: cursor.line + 1, typed: 0 }, delay: outputDelay(lines, cursor.line) };
   if (cursor.typed < line.text.length) {
-    const think = cursor.typed === 0 ? (lines[cursor.line - 1]?.kind === 'cmd' ? 360 : 560) : 0;
+    const think = cursor.typed === 0 ? (lines[cursor.line - 1]?.kind === 'cmd' ? 300 : 420) : 0;
     return { next: { line: cursor.line, typed: cursor.typed + 1 }, delay: think + keystrokeDelay(line.text, cursor.typed) };
   }
-  return { next: { line: cursor.line + 1, typed: 0 }, delay: 240 };
+  return { next: { line: cursor.line + 1, typed: 0 }, delay: 200 };
 }
 
-/** Total replay time, for tests and for sanity. */
-export function totalDuration(lines: readonly DemoLine[]): number {
+/** Replay time from a frame (by default the replay's own start) to the end, for tests and for sanity. */
+export function totalDuration(lines: readonly DemoLine[], from: Cursor = startOf(lines)): number {
   let total = 0;
-  for (let step = advance(lines, START); step; step = advance(lines, step.next)) total += step.delay;
+  for (let step = advance(lines, from); step; step = advance(lines, step.next)) total += step.delay;
   return total;
 }

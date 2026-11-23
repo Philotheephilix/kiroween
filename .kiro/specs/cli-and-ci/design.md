@@ -4,7 +4,7 @@
 ```ts
 // cli/src/scan.ts
 export async function scan(opts: ScanOptions): Promise<ScanResult>;
-export function planPatients(ledger: Ledger, installedIds: string[], only?: string[]): Patient[]; // installed populated later
+export function planCensus(ledger: Ledger, census: CensusEntry[]): CensusPlan; // census.ts: patients (packages + anomalies), present ledger paths, store links; installed populated later
 export function reanimationTarget(p: Patient): ReanimateTarget; // Req 1.3: identity swap → ledger identity; same name + drift → disk version, no integrity; stray → disk claim
 
 // cli/src/index.ts: public API

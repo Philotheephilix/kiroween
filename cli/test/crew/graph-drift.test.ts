@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { graphDrift } from '../../src/crew/graph-drift.js';
+import type { Patient } from '../../src/types.js';
 import { manifestText, scenario, smallPackage } from '../helpers/bodies.js';
 
 describe('graph-drift', () => {
@@ -66,13 +67,46 @@ describe('graph-drift', () => {
     expect((await graphDrift.examine(ctx)).findings).toEqual([]);
   });
 
-  it('NON_REGISTRY_SOURCE for git, file and link entries (info only)', async () => {
-    for (const ledger of [{ resolved: 'git+ssh://git@github.com/o/r.git#0123abc', integrity: undefined }, { resolved: 'file:../lib', integrity: undefined }, { link: true, resolved: 'packages/a', integrity: undefined }]) {
+  it('NON_REGISTRY_SOURCE for git and file entries (info only)', async () => {
+    for (const ledger of [{ resolved: 'git+ssh://git@github.com/o/r.git#0123abc', integrity: undefined }, { resolved: 'file:../lib', integrity: undefined }]) {
       const { ctx } = scenario({ published: smallPackage(), ledger });
       const report = await graphDrift.examine(ctx);
       expect(report.vote).toBe('alive');
       expect(report.summary).toBe('matches the ledger (not a registry source)');
       expect(report.findings.map((f) => `${f.code}:${f.severity}`)).toEqual(['NON_REGISTRY_SOURCE:info']);
+    }
+  });
+
+  it('LINK_RETARGETED: a real folder where the ledger records a link (recorded links that are links never become patients)', async () => {
+    const { ctx } = scenario({ published: smallPackage(), ledger: { link: true, resolved: 'packages/a', integrity: undefined } });
+    const report = await graphDrift.examine(ctx);
+    expect(report.vote).toBe('monster');
+    expect(report.findings.map((f) => `${f.code}:${f.severity}`)).toEqual(['LINK_RETARGETED:critical']);
+    expect(report.findings[0]?.message).toBe('node_modules/pkg is a real folder, but the ledger records a link to packages/a');
+  });
+
+  it('BUNDLE_FORGED: the orchestrator unmasked a forged inBundle flag', async () => {
+    const { ctx } = scenario({ published: smallPackage(), ledger: { integrity: undefined } });
+    ctx.patient.forgedBundle = true;
+    const report = await graphDrift.examine(ctx);
+    expect(report.vote).toBe('monster');
+    expect(report.findings.map((f) => `${f.code}:${f.severity}`)).toEqual(['BUNDLE_FORGED:critical', 'NO_INTEGRITY_RECORDED:warn']);
+  });
+
+  it('census anomalies are condemned from the record alone, one critical finding each', async () => {
+    const cases: [Patient, string, string][] = [
+      [{ id: 'node_modules/is-number.js', name: 'is-number.js', version: '', anomaly: { kind: 'loose-file' } }, 'LOOSE_FILE', "node_modules/is-number.js is a file sitting among the packages: require('is-number') loads it"],
+      [{ id: 'node_modules/x', name: 'x', version: '', anomaly: { kind: 'unlisted-directory', detail: 'it holds index.js' } }, 'UNLISTED_DIRECTORY', "node_modules/x is a folder without package.json that the ledger does not record: require('x') loads its index.js"],
+      [{ id: 'node_modules/x', name: 'x', version: '', anomaly: { kind: 'unrecorded-link', target: '/tmp/x' } }, 'PACKAGE_DIR_SYMLINK', 'node_modules/x is a symbolic link to /tmp/x, and the ledger does not record it'],
+      [{ id: 'node_modules/a/node_modules', name: 'a/node_modules', version: '', anomaly: { kind: 'folder-link', target: '/tmp/m' } }, 'PACKAGE_DIR_SYMLINK', 'node_modules/a/node_modules is a symbolic link to /tmp/m: Node resolves the dependencies of node_modules/a through it'],
+      [{ id: 'node_modules/b', name: 'b', version: '', anomaly: { kind: 'retargeted-link', target: '../evil', expected: 'packages/b' } }, 'LINK_RETARGETED', 'node_modules/b links to ../evil, but the ledger records a link to packages/b'],
+      [{ id: 'node_modules/.bin/t', name: '.bin/t', version: '', anomaly: { kind: 'bin-hijack', detail: 'it is a file, not a link to a package\'s bin' } }, 'BIN_LINK_HIJACKED', "node_modules/.bin/t is not a link: it is a file, not a link to a package's bin"],
+    ];
+    for (const [patient, code, message] of cases) {
+      const { ctx } = scenario({ published: smallPackage() });
+      const report = await graphDrift.examine({ ...ctx, patient });
+      expect(report.vote).toBe('monster');
+      expect(report.findings).toMatchObject([{ code, severity: 'critical', message }]);
     }
   });
 
