@@ -1,0 +1,1 @@
+Dependency Guard: "Your lockfile verifies the download. Nothing verifies what's on your disk now." Two toe tags read ALIVE (matches what was published) and MONSTER (altered after publication), above the command npx dependency-guard scan.

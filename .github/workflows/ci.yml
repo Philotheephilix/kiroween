@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cli:
+    name: CLI (${{ matrix.os }}, Node 22)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: cli
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cli/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      # Build before testing: the MCP interop test drives the built binary.
+      - run: npm run build
+      # DEPGUARD_OFFLINE_TESTS is deliberately unset, so the registry tests run.
+      - run: npm test
+
+  tamper-e2e:
+    name: Tamper demo (clean is ALIVE, one stitched line is MONSTER)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cli/package-lock.json
+      - name: Build the CLI
+        working-directory: cli
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      # demo.sh exits 0 only if the first scan exits 0 (ALIVE) and the scan after tampering exits 1 (MONSTER).
+      - name: Run the tamper demo
+        env:
+          DEMO_NONINTERACTIVE: "1"
+        run: bash cli/scripts/demo.sh
+
+  dogfood:
+    name: Dogfood (the action scans the CLI's own dependencies)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cli/package-lock.json
+      - name: Install the CLI's dependencies
+        working-directory: cli
+        run: npm ci --no-audit --no-fund
+      - name: Autopsy of cli/node_modules
+        uses: ./
+        with:
+          path: cli
+          strict: "true"
+
+  web:
+    name: Landing site build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            cli/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build

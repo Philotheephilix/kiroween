@@ -1,0 +1,15 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Spec drift check",
+      "description": "When the agent stops after changing code under cli/src/, check that the task checkboxes in .kiro/specs/*/tasks.md and the finding catalogue table in the autopsy-crew design still match the code, and fix the docs if they do not.",
+      "trigger": "Stop",
+      "action": {
+        "type": "agent",
+        "prompt": "Spec drift check.\n\nIf you did not change any file under `cli/src/` during this turn, reply only `No spec drift check needed.` and stop.\n\nOtherwise:\n1. Tasks. For each `.kiro/specs/*/tasks.md` task that touches the files you changed, compare its checkbox with the code. A task is `[x]` only when every module and test it names exists and those tests pass (`npm --prefix cli test -- <test files>`). Tick tasks that are now done. Untick tasks whose code was removed. Leave partly done tasks unticked.\n2. Finding catalogue. Compare the table in `.kiro/specs/autopsy-crew/design.md` with `cli/src/catalogue.ts` (code, organ, severity) and with the codes the organs emit in `cli/src/crew/*.ts`. Run `npm --prefix cli test -- test/crew/catalogue.test.ts`, which fails on any mismatch.\n3. If the code changed on purpose in this turn, update the docs to match it: checkboxes, table rows and the meaning column. If a difference looks accidental (for example, a severity changed and nothing in this turn explains why), do not rewrite the spec to hide it. Name the code and the two files that disagree, and leave the decision to the user.\n\nEdit only files under `.kiro/specs/`. Do not change code in this check. Finish with a list of the doc edits you made, or `Specs match the code.`"
+      },
+      "enabled": true
+    }
+  ]
+}

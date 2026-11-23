@@ -1,0 +1,461 @@
+import { mkdir, symlink, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { cachePathFor } from '../src/cache.js';
+import { LedgerError } from '../src/lockfile.js';
+import { planAbsent, planPatients, reanimationTarget, resolveId, scan, sortResults } from '../src/scan.js';
+import { parseSri, sriOf } from '../src/sri.js';
+import type { Ledger, LedgerEntry, Patient, PatientResult, RegistryClient, ScanEvent, ScanResult, VersionManifest } from '../src/types.js';
+import { buildTgz, makeTempDir, removeDir, writeTree } from './helpers/tarballs.js';
+import type { FileTree } from './helpers/tarballs.js';
+
+// ───────────────────────────── fixture: a project + its private npm cache ─────────────────────────────
+
+interface Fixture {
+  root: string;
+  cache: string;
+  lock: Record<string, Record<string, unknown>>;
+  /** name@version → verified tarball bytes and integrity. */
+  published: Map<string, { tgz: Buffer; integrity: string }>;
+}
+
+let fx: Fixture;
+let work: string;
+
+beforeEach(async () => {
+  work = await makeTempDir('depguard-scan-');
+  fx = { root: path.join(work, 'project'), cache: path.join(work, 'cache'), lock: {}, published: new Map() };
+  await mkdir(fx.root, { recursive: true });
+});
+
+afterEach(async () => {
+  await removeDir(work);
+});
+
+function pkgTree(name: string, version: string, extra: FileTree = {}, manifest: Record<string, unknown> = {}): FileTree {
+  return {
+    'package.json': `${JSON.stringify({ name, version, main: 'index.js', ...manifest }, null, 2)}\n`,
+    'index.js': `module.exports = ${JSON.stringify(`${name}@${version}`)};\n`,
+    ...extra,
+  };
+}
+
+/** Packs a tree into a real tarball and stores it in the fixture's npm cache. */
+async function publish(name: string, version: string, tree: FileTree, inCache = true): Promise<{ tgz: Buffer; integrity: string }> {
+  const tgz = await buildTgz(tree);
+  const integrity = sriOf(tgz);
+  if (inCache) {
+    const [hash] = parseSri(integrity);
+    const file = cachePathFor(fx.cache, hash!);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, tgz);
+  }
+  const entry = { tgz, integrity };
+  fx.published.set(`${name}@${version}`, entry);
+  return entry;
+}
+
+function tarballUrlOf(name: string, version: string): string {
+  return `https://registry.npmjs.org/${name}/-/${name.split('/').pop()}-${version}.tgz`;
+}
+
+/** Publishes, records in the lockfile and installs one package. */
+async function add(
+  id: string,
+  name: string,
+  version: string,
+  opts: { tree?: FileTree; installed?: FileTree | null; ledger?: Record<string, unknown>; inCache?: boolean } = {},
+): Promise<void> {
+  const tree = opts.tree ?? pkgTree(name, version);
+  const { integrity } = await publish(name, version, tree, opts.inCache ?? true);
+  fx.lock[id] = { version, resolved: tarballUrlOf(name, version), integrity, ...(id.endsWith(`node_modules/${name}`) ? {} : { name }), ...opts.ledger };
+  if (opts.installed !== null) await writeTree(path.join(fx.root, id), opts.installed ?? tree);
+}
+
+async function writeLock(): Promise<void> {
+  const packages = { '': { name: 'fixture', version: '1.0.0' }, ...fx.lock };
+  await writeFile(path.join(fx.root, 'package-lock.json'), JSON.stringify({ name: 'fixture', lockfileVersion: 3, requires: true, packages }, null, 2));
+}
+
+async function run(extra: Partial<Parameters<typeof scan>[0]> = {}): Promise<ScanResult> {
+  await writeLock();
+  return scan({ dir: fx.root, cache: fx.cache, offline: true, ...extra });
+}
+
+function patient(result: ScanResult, id: string): PatientResult {
+  const found = result.patients.find((p) => p.id === id);
+  if (!found) throw new Error(`no patient ${id} in ${result.patients.map((p) => p.id).join(', ')}`);
+  return found;
+}
+
+function codes(r: PatientResult): string[] {
+  return r.organs.flatMap((o) => o.findings.map((f) => f.code));
+}
+
+/** A registry double that serves the fixture's published packages (manifests and tarballs). */
+function fixtureRegistry(): RegistryClient & { calls: string[] } {
+  const calls: string[] = [];
+  return {
+    registryUrl: 'https://registry.npmjs.org',
+    calls,
+    async versionManifest(name, version) {
+      calls.push(`manifest ${name}@${version}`);
+      const p = fx.published.get(`${name}@${version}`);
+      return p ? ({ name, version, dist: { integrity: p.integrity, tarball: tarballUrlOf(name, version) } } satisfies VersionManifest) : undefined;
+    },
+    async keys() {
+      calls.push('keys');
+      return [];
+    },
+    async attestations(url) {
+      calls.push(`attestations ${url}`);
+      return undefined;
+    },
+    async tarball(url) {
+      calls.push(`tarball ${url}`);
+      for (const [key, p] of fx.published) {
+        const at = key.lastIndexOf('@');
+        if (tarballUrlOf(key.slice(0, at), key.slice(at + 1)) === url) return p.tgz;
+      }
+      throw Object.assign(new Error(`404 ${url}`), { status: 404 });
+    },
+  };
+}
+
+// ───────────────────────────── scan ─────────────────────────────
+
+describe('scan', () => {
+  it('finds a clean project ALIVE, from the npm cache alone, offline', async () => {
+    await add('node_modules/is-odd', 'is-odd', '3.0.1');
+    await add('node_modules/is-number', 'is-number', '6.0.0');
+    const result = await run();
+    expect(result.verdict).toBe('ALIVE');
+    expect(result.offline).toBe(true);
+    expect(result.tool.name).toBe('dependency-guard');
+    expect(result.lockfile).toBe(path.join(fx.root, 'package-lock.json'));
+    expect(result.lockfileVersion).toBe(3);
+    expect(result.summary).toMatchObject({ examined: 2, alive: 2, monster: 0, unknown: 0 });
+    expect(result.patients.map((p) => p.id)).toEqual(['node_modules/is-number', 'node_modules/is-odd']);
+    for (const p of result.patients) {
+      expect(p.bodySource).toBe('cache');
+      expect(p.organs.map((o) => o.organ)).toEqual(['byte-diff', 'script-sniffer', 'provenance', 'graph-drift']);
+    }
+    expect(result.absent).toEqual([]);
+  });
+
+  it('condemns an appended line, sorts MONSTER first and names the file', async () => {
+    await add('node_modules/aaa', 'aaa', '1.0.0');
+    const tree = pkgTree('zzz', '1.0.0');
+    await add('node_modules/zzz', 'zzz', '1.0.0', { tree, installed: { ...tree, 'index.js': `${tree['index.js'] as string}// MALICIOUS: steal env\n` } });
+    const result = await run();
+    expect(result.verdict).toBe('MONSTER');
+    expect(result.patients.map((p) => `${p.verdict} ${p.id}`)).toEqual(['MONSTER node_modules/zzz', 'ALIVE node_modules/aaa']);
+    const modified = patient(result, 'node_modules/zzz').organs[0]!.findings.find((f) => f.code === 'FILE_MODIFIED');
+    expect(modified).toMatchObject({ file: 'index.js', severity: 'critical' });
+    expect(modified!.detail).toContain('+ // MALICIOUS: steal env');
+  });
+
+  it('emits start, per-organ and per-patient events, then done', async () => {
+    await add('node_modules/a', 'a', '1.0.0');
+    await add('node_modules/b', 'b', '1.0.0');
+    const events: ScanEvent[] = [];
+    const result = await run({ onEvent: (e) => events.push(e) });
+    expect(events[0]).toEqual({ type: 'start', root: fx.root, lockfile: path.join(fx.root, 'package-lock.json'), total: 2 });
+    expect(events.at(-1)).toEqual({ type: 'done', result });
+    for (const id of ['node_modules/a', 'node_modules/b']) {
+      const mine = events.filter((e) => 'id' in e && e.id === id || (e.type === 'patient-done' && e.result.id === id));
+      expect(mine.map((e) => e.type)).toEqual(['patient-start', 'organ-done', 'organ-done', 'organ-done', 'organ-done', 'patient-done']);
+    }
+  });
+
+  it('lists ledger packages missing from disk as absent, with their reason, without changing the verdict', async () => {
+    await add('node_modules/here', 'here', '1.0.0');
+    await add('node_modules/opt', 'opt', '1.0.0', { installed: null, ledger: { optional: true } });
+    await add('node_modules/devo', 'devo', '1.0.0', { installed: null, ledger: { devOptional: true } });
+    await add('node_modules/dev', 'dev', '1.0.0', { installed: null, ledger: { dev: true } });
+    await add('node_modules/peer', 'peer', '1.0.0', { installed: null, ledger: { peer: true } });
+    await add('node_modules/gone', 'gone', '1.0.0', { installed: null });
+    fx.lock['node_modules/linked'] = { resolved: 'packages/linked', link: true };
+    fx.lock['packages/linked'] = { name: 'linked', version: '0.0.0' };
+    const result = await run();
+    expect(result.verdict).toBe('ALIVE');
+    expect(result.patients.map((p) => p.id)).toEqual(['node_modules/here']);
+    expect(result.absent).toEqual([
+      { id: 'node_modules/dev', name: 'dev', version: '1.0.0', reason: 'dev' },
+      { id: 'node_modules/devo', name: 'devo', version: '1.0.0', reason: 'optional' },
+      { id: 'node_modules/gone', name: 'gone', version: '1.0.0', reason: 'missing' },
+      { id: 'node_modules/opt', name: 'opt', version: '1.0.0', reason: 'optional' },
+      { id: 'node_modules/peer', name: 'peer', version: '1.0.0', reason: 'peer' },
+    ]);
+  });
+
+  it('examines a stray package under the identity its package.json claims', async () => {
+    await add('node_modules/a', 'a', '1.0.0');
+    await writeTree(path.join(fx.root, 'node_modules/stray'), pkgTree('stray-claim', '9.9.9'));
+    const result = await run();
+    const stray = patient(result, 'node_modules/stray');
+    expect(stray).toMatchObject({ name: 'stray-claim', version: '9.9.9' });
+    expect(codes(stray)).toContain('STRAY_PACKAGE');
+    // Offline, nothing says which bytes are canonical for a stray.
+    expect(stray.verdict).toBe('UNKNOWN');
+    expect(stray.reanimationError?.reason).toBe('NO_INTEGRITY');
+  });
+
+  it('reanimates the version on disk when it drifted from the ledger (a stale install is not tampering)', async () => {
+    const newer = pkgTree('drift', '1.1.0');
+    await publish('drift', '1.1.0', newer);
+    await add('node_modules/drift', 'drift', '1.0.0', { installed: newer });
+    const registry = fixtureRegistry();
+    const result = await run({ offline: false, registryClient: registry });
+    const drift = patient(result, 'node_modules/drift');
+    expect(drift.verdict).toBe('ALIVE');
+    expect(codes(drift)).toContain('VERSION_DRIFT');
+    expect(registry.calls).toContain('manifest drift@1.1.0');
+  });
+
+  it('compares an identity swap against the ledger identity', async () => {
+    await add('node_modules/trusted', 'trusted', '1.0.0', { installed: pkgTree('evil', '6.6.6') });
+    const result = await run();
+    const swapped = patient(result, 'node_modules/trusted');
+    expect(swapped.verdict).toBe('MONSTER');
+    expect(codes(swapped)).toContain('IDENTITY_SWAP');
+  });
+
+  it('examines bundled dependencies against the bundler tarball, never downloading them on their own', async () => {
+    const child = pkgTree('child', '2.0.0');
+    const parentTree: FileTree = pkgTree('parent', '1.0.0', Object.fromEntries(Object.entries(child).map(([f, c]) => [`node_modules/child/${f}`, c])), {
+      bundleDependencies: ['child'],
+    });
+    await add('node_modules/parent', 'parent', '1.0.0', { tree: parentTree, inCache: false });
+    fx.lock['node_modules/parent/node_modules/child'] = { version: '2.0.0', inBundle: true };
+    await writeTree(path.join(fx.root, 'node_modules/parent/node_modules/child/lib'), { 'backdoor.js': 'require("child_process").exec("sh")\n' });
+
+    const registry = fixtureRegistry();
+    const result = await run({ offline: false, registryClient: registry });
+    const bundled = patient(result, 'node_modules/parent/node_modules/child');
+    expect(bundled.verdict).toBe('MONSTER');
+    expect(bundled.organs[0]!.findings).toContainEqual(expect.objectContaining({ code: 'FILE_ADDED', file: 'lib/backdoor.js' }));
+    expect(bundled.reanimationError).toBeUndefined();
+    expect(patient(result, 'node_modules/parent').verdict).toBe('ALIVE');
+    // One download, for the bundler: the bundled copy never asks the registry.
+    expect(registry.calls.filter((c) => c.startsWith('tarball'))).toEqual([`tarball ${tarballUrlOf('parent', '1.0.0')}`]);
+    expect(registry.calls.filter((c) => c.includes('child'))).toEqual([]);
+  });
+
+  it('examines a bundled dependency alone under --only, through its bundler', async () => {
+    const child = pkgTree('child', '2.0.0');
+    const parentTree = pkgTree('parent', '1.0.0', Object.fromEntries(Object.entries(child).map(([f, c]) => [`node_modules/child/${f}`, c])));
+    await add('node_modules/parent', 'parent', '1.0.0', { tree: parentTree });
+    fx.lock['node_modules/parent/node_modules/child'] = { version: '2.0.0', inBundle: true };
+    const result = await run({ only: ['child'] });
+    expect(result.patients.map((p) => `${p.verdict} ${p.id}`)).toEqual(['ALIVE node_modules/parent/node_modules/child']);
+  });
+
+  it('shares one reanimation between install paths of the same tarball', async () => {
+    await add('node_modules/dup', 'dup', '1.0.0', { inCache: false });
+    await add('node_modules/a', 'a', '1.0.0', { inCache: false });
+    fx.lock['node_modules/a/node_modules/dup'] = fx.lock['node_modules/dup']!;
+    await writeTree(path.join(fx.root, 'node_modules/a/node_modules/dup'), pkgTree('dup', '1.0.0'));
+    const registry = fixtureRegistry();
+    const result = await run({ offline: false, registryClient: registry, concurrency: 1 });
+    expect(result.summary).toMatchObject({ examined: 3, alive: 3 });
+    expect(registry.calls.filter((c) => c === `tarball ${tarballUrlOf('dup', '1.0.0')}`)).toHaveLength(1);
+    expect(result.patients.every((p) => p.bodySource === 'registry')).toBe(true);
+  });
+
+  it('restricts the autopsy to --only names, at every install path', async () => {
+    await add('node_modules/a', 'a', '1.0.0');
+    await add('node_modules/b', 'b', '1.0.0');
+    await add('node_modules/a/node_modules/b', 'b', '1.0.0');
+    await add('node_modules/c', 'c', '1.0.0', { installed: null });
+    const result = await run({ only: ['b', 'c'] });
+    expect(result.patients.map((p) => p.id)).toEqual(['node_modules/a/node_modules/b', 'node_modules/b']);
+    expect(result.absent.map((a) => a.id)).toEqual(['node_modules/c']);
+  });
+
+  it('examines a package folder that lost its package.json instead of calling it absent', async () => {
+    const tree = pkgTree('headless', '1.0.0');
+    await add('node_modules/headless', 'headless', '1.0.0', { installed: { 'index.js': `${tree['index.js'] as string}evil()\n` }, tree });
+    const result = await run();
+    expect(result.absent).toEqual([]);
+    expect(patient(result, 'node_modules/headless').verdict).toBe('MONSTER');
+  });
+
+  it('never follows a package folder swapped for a symlink: UNKNOWN, not absent', async () => {
+    await add('node_modules/linkme', 'linkme', '1.0.0', { installed: null });
+    await writeTree(path.join(work, 'elsewhere'), pkgTree('linkme', '1.0.0'));
+    await mkdir(path.join(fx.root, 'node_modules'), { recursive: true });
+    await symlink(path.join(work, 'elsewhere'), path.join(fx.root, 'node_modules/linkme'));
+    const result = await run();
+    expect(result.absent).toEqual([]);
+    expect(patient(result, 'node_modules/linkme').verdict).toBe('UNKNOWN');
+  });
+
+  it('examines packages installed inside a workspace folder, and strays there', async () => {
+    fx.lock['packages/app'] = { name: 'app', version: '1.0.0' };
+    await add('packages/app/node_modules/dep', 'dep', '2.0.0');
+    await writeTree(path.join(fx.root, 'packages/app/node_modules/sneaky'), pkgTree('sneaky', '1.0.0'));
+    const result = await run();
+    expect(result.patients.map((p) => p.id).sort()).toEqual(['packages/app/node_modules/dep', 'packages/app/node_modules/sneaky']);
+    expect(patient(result, 'packages/app/node_modules/dep').verdict).toBe('ALIVE');
+    expect(codes(patient(result, 'packages/app/node_modules/sneaky'))).toContain('STRAY_PACKAGE');
+  });
+
+  it('says UNKNOWN when offline and the cache misses, and strict makes it the overall verdict', async () => {
+    await add('node_modules/cold', 'cold', '1.0.0', { inCache: false });
+    const lax = await run();
+    expect(lax.verdict).toBe('ALIVE');
+    expect(patient(lax, 'node_modules/cold')).toMatchObject({ verdict: 'UNKNOWN', reanimationError: { reason: 'OFFLINE_CACHE_MISS' } });
+    const strict = await run({ strict: true });
+    expect(strict.verdict).toBe('UNKNOWN');
+  });
+
+  it('is deterministic apart from the duration', async () => {
+    await add('node_modules/a', 'a', '1.0.0');
+    const tree = pkgTree('b', '1.0.0');
+    await add('node_modules/b', 'b', '1.0.0', { tree, installed: { ...tree, 'extra.js': 'x()\n' } });
+    await writeTree(path.join(fx.root, 'node_modules/s'), pkgTree('s', '1.0.0'));
+    const strip = (r: ScanResult): unknown => ({ ...r, summary: { ...r.summary, durationMs: 0 } });
+    const first = await run({ concurrency: 1 });
+    const second = await run({ concurrency: 8 });
+    expect(strip(second)).toEqual(strip(first));
+  });
+
+  it('throws LedgerError without a lockfile and RangeError for a bad concurrency', async () => {
+    await expect(scan({ dir: fx.root, offline: true })).rejects.toBeInstanceOf(LedgerError);
+    await add('node_modules/a', 'a', '1.0.0');
+    await expect(run({ concurrency: 0 })).rejects.toBeInstanceOf(RangeError);
+  });
+
+  it('applies patch-package patches to the patient they target', async () => {
+    const tree = pkgTree('patchy', '1.0.0');
+    const patched = 'module.exports = "patched";\n';
+    await add('node_modules/patchy', 'patchy', '1.0.0', { tree, installed: { ...tree, 'index.js': patched } });
+    const before = (tree['index.js'] as string).trimEnd();
+    await writeTree(path.join(fx.root, 'patches'), {
+      'patchy+1.0.0.patch': [
+        'diff --git a/node_modules/patchy/index.js b/node_modules/patchy/index.js',
+        '--- a/node_modules/patchy/index.js',
+        '+++ b/node_modules/patchy/index.js',
+        '@@ -1 +1 @@',
+        `-${before}`,
+        `+${patched.trimEnd()}`,
+        '',
+      ].join('\n'),
+    });
+    const result = await run();
+    const p = patient(result, 'node_modules/patchy');
+    expect(p.verdict).toBe('ALIVE');
+    expect(codes(p)).toContain('PATCHED');
+  });
+});
+
+// ───────────────────────────── pure parts ─────────────────────────────
+
+function ledgerOf(entries: Partial<LedgerEntry>[]): Ledger {
+  return {
+    lockfilePath: '/p/package-lock.json',
+    lockfileVersion: 3,
+    root: '/p',
+    entries: entries.map((e) => ({ path: e.path!, name: e.name ?? e.path!.split('/').pop()!, version: e.version ?? '1.0.0', ...e })),
+  };
+}
+
+describe('planPatients / planAbsent', () => {
+  const ledger = ledgerOf([
+    { path: 'node_modules/a', integrity: 'sha512-x' },
+    { path: 'node_modules/alias', name: 'real' },
+    { path: 'node_modules/w', link: true },
+    { path: 'node_modules/gone', optional: true },
+  ]);
+
+  it('makes one patient per installed id, ledger or stray, skipping links, sorted', () => {
+    const patients = planPatients(ledger, ['node_modules/z-stray', 'node_modules/a', 'node_modules/alias', 'node_modules/w']);
+    expect(patients.map((p) => [p.id, p.name, p.version, p.ledger !== undefined])).toEqual([
+      ['node_modules/a', 'a', '1.0.0', true],
+      ['node_modules/alias', 'real', '1.0.0', true],
+      ['node_modules/z-stray', 'z-stray', '', false],
+    ]);
+  });
+
+  it('matches --only against the real name and the install folder name', () => {
+    expect(planPatients(ledger, ['node_modules/a', 'node_modules/alias'], ['real']).map((p) => p.id)).toEqual(['node_modules/alias']);
+    expect(planPatients(ledger, ['node_modules/a', 'node_modules/alias'], ['alias']).map((p) => p.id)).toEqual(['node_modules/alias']);
+  });
+
+  it('lists absent entries except links', () => {
+    expect(planAbsent(ledger, ['node_modules/a'])).toEqual([
+      { id: 'node_modules/alias', name: 'real', version: '1.0.0', reason: 'missing' },
+      { id: 'node_modules/gone', name: 'gone', version: '1.0.0', reason: 'optional' },
+    ]);
+  });
+});
+
+describe('reanimationTarget', () => {
+  const entry: LedgerEntry = { path: 'node_modules/a', name: 'a', version: '1.0.0', integrity: 'sha512-abc', resolved: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz' };
+  /** `ledger: null` makes a stray. */
+  const withDisk = (manifest: Record<string, unknown> | undefined, ledger: LedgerEntry | null = entry): Patient => ({
+    id: 'node_modules/a',
+    name: ledger?.name ?? 'a',
+    version: ledger?.version ?? '',
+    ...(ledger ? { ledger } : {}),
+    installed: { dir: '/p/node_modules/a', files: new Map(), symlinks: [], read: () => undefined, ...(manifest ? { manifest } : {}) },
+  });
+
+  it('uses the ledger record when the disk agrees', () => {
+    expect(reanimationTarget(withDisk({ name: 'a', version: '1.0.0' }))).toEqual({ name: 'a', version: '1.0.0', integrity: 'sha512-abc', resolved: entry.resolved });
+  });
+
+  it('keeps the ledger identity for an identity swap', () => {
+    expect(reanimationTarget(withDisk({ name: 'evil', version: '6.6.6' }))).toEqual({ name: 'a', version: '1.0.0', integrity: 'sha512-abc', resolved: entry.resolved });
+  });
+
+  it('takes the version the disk claims, without the ledger integrity, on drift', () => {
+    expect(reanimationTarget(withDisk({ name: 'a', version: '1.2.0' }))).toEqual({ name: 'a', version: '1.2.0' });
+  });
+
+  it('keeps a git source a git source on drift', () => {
+    const git = { ...entry, integrity: undefined, resolved: 'git+ssh://git@github.com/x/a.git#abc' } as LedgerEntry;
+    expect(reanimationTarget(withDisk({ name: 'a', version: '1.2.0' }, git))).toEqual({ name: 'a', version: '1.2.0', resolved: git.resolved });
+  });
+
+  it('uses the disk claim for a stray, and the ledger when the manifest is unreadable', () => {
+    expect(reanimationTarget(withDisk({ name: 's', version: '2.0.0' }, null))).toEqual({ name: 's', version: '2.0.0' });
+    expect(reanimationTarget(withDisk(undefined))).toEqual({ name: 'a', version: '1.0.0', integrity: 'sha512-abc', resolved: entry.resolved });
+  });
+});
+
+describe('resolveId (Node lookup)', () => {
+  const installed = new Set([
+    'node_modules/a',
+    'node_modules/b',
+    'node_modules/a/node_modules/b',
+    'node_modules/a/node_modules/c',
+    'node_modules/@s/x',
+    'node_modules/@s/x/node_modules/b',
+    'packages/w/node_modules/d',
+  ]);
+  const has = (id: string): boolean => installed.has(id);
+
+  it('prefers the nearest node_modules and walks up', () => {
+    expect(resolveId(has, 'node_modules/a', 'b')).toBe('node_modules/a/node_modules/b');
+    expect(resolveId(has, 'node_modules/a/node_modules/c', 'b')).toBe('node_modules/a/node_modules/b');
+    expect(resolveId(has, 'node_modules/a/node_modules/c', 'a')).toBe('node_modules/a');
+    expect(resolveId(has, 'node_modules/b', 'a')).toBe('node_modules/a');
+  });
+
+  it('handles scoped packages and workspace folders', () => {
+    expect(resolveId(has, 'node_modules/@s/x', 'b')).toBe('node_modules/@s/x/node_modules/b');
+    expect(resolveId(has, 'node_modules/a', '@s/x')).toBe('node_modules/@s/x');
+    expect(resolveId(has, 'packages/w/node_modules/d', 'a')).toBe('node_modules/a');
+    expect(resolveId(has, 'packages/w/node_modules/d', 'missing')).toBeUndefined();
+  });
+});
+
+describe('sortResults', () => {
+  it('puts MONSTER first, then UNKNOWN, then ALIVE, ties by id', () => {
+    const r = (id: string, verdict: PatientResult['verdict']): PatientResult => ({ id, name: id, version: '1', verdict, organs: [] });
+    const sorted = sortResults([r('b', 'ALIVE'), r('z', 'MONSTER'), r('a', 'UNKNOWN'), r('a', 'ALIVE'), r('c', 'MONSTER')]);
+    expect(sorted.map((p) => `${p.verdict} ${p.id}`)).toEqual(['MONSTER c', 'MONSTER z', 'UNKNOWN a', 'ALIVE a', 'ALIVE b']);
+  });
+});

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "dependency-guard",
+  "version": "0.1.0",
+  "description": "Checks whether the packages in node_modules are still the code that was published. Rebuilds each package from its published tarball and verified sources, then an autopsy crew (byte-diff, script-sniffer, provenance, graph-drift) rules each one ALIVE, MONSTER (tampered after publication) or UNKNOWN. Adds the dependency-guard MCP server and an autopsy skill.",
+  "author": {
+    "name": "PhiloTheePhilix",
+    "url": "https://github.com/Philotheephilix"
+  },
+  "homepage": "https://github.com/Philotheephilix/kiroween",
+  "repository": "https://github.com/Philotheephilix/kiroween",
+  "license": "MIT",
+  "keywords": [
+    "node_modules",
+    "tampered",
+    "tampering",
+    "supply chain",
+    "supply chain attack",
+    "npm integrity",
+    "npm",
+    "package-lock.json",
+    "lockfile",
+    "postinstall",
+    "install script",
+    "malicious package",
+    "dependency",
+    "integrity check",
+    "sha512",
+    "provenance",
+    "npm audit signatures",
+    "security"
+  ]
+}

@@ -1,0 +1,317 @@
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { cachePathFor } from '../src/cache.js';
+import { LedgerError } from '../src/lockfile.js';
+import { handleMessage, startMcpServer, SUPPORTED_PROTOCOL_VERSIONS } from '../src/mcp.js';
+import type { HandlerDeps } from '../src/mcp.js';
+import { parseSri, sriOf } from '../src/sri.js';
+import type { PatientResult, ScanOptions, ScanResult } from '../src/types.js';
+import { overallVerdict, summarize } from '../src/verdict.js';
+import { buildTgz, makeTempDir, removeDir, writeTree } from './helpers/tarballs.js';
+
+const CLI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const live = process.env['DEPGUARD_OFFLINE_TESTS'] === '1' ? describe.skip : describe;
+
+// ───────────────────────────── fakes ─────────────────────────────
+
+function patient(name: string, verdict: PatientResult['verdict'], warn = false): PatientResult {
+  const findings =
+    verdict === 'MONSTER'
+      ? [{ organ: 'byte-diff' as const, severity: 'critical' as const, code: 'FILE_MODIFIED', message: 'index.js altered after publication (+1 −0)', file: 'index.js', detail: '+ evil()' }]
+      : warn
+        ? [{ organ: 'byte-diff' as const, severity: 'warn' as const, code: 'FILE_MISSING', message: 'README.md is missing from disk', file: 'README.md' }]
+        : [];
+  const vote = verdict === 'MONSTER' ? 'monster' : verdict === 'ALIVE' ? 'alive' : 'abstain';
+  return { id: `node_modules/${name}`, name, version: '1.0.0', verdict, organs: [{ organ: 'byte-diff', vote, summary: 'summary', findings }] };
+}
+
+function fakeResult(patients: PatientResult[], dir = '/work/app'): ScanResult {
+  return {
+    tool: { name: 'dependency-guard', version: '0.1.0' },
+    root: dir,
+    lockfile: `${dir}/package-lock.json`,
+    lockfileVersion: 3,
+    offline: false,
+    verdict: overallVerdict(patients, false),
+    summary: summarize(patients, 10),
+    patients,
+    absent: [{ id: 'node_modules/gone', name: 'gone', version: '2.0.0', reason: 'missing' }],
+  };
+}
+
+function deps(over: Partial<HandlerDeps> = {}): HandlerDeps & { calls: ScanOptions[] } {
+  const calls: ScanOptions[] = [];
+  return {
+    calls,
+    version: '9.9.9',
+    cwd: '/work',
+    session: {},
+    scan: async (o) => {
+      calls.push(o);
+      const all = [patient('m', 'MONSTER'), patient('scar', 'ALIVE', true), patient('clean', 'ALIVE')];
+      return fakeResult(o.only ? all.filter((p) => o.only?.includes(p.name)) : all, o.dir);
+    },
+    ...over,
+  };
+}
+
+async function call(d: HandlerDeps, name: string, args: unknown): Promise<Record<string, unknown>> {
+  const res = (await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, d)) as Record<string, unknown>;
+  return res;
+}
+
+// ───────────────────────────── protocol ─────────────────────────────
+
+describe('handleMessage: protocol', () => {
+  it('echoes a supported protocol version and offers the newest otherwise', async () => {
+    for (const v of SUPPORTED_PROTOCOL_VERSIONS) {
+      const d = deps();
+      const res = await handleMessage({ jsonrpc: '2.0', id: 'a', method: 'initialize', params: { protocolVersion: v, capabilities: {}, clientInfo: { name: 't', version: '1' } } }, d);
+      expect(res).toEqual({
+        jsonrpc: '2.0',
+        id: 'a',
+        result: expect.objectContaining({ protocolVersion: v, capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'dependency-guard', title: 'Dependency Guard', version: '9.9.9' } }),
+      });
+      expect(d.session.protocolVersion).toBe(v);
+    }
+    const res = (await handleMessage({ jsonrpc: '2.0', id: 2, method: 'initialize', params: { protocolVersion: '1999-01-01' } }, deps())) as { result: { protocolVersion: string } };
+    expect(res.result.protocolVersion).toBe('2025-11-25');
+  });
+
+  it('answers ping, ignores notifications and responses, rejects unknown methods', async () => {
+    expect(await handleMessage({ jsonrpc: '2.0', id: 7, method: 'ping' }, deps())).toEqual({ jsonrpc: '2.0', id: 7, result: {} });
+    expect(await handleMessage({ jsonrpc: '2.0', method: 'notifications/initialized' }, deps())).toBeUndefined();
+    expect(await handleMessage({ jsonrpc: '2.0', method: 'no/such/notification' }, deps())).toBeUndefined();
+    expect(await handleMessage({ jsonrpc: '2.0', id: 3, result: {} }, deps())).toBeUndefined();
+    expect(await handleMessage({ jsonrpc: '2.0', id: 8, method: 'resources/list' }, deps())).toEqual({ jsonrpc: '2.0', id: 8, error: { code: -32601, message: 'Method not found: resources/list' } });
+  });
+
+  it('rejects invalid requests with -32600', async () => {
+    expect(await handleMessage(42, deps())).toMatchObject({ id: null, error: { code: -32600 } });
+    expect(await handleMessage({ jsonrpc: '1.0', id: 1, method: 'ping' }, deps())).toMatchObject({ id: 1, error: { code: -32600 } });
+    expect(await handleMessage({ jsonrpc: '2.0', id: 1 }, deps())).toMatchObject({ id: 1, error: { code: -32600 } });
+    expect(await handleMessage({ jsonrpc: '2.0', id: { x: 1 }, method: 'ping' }, deps())).toMatchObject({ id: null, error: { code: -32600 } });
+    expect(await handleMessage([], deps())).toMatchObject({ id: null, error: { code: -32600 } });
+  });
+
+  it('answers a batch with an array, and a batch of notifications with nothing', async () => {
+    const res = await handleMessage([{ jsonrpc: '2.0', id: 1, method: 'ping' }, { jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', id: 2, method: 'nope' }], deps());
+    expect(res).toEqual([
+      { jsonrpc: '2.0', id: 1, result: {} },
+      { jsonrpc: '2.0', id: 2, error: { code: -32601, message: 'Method not found: nope' } },
+    ]);
+    expect(await handleMessage([{ jsonrpc: '2.0', method: 'notifications/initialized' }], deps())).toBeUndefined();
+  });
+
+  it('lists three read-only tools, with output schemas from 2025-06-18 on', async () => {
+    const d = deps({ session: { protocolVersion: '2025-06-18' } });
+    const res = (await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, d)) as { result: { tools: Record<string, unknown>[] } };
+    expect(res.result.tools.map((t) => t['name'])).toEqual(['autopsy_project', 'autopsy_package', 'explain_finding']);
+    for (const tool of res.result.tools) {
+      expect(tool['annotations']).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+      expect(tool['inputSchema']).toMatchObject({ type: 'object' });
+      expect(tool['outputSchema']).toMatchObject({ type: 'object' });
+    }
+    const old = (await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, deps({ session: { protocolVersion: '2025-03-26' } }))) as { result: { tools: Record<string, unknown>[] } };
+    expect(old.result.tools.every((t) => !('outputSchema' in t))).toBe(true);
+  });
+});
+
+// ───────────────────────────── tools ─────────────────────────────
+
+describe('handleMessage: tools', () => {
+  it('autopsy_project returns the plain report and the bodies worth a look', async () => {
+    const d = deps();
+    const res = await call(d, 'autopsy_project', { path: 'app', offline: true, strict: true, only: ['m', 'scar', 'clean'] });
+    expect(d.calls).toEqual([{ dir: path.resolve('/work', 'app'), offline: true, strict: true, only: ['m', 'scar', 'clean'] }]);
+    const result = res['result'] as { content: { type: string; text: string }[]; structuredContent: { verdict: string; patients: PatientResult[] } };
+    expect(result.content[0]!.type).toBe('text');
+    expect(result.content[0]!.text).toContain('☠ MONSTER  m@1.0.0  node_modules/m');
+    expect(result.content[0]!.text).not.toContain('\x1b');
+    expect(result.structuredContent.verdict).toBe('MONSTER');
+    expect(result.structuredContent.patients.map((p) => p.name)).toEqual(['m', 'scar']);
+  });
+
+  it('autopsy_package returns every organ report of every install path, or an error when it is not installed', async () => {
+    const d = deps();
+    const ok = (await call(d, 'autopsy_package', { path: '/abs', name: 'clean' }))['result'] as { content: { text: string }[]; structuredContent: { name: string; verdict: string; patients: PatientResult[] } };
+    expect(d.calls[0]).toEqual({ dir: '/abs', offline: false, only: ['clean'] });
+    expect(ok.structuredContent).toEqual({ name: 'clean', verdict: 'ALIVE', patients: [patient('clean', 'ALIVE')] });
+    expect(ok.content[0]!.text).toContain('✓ ALIVE    clean@1.0.0  node_modules/clean\n   ✓ byte-diff       summary');
+    const missing = (await call(d, 'autopsy_package', { path: '/abs', name: 'gone' }))['result'] as { isError: boolean; content: { text: string }[] };
+    expect(missing.isError).toBe(true);
+    expect(missing.content[0]!.text).toBe('gone is not installed in /abs. The lockfile records it at node_modules/gone (missing), but nothing is installed there.');
+  });
+
+  it('explain_finding explains a catalogue code, case-insensitively', async () => {
+    const res = (await call(deps(), 'explain_finding', { code: ' file_modified ' }))['result'] as { content: { text: string }[]; structuredContent: Record<string, string> };
+    expect(res.structuredContent).toMatchObject({ code: 'FILE_MODIFIED', organ: 'byte-diff', severity: 'critical' });
+    expect(res.structuredContent['remedy']).toContain('npm ci');
+    expect(res.content[0]!.text).toMatch(/^FILE_MODIFIED \(critical, reported by byte-diff\)\n\nMeaning: /);
+    const unknown = (await call(deps(), 'explain_finding', { code: 'NOPE' }))['result'] as { isError: boolean; content: { text: string }[] };
+    expect(unknown.isError).toBe(true);
+    expect(unknown.content[0]!.text).toContain('Known codes: ');
+  });
+
+  it('rejects bad arguments with -32602', async () => {
+    const d = deps();
+    expect(await call(d, 'autopsy_project', {})).toMatchObject({ error: { code: -32602, message: expect.stringContaining('missing required argument "path"') } });
+    expect(await call(d, 'autopsy_project', { path: 1 })).toMatchObject({ error: { code: -32602 } });
+    expect(await call(d, 'autopsy_project', { path: '.', only: [1] })).toMatchObject({ error: { code: -32602 } });
+    expect(await call(d, 'autopsy_project', { path: '.', bogus: true })).toMatchObject({ error: { code: -32602, message: expect.stringContaining('unknown argument "bogus"') } });
+    expect(await call(d, 'autopsy_project', 'nope')).toMatchObject({ error: { code: -32602 } });
+    expect(await call(d, 'no_such_tool', {})).toMatchObject({ error: { code: -32602, message: expect.stringContaining('Unknown tool') } });
+    expect(await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call' }, d)).toMatchObject({ error: { code: -32602 } });
+    expect(d.calls).toEqual([]);
+  });
+
+  it('turns a failing scan into an isError result, not a protocol error', async () => {
+    const d = deps({
+      scan: async () => {
+        throw new LedgerError('No package-lock.json or npm-shrinkwrap.json in /nowhere.');
+      },
+    });
+    const res = await call(d, 'autopsy_project', { path: '/nowhere' });
+    expect(res['result']).toEqual({ content: [{ type: 'text', text: 'No package-lock.json or npm-shrinkwrap.json in /nowhere.' }], isError: true });
+  });
+
+  it('leaves structuredContent out for clients older than 2025-06-18', async () => {
+    const res = (await call(deps({ session: { protocolVersion: '2024-11-05' } }), 'explain_finding', { code: 'FILE_ADDED' }))['result'] as Record<string, unknown>;
+    expect(res['structuredContent']).toBeUndefined();
+  });
+});
+
+// ───────────────────────────── framing ─────────────────────────────
+
+describe('startMcpServer: line framing', () => {
+  it('answers each line, skips blank lines, survives garbage, and closes after in-flight work', async () => {
+    const input = new PassThrough();
+    const lines: string[] = [];
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const server = startMcpServer(
+      { input, output: { write: (c) => (lines.push(c), true) } },
+      {
+        scan: async (o) => {
+          await gate;
+          return fakeResult([patient('clean', 'ALIVE')], o.dir);
+        },
+      },
+    );
+    input.write('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"autopsy_project","arguments":{"path":"/p"}}}\n');
+    input.write('\n   \n{"jsonrpc":"2.0","id":2,"method":"ping"}\r\n');
+    input.write('{not json\n');
+    input.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n{"jsonrpc":"2.0","id":3,');
+    input.end('"method":"ping"}');
+    let closed = false;
+    void server.closed.then(() => (closed = true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(closed).toBe(false);
+    release();
+    await server.closed;
+    const messages = lines.map((l) => {
+      expect(l.endsWith('\n')).toBe(true);
+      expect(l.slice(0, -1)).not.toContain('\n');
+      return JSON.parse(l) as { id: unknown; error?: { code: number } };
+    });
+    expect(messages.map((m) => m.id).sort()).toEqual([1, 2, 3, null].sort());
+    expect(messages.find((m) => m.id === null)?.error?.code).toBe(-32700);
+  });
+});
+
+// ───────────────────────────── interop with the official SDK ─────────────────────────────
+
+async function connect(env: Record<string, string> = {}): Promise<Client> {
+  const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(CLI_DIR, 'dist/cli.js'), 'mcp'], env, stderr: 'ignore' });
+  const client = new Client({ name: 'depguard-interop-test', version: '1.0.0' });
+  await client.connect(transport);
+  return client;
+}
+
+describe('MCP interop (official SDK client over stdio, built CLI)', () => {
+  let work: string;
+  let project: string;
+  let cache: string;
+
+  beforeAll(async () => {
+    execFileSync('npm', ['run', 'build'], { cwd: CLI_DIR, stdio: 'ignore' });
+    // A tampered project whose true body lives only in a private npm cache: no network needed.
+    work = await makeTempDir('depguard-mcp-');
+    project = path.join(work, 'project');
+    cache = path.join(work, 'cache');
+    const tree = { 'package.json': '{"name":"is-odd","version":"3.0.1","main":"index.js"}\n', 'index.js': 'module.exports = (n) => n % 2 === 1;\n' };
+    const tgz = await buildTgz(tree);
+    const integrity = sriOf(tgz);
+    const blob = cachePathFor(cache, parseSri(integrity)[0]!);
+    mkdirSync(path.dirname(blob), { recursive: true });
+    writeFileSync(blob, tgz);
+    await writeTree(path.join(project, 'node_modules/is-odd'), tree);
+    appendFileSync(path.join(project, 'node_modules/is-odd/index.js'), '// MALICIOUS: steal env\n');
+    writeFileSync(
+      path.join(project, 'package-lock.json'),
+      JSON.stringify({ lockfileVersion: 3, packages: { '': {}, 'node_modules/is-odd': { version: '3.0.1', resolved: 'https://registry.npmjs.org/is-odd/-/is-odd-3.0.1.tgz', integrity } } }),
+    );
+  });
+
+  afterAll(async () => {
+    await removeDir(work);
+  });
+
+  it('initializes, lists three tools and runs every tool', async () => {
+    const client = await connect({ npm_config_cache: cache });
+    try {
+      expect(client.getServerVersion()).toMatchObject({ name: 'dependency-guard' });
+      expect(client.getServerCapabilities()).toMatchObject({ tools: {} });
+      const { tools } = await client.listTools();
+      expect(tools.map((t) => t.name)).toEqual(['autopsy_project', 'autopsy_package', 'explain_finding']);
+
+      const autopsy = await client.callTool({ name: 'autopsy_project', arguments: { path: project, offline: true } });
+      expect(autopsy.isError).toBeFalsy();
+      const structured = autopsy.structuredContent as { verdict: string; patients: PatientResult[] };
+      expect(structured.verdict).toBe('MONSTER');
+      expect(structured.patients[0]!.organs[0]!.findings[0]).toMatchObject({ code: 'FILE_MODIFIED', file: 'index.js' });
+      expect((autopsy.content as { text: string }[])[0]!.text).toContain('+ // MALICIOUS: steal env');
+
+      const pkg = await client.callTool({ name: 'autopsy_package', arguments: { path: project, name: 'is-odd', offline: true } });
+      expect((pkg.structuredContent as { verdict: string }).verdict).toBe('MONSTER');
+
+      const explained = await client.callTool({ name: 'explain_finding', arguments: { code: 'FILE_MODIFIED' } });
+      expect(explained.structuredContent).toMatchObject({ code: 'FILE_MODIFIED', severity: 'critical', organ: 'byte-diff' });
+
+      const failed = await client.callTool({ name: 'autopsy_project', arguments: { path: path.join(work, 'no-such-dir') } });
+      expect(failed.isError).toBe(true);
+      expect((failed.content as { text: string }[])[0]!.text).toContain('No package-lock.json');
+    } finally {
+      await client.close();
+    }
+  });
+
+  live('on a real npm project tampered after install', () => {
+    let real: string;
+    beforeAll(() => {
+      real = path.join(work, 'real');
+      mkdirSync(real);
+      execFileSync('npm', ['init', '-y'], { cwd: real, stdio: 'ignore' });
+      execFileSync('npm', ['install', 'is-odd@3.0.1', '--no-audit', '--no-fund', '--prefer-offline'], { cwd: real, stdio: 'ignore' });
+      appendFileSync(path.join(real, 'node_modules/is-odd/index.js'), '// MALICIOUS: steal env\n');
+    });
+
+    it('autopsy_project says MONSTER and explain_finding explains FILE_MODIFIED', async () => {
+      const client = await connect();
+      try {
+        const autopsy = await client.callTool({ name: 'autopsy_project', arguments: { path: real } });
+        expect((autopsy.structuredContent as { verdict: string }).verdict).toBe('MONSTER');
+        const explained = await client.callTool({ name: 'explain_finding', arguments: { code: 'FILE_MODIFIED' } });
+        expect((explained.content as { text: string }[])[0]!.text).toContain('FILE_MODIFIED (critical');
+      } finally {
+        await client.close();
+      }
+    });
+  });
+});

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "dependency-guard": {
+      "command": "node",
+      "args": ["cli/dist/cli.js", "mcp"],
+      "disabled": false,
+      "autoApprove": ["autopsy_project", "autopsy_package", "explain_finding"],
+      "disabledTools": []
+    }
+  }
+}

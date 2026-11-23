@@ -1,0 +1,81 @@
+{
+  "name": "byte-diff",
+  "description": "Maintains the byte-diff organ (cli/src/crew/byte-diff.ts): do the installed files match the true body, byte for byte? Writes only its organ source and its tests.",
+  "prompt": "file://./prompts/byte-diff.md",
+  "tools": [
+    "read",
+    "write",
+    "shell"
+  ],
+  "permissions": {
+    "rules": [
+      {
+        "capability": "fs_write",
+        "match": [
+          "cli/src/crew/byte-diff.ts",
+          "cli/test/crew/byte-diff*.test.ts"
+        ],
+        "effect": "allow"
+      },
+      {
+        "capability": "fs_write",
+        "match": [
+          "**"
+        ],
+        "exclude": [
+          "cli/src/crew/byte-diff.ts",
+          "cli/test/crew/byte-diff*.test.ts"
+        ],
+        "effect": "deny"
+      },
+      {
+        "capability": "shell",
+        "match": [
+          "npm --prefix cli test*",
+          "npm --prefix cli run typecheck*",
+          "npm --prefix cli run build*",
+          "node cli/dist/cli.js *",
+          "git status*",
+          "git diff*",
+          "git log*"
+        ],
+        "effect": "allow"
+      },
+      {
+        "capability": "shell",
+        "match": [
+          "git commit*",
+          "git push*",
+          "git reset*",
+          "git checkout*",
+          "git stash*",
+          "npm install*",
+          "npm i *",
+          "npm publish*",
+          "rm *"
+        ],
+        "effect": "deny"
+      }
+    ]
+  },
+  "includeMcpJson": false,
+  "resources": [
+    "file://.kiro/steering/**/*.md",
+    "file://.kiro/specs/autopsy-crew/*.md",
+    "file://cli/src/types.ts",
+    "file://cli/src/verdict.ts",
+    "file://cli/src/crew/shared.ts",
+    "file://cli/src/crew/byte-diff.ts"
+  ],
+  "hooks": [
+    {
+      "name": "byte-diff tests",
+      "trigger": "SessionStart",
+      "action": {
+        "type": "command",
+        "command": "DEPGUARD_OFFLINE_TESTS=1 npm --prefix cli test --silent -- --reporter=dot test/crew/byte-diff.test.ts test/crew/catalogue.test.ts test/properties/crew.prop.test.ts"
+      }
+    }
+  ],
+  "welcomeMessage": "byte-diff maintainer. I own cli/src/crew/byte-diff.ts and its tests, and nothing else. Its tests run at session start. What should the organ catch, or stop flagging?"
+}

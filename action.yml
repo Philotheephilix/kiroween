@@ -1,0 +1,66 @@
+name: Dependency Guard
+description: Fail the job when a package in node_modules was altered after publication. Every package is rebuilt from its published sources and examined by the autopsy crew.
+author: PhiloTheePhilix
+
+branding:
+  icon: shield
+  color: red
+
+inputs:
+  path:
+    description: Project directory that holds package-lock.json (or npm-shrinkwrap.json), relative to the workspace. Install its dependencies (npm ci) before this step.
+    required: false
+    default: "."
+  offline:
+    description: '"true" uses only the npm cache, with no network. The provenance organ abstains, and bodies missing from the cache are UNKNOWN.'
+    required: false
+    default: "false"
+  strict:
+    description: '"true" also fails the job (exit 3) when any body is UNKNOWN, not only on a MONSTER (exit 1).'
+    required: false
+    default: "false"
+  args:
+    description: Extra command-line arguments, split on whitespace and never evaluated by a shell, for example "--only lodash --verbose".
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Build Dependency Guard from the action's source
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'; then
+          echo "::error title=Dependency Guard::Node.js 22 or newer is required (found $(node --version)). Add actions/setup-node with node-version: 22 before this step."
+          exit 2
+        fi
+        npm ci --prefix "$GITHUB_ACTION_PATH/cli" --no-audit --no-fund --ignore-scripts
+        npm run build --prefix "$GITHUB_ACTION_PATH/cli"
+
+    - name: Autopsy of node_modules
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_OFFLINE: ${{ inputs.offline }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_ARGS: ${{ inputs.args }}
+      run: |
+        set -euo pipefail
+        set -- scan "$INPUT_PATH"
+        case "$INPUT_OFFLINE" in
+          true | True | TRUE) set -- "$@" --offline ;;
+          false | False | FALSE | "") ;;
+          *) echo "::error title=Dependency Guard::The offline input must be true or false."; exit 2 ;;
+        esac
+        case "$INPUT_STRICT" in
+          true | True | TRUE) set -- "$@" --strict ;;
+          false | False | FALSE | "") ;;
+          *) echo "::error title=Dependency Guard::The strict input must be true or false."; exit 2 ;;
+        esac
+        # Split args on whitespace with globbing off: no eval, no command substitution.
+        set -f
+        # shellcheck disable=SC2086
+        set -- "$@" $INPUT_ARGS
+        set +f
+        node "$GITHUB_ACTION_PATH/cli/dist/cli.js" "$@"

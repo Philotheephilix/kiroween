@@ -1,0 +1,81 @@
+{
+  "name": "script-sniffer",
+  "description": "Maintains the script-sniffer organ (cli/src/crew/script-sniffer.ts): was an install script stitched in, and what does altered code reach for? Writes only its organ source and its tests.",
+  "prompt": "file://./prompts/script-sniffer.md",
+  "tools": [
+    "read",
+    "write",
+    "shell"
+  ],
+  "permissions": {
+    "rules": [
+      {
+        "capability": "fs_write",
+        "match": [
+          "cli/src/crew/script-sniffer.ts",
+          "cli/test/crew/script-sniffer*.test.ts"
+        ],
+        "effect": "allow"
+      },
+      {
+        "capability": "fs_write",
+        "match": [
+          "**"
+        ],
+        "exclude": [
+          "cli/src/crew/script-sniffer.ts",
+          "cli/test/crew/script-sniffer*.test.ts"
+        ],
+        "effect": "deny"
+      },
+      {
+        "capability": "shell",
+        "match": [
+          "npm --prefix cli test*",
+          "npm --prefix cli run typecheck*",
+          "npm --prefix cli run build*",
+          "node cli/dist/cli.js *",
+          "git status*",
+          "git diff*",
+          "git log*"
+        ],
+        "effect": "allow"
+      },
+      {
+        "capability": "shell",
+        "match": [
+          "git commit*",
+          "git push*",
+          "git reset*",
+          "git checkout*",
+          "git stash*",
+          "npm install*",
+          "npm i *",
+          "npm publish*",
+          "rm *"
+        ],
+        "effect": "deny"
+      }
+    ]
+  },
+  "includeMcpJson": false,
+  "resources": [
+    "file://.kiro/steering/**/*.md",
+    "file://.kiro/specs/autopsy-crew/*.md",
+    "file://cli/src/types.ts",
+    "file://cli/src/verdict.ts",
+    "file://cli/src/crew/shared.ts",
+    "file://cli/src/crew/script-sniffer.ts"
+  ],
+  "hooks": [
+    {
+      "name": "script-sniffer tests",
+      "trigger": "SessionStart",
+      "action": {
+        "type": "command",
+        "command": "DEPGUARD_OFFLINE_TESTS=1 npm --prefix cli test --silent -- --reporter=dot test/crew/script-sniffer.test.ts test/crew/catalogue.test.ts test/properties/crew.prop.test.ts"
+      }
+    }
+  ],
+  "welcomeMessage": "script-sniffer maintainer. I own cli/src/crew/script-sniffer.ts and its tests, and nothing else. Its tests run at session start. Which script or capability are we looking at?"
+}

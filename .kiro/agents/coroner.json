@@ -1,0 +1,26 @@
+{
+  "name": "coroner",
+  "description": "Runs Dependency Guard autopsies on npm projects through the dependency-guard MCP server and explains every ALIVE / MONSTER / UNKNOWN verdict with its evidence and the finding catalogue. Read-only.",
+  "prompt": "file://./prompts/coroner.md",
+  "tools": ["read", "@dependency-guard"],
+  "permissions": {
+    "rules": [
+      {
+        "capability": "mcp",
+        "match": ["dependency-guard/autopsy_project", "dependency-guard/autopsy_package", "dependency-guard/explain_finding"],
+        "effect": "allow"
+      },
+      { "capability": "fs_write", "match": ["**"], "effect": "deny" },
+      { "capability": "shell", "match": ["*"], "effect": "deny" }
+    ]
+  },
+  "mcpServers": {
+    "dependency-guard": {
+      "command": "node",
+      "args": ["cli/dist/cli.js", "mcp"]
+    }
+  },
+  "includeMcpJson": false,
+  "resources": ["file://.kiro/steering/**/*.md", "file://.kiro/specs/autopsy-crew/design.md"],
+  "welcomeMessage": "Coroner on duty. Point me at a project (the folder with package-lock.json) and I'll tell you whether each body in node_modules is ALIVE, a MONSTER or UNKNOWN, with the evidence. I only read; I never touch your files."
+}

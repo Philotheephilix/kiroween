@@ -1,0 +1,17 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "CLI checks on save",
+      "description": "Typecheck the CLI and run its offline test suite whenever a TypeScript file under cli/src or cli/test is saved. Network tests are skipped (DEPGUARD_OFFLINE_TESTS=1); CI runs them.",
+      "trigger": "PostFileSave",
+      "matcher": "(^|/)cli/(src|test)/.*\\.ts$",
+      "action": {
+        "type": "command",
+        "command": "npm --prefix cli run typecheck && DEPGUARD_OFFLINE_TESTS=1 npm --prefix cli test -- --reporter=dot"
+      },
+      "timeout": 300,
+      "enabled": true
+    }
+  ]
+}

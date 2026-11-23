@@ -1,0 +1,81 @@
+{
+  "name": "provenance",
+  "description": "Maintains the provenance organ (cli/src/crew/provenance.ts): does the registry vouch for this integrity, and does SLSA provenance bind to this tarball? Writes only its organ source and its tests.",
+  "prompt": "file://./prompts/provenance.md",
+  "tools": [
+    "read",
+    "write",
+    "shell"
+  ],
+  "permissions": {
+    "rules": [
+      {
+        "capability": "fs_write",
+        "match": [
+          "cli/src/crew/provenance.ts",
+          "cli/test/crew/provenance*.test.ts"
+        ],
+        "effect": "allow"
+      },
+      {
+        "capability": "fs_write",
+        "match": [
+          "**"
+        ],
+        "exclude": [
+          "cli/src/crew/provenance.ts",
+          "cli/test/crew/provenance*.test.ts"
+        ],
+        "effect": "deny"
+      },
+      {
+        "capability": "shell",
+        "match": [
+          "npm --prefix cli test*",
+          "npm --prefix cli run typecheck*",
+          "npm --prefix cli run build*",
+          "node cli/dist/cli.js *",
+          "git status*",
+          "git diff*",
+          "git log*"
+        ],
+        "effect": "allow"
+      },
+      {
+        "capability": "shell",
+        "match": [
+          "git commit*",
+          "git push*",
+          "git reset*",
+          "git checkout*",
+          "git stash*",
+          "npm install*",
+          "npm i *",
+          "npm publish*",
+          "rm *"
+        ],
+        "effect": "deny"
+      }
+    ]
+  },
+  "includeMcpJson": false,
+  "resources": [
+    "file://.kiro/steering/**/*.md",
+    "file://.kiro/specs/autopsy-crew/*.md",
+    "file://cli/src/types.ts",
+    "file://cli/src/verdict.ts",
+    "file://cli/src/crew/shared.ts",
+    "file://cli/src/crew/provenance.ts"
+  ],
+  "hooks": [
+    {
+      "name": "provenance tests",
+      "trigger": "SessionStart",
+      "action": {
+        "type": "command",
+        "command": "DEPGUARD_OFFLINE_TESTS=1 npm --prefix cli test --silent -- --reporter=dot test/crew/provenance.test.ts test/crew/catalogue.test.ts test/properties/crew.prop.test.ts"
+      }
+    }
+  ],
+  "welcomeMessage": "provenance maintainer. I own cli/src/crew/provenance.ts and its tests, and nothing else. Its offline tests run at session start; I run the live registry test before I finish."
+}

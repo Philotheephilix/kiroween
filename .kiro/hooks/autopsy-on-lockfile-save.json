@@ -1,0 +1,16 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Autopsy on lockfile save",
+      "description": "When a package-lock.json (or npm-shrinkwrap.json) is saved, run the Dependency Guard autopsy on that project through the dependency-guard MCP server and summarise every MONSTER and UNKNOWN body with its evidence.",
+      "trigger": "PostFileSave",
+      "matcher": "(^|/)(package-lock|npm-shrinkwrap)\\.json$",
+      "action": {
+        "type": "agent",
+        "prompt": "A lockfile was just saved. Run a Dependency Guard autopsy on its project and report what you find.\n\n1. Take the absolute path of the directory that contains the saved lockfile. If you cannot tell which file was saved, use the workspace root.\n2. Call the `autopsy_project` tool of the `dependency-guard` MCP server with `path` set to that directory. Do not pass `offline`, `strict` or `only` unless the user asked for them.\n3. If the tool result has `isError: true`, quote its message and stop. Never describe a failed scan as ALIVE.\n4. If the verdict is ALIVE, answer in one line: how many bodies were examined, that each matches what was published, and how many were UNKNOWN (if any).\n5. Otherwise list every MONSTER body first, then every UNKNOWN body. For each one give `name@version`, its install path, the organ that condemned it, and each critical and warn finding with its code, file and evidence exactly as the report prints it (diff lines, script text, hashes, URLs). Call `explain_finding` for any code you would otherwise have to guess at, and give its remedy. For an UNKNOWN body, give the reanimation reason.\n6. A body is a MONSTER only because of a critical finding. Do not present warn findings as proof of tampering. If node_modules has not been reinstalled since the lockfile changed, VERSION_DRIFT, STRAY_PACKAGE and absent packages are expected: say so and suggest `npm ci`.\n\nDo not edit node_modules, the lockfile or the npm cache, and do not run `npm install` yourself."
+      },
+      "enabled": true
+    }
+  ]
+}

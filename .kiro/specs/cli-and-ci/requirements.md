@@ -4,7 +4,8 @@
 `depguard` is the surface people see. It orchestrates the engine and the crew (`scan.ts`), renders a live autopsy in a terminal, prints a stable plain report in CI, emits JSON for machines, and fails builds via exit codes and a GitHub Action.
 
 ## Requirement 1: Scan orchestration
-1. WHEN `depguard scan [dir]` (or bare `depguard`) runs, THE CLI SHALL examine every ledger entry under `node_modules/` that is installed, excluding `link` and `inBundle` entries, plus every stray package on disk.
+1. WHEN `depguard scan [dir]` (or bare `depguard`) runs, THE CLI SHALL examine every ledger entry under a `node_modules/` folder (the project's or a workspace's) that is installed, excluding `link` entries, plus every stray package on disk. A ledger package folder that lost its `package.json` but still holds files, or that was swapped for a symbolic link, counts as installed (it is examined, never listed as absent).
+   - Bundled dependencies (`inBundle` without an integrity of their own) ARE examined, so files stitched into a bundled copy are caught, but they SHALL NOT be reanimated on their own: their true body is the matching subtree of the nearest non-bundled ancestor's verified tarball (the crew's `trueBodyOf()` carves it out through `bodyOf()`). Their standalone registry tarballs may legitimately differ from the bundled copies (npm trims what it bundles), and fetching them would cost one download per bundled package.
 2. WHEN a ledger entry is not installed, THE CLI SHALL list it under `absent` with reason optional/dev/peer/missing and SHALL NOT change the verdict.
 3. WHEN the installed version differs from the ledger (same name), THE CLI SHALL reanimate the version the disk claims, so that a stale install is not mistaken for tampering.
 4. THE CLI SHALL run the crew sequentially per patient and patients concurrently (default 8), emitting `ScanEvent`s.
