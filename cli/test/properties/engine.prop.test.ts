@@ -61,6 +61,35 @@ const packageName = fc.oneof(
     .map(([scope, name]) => `@${scope}/${name}`),
 );
 
+/**
+ * Reference model: node-tar 7's Unpack[CHECKPATH] and stripAbsolutePath,
+ * transcribed, as pacote runs them on POSIX (strip: 1, default maxDepth 1024).
+ * Returns the path the file is written to, relative to the package folder, or
+ * null when node-tar does not extract the entry.
+ */
+function nodeTarExtractPath(raw: string): string | null {
+  const parts = raw.split('/');
+  parts.splice(0, 1);
+  if (parts.length > 1024) return null;
+  let p = parts.join('/');
+  let parsed = path.win32.parse(p);
+  while (path.win32.isAbsolute(p) || parsed.root) {
+    const root = p.charAt(0) === '/' && p.slice(0, 4) !== '//?/' ? '/' : parsed.root;
+    p = p.slice(root.length);
+    parsed = path.win32.parse(p);
+  }
+  if (p.replaceAll('\\', '/').split('/').includes('..')) return null;
+  const absolute = path.posix.resolve('/cwd', p);
+  return absolute === '/cwd' ? null : absolute.slice('/cwd/'.length);
+}
+
+const pathToken = fc.constantFrom('/', '//', '\\', '\\\\', 'C:', 'c:', 'z:', '?', '//?/', '\\\\?\\', '.', '..', ':', 'a', 'package', 'srv', ' ');
+const entryPath = fc.oneof(
+  fc.array(pathToken, { maxLength: 16 }).map((t) => t.join('')),
+  fc.string({ unit: fc.constantFrom('/', '\\', ':', '.', '?', 'C', 'a'), maxLength: 24 }),
+  fc.string(),
+);
+
 // ───────────────────────────── properties ─────────────────────────────
 
 describe('reanimation-engine properties', () => {
@@ -136,6 +165,18 @@ describe('reanimation-engine properties', () => {
         expect(normalized.includes('\0')).toBe(false);
       }),
       { numRuns: 2000 },
+    );
+  });
+
+  // Feature: reanimation-engine, Property 9: Entry paths as node-tar extracts them
+  // Validates: Requirements 4.2, 4.3
+  it('Property 9: Entry paths as node-tar extracts them', () => {
+    fc.assert(
+      fc.property(entryPath, (raw) => {
+        fc.pre(!raw.includes('\0'));
+        expect(normalizeEntryPath(raw)).toBe(nodeTarExtractPath(raw));
+      }),
+      { numRuns: 5000 },
     );
   });
 

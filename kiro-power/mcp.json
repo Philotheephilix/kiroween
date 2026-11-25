@@ -3,8 +3,8 @@
   "mcpServers": {
     "dependency-guard": {
       "type": "stdio",
-      "command": "npx",
-      "args": ["-y", "dependency-guard", "mcp"]
+      "command": "depguard",
+      "args": ["mcp"]
     }
   }
 }

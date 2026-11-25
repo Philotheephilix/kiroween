@@ -52,6 +52,15 @@ function isRemote(resolved: string | undefined): boolean {
   return resolved === undefined || /^https?:\/\//i.test(resolved);
 }
 
+/**
+ * A link entry npm could not have written: npm records a link (`link: true`)
+ * with a relative `resolved` folder and nothing else; a registry tarball URL or
+ * an integrity on it is a forgery that would hide a registry package.
+ */
+export function isForgedLink(entry: LedgerEntry): boolean {
+  return entry.link === true && (entry.integrity !== undefined || (entry.resolved !== undefined && /^https?:\/\//i.test(entry.resolved)));
+}
+
 function identity(entry: LedgerEntry): string {
   return `${entry.name}@${entry.version}`;
 }
@@ -316,6 +325,12 @@ export function planCensus(ledger: Ledger, census: readonly CensusEntry[]): Cens
     }
     present.add(entry.path);
     const patient: Patient = { id: c.id, name: entry.name, version: entry.version, ledger: entry };
+    if (isForgedLink(entry)) {
+      // A real folder where the ledger records an impossible link: examine the registry package it is.
+      const { link: _forged, ...plain } = entry;
+      patient.ledger = plain;
+      patient.forgedLink = true;
+    }
     if (entry.inBundle && !entry.integrity && isRemote(entry.resolved) && !locateBundle(entry.path, (p) => entries.get(p))) {
       const topLevel = !entry.path.slice('node_modules/'.length).includes('/node_modules/') && entry.path.startsWith('node_modules/');
       if (!(topLevel && bundledByRoot(entry.name))) {

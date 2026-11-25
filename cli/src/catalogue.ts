@@ -226,6 +226,12 @@ const ENTRIES = {
     meaning: 'A link the lockfile records (a workspace, a file: directory, a linked-strategy store link) points somewhere other than recorded, or a real folder sits where the lockfile records a link.',
     remedy: `Check where the link points (\`ls -l\`). If you did not re-link it yourself: ${REINSTALL}`,
   },
+  LINK_FORGED: {
+    organ: 'graph-drift',
+    severity: 'critical',
+    meaning: 'The lockfile marks a package as a link (link: true) yet records a registry tarball URL or an integrity for it, and a real folder sits there. npm writes link entries with a relative folder and nothing else; the flag would hide a registry package from verification. It is examined as an ordinary registry package instead.',
+    remedy: `Treat the lockfile change as hostile: restore package-lock.json from a trusted commit and review who changed it. ${REINSTALL}`,
+  },
   LOOSE_FILE: {
     organ: 'graph-drift',
     severity: 'critical',
@@ -247,7 +253,7 @@ const ENTRIES = {
   SHADOW_MODULE: {
     organ: 'graph-drift',
     severity: 'critical',
-    meaning: 'A node_modules folder inside a package\'s own files (e.g. src/node_modules) holds entries the true body does not. Node searches it first for require() calls made from that folder\'s parent, before every verified package. Regular files a published install script grew under a folder the true body lacks (node-gyp\'s build/node_modules) are left to byte-diff (FILE_GROWN): no verified code resolves through them.',
+    meaning: 'A node_modules folder inside a package\'s own files (e.g. src/node_modules) holds entries the true body does not. Node searches it first for require() calls made from that folder\'s parent, before every verified package. Exception: a node_modules folder under a folder the true body lacks, holding only regular build-tool files a published install script grew (node-gyp\'s build/node_modules/<target>/*.mk, Makefile, .gypi, .o, .a, .d), is left to byte-diff (FILE_GROWN): only grown code resolves through it and nothing there is a module. A package.json, an index.*, JavaScript, JSON, a link or anything else keeps it a shadow.',
     remedy: `Inspect the listed entries, then delete them. ${REINSTALL}`,
   },
   IDENTITY_SWAP: {
@@ -259,7 +265,7 @@ const ENTRIES = {
   VERSION_DRIFT: {
     organ: 'graph-drift',
     severity: 'warn',
-    meaning: 'The installed version differs from the lockfile version; the body is checked against the version it claims.',
+    meaning: 'The installed version differs from the lockfile version. The body is checked against the version it claims; when that version cannot be reanimated (never published, or not verifiable offline), against the body the lockfile pins, so a tamper hidden behind a version bump still shows as FILE_MODIFIED.',
     remedy: 'Run `npm ci` to install exactly what the lockfile records.',
   },
   INTEGRITY_AMBIGUOUS: {

@@ -907,7 +907,11 @@ export function plural(n: number, noun: string, many = `${noun}s`): string {
 
 /** ≤ 60 characters, one line, no trailing period. */
 export function fitSummary(text: string): string {
-  let s = text.replace(/\s+/g, ' ').trim().replace(/\.+$/, '');
+  let s = text.replace(/\s+/g, ' ').trim();
+  // A loop, not /\.+$/: an anchored quantifier is quadratic on a long run of dots (DG-SEC-09).
+  let end = s.length;
+  while (end > 0 && s.charCodeAt(end - 1) === 0x2e) end--;
+  s = s.slice(0, end);
   if (s.length > SUMMARY_MAX) s = `${s.slice(0, SUMMARY_MAX - 1).trimEnd()}…`;
   return s;
 }

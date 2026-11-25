@@ -5,7 +5,8 @@
 // cli/src/scan.ts
 export async function scan(opts: ScanOptions): Promise<ScanResult>;
 export function planCensus(ledger: Ledger, census: CensusEntry[]): CensusPlan; // census.ts: patients (packages + anomalies), present ledger paths, store links; installed populated later
-export function reanimationTarget(p: Patient): ReanimateTarget; // Req 1.3: identity swap → ledger identity; same name + drift → disk version, no integrity; stray → disk claim
+export function reanimationTarget(p: Patient, recorded?: RecordedLookup): ReanimateTarget; // Req 1.3: identity swap → ledger identity; same name + drift → disk version; stray → disk claim; a claim the ledger pins elsewhere → that integrity
+export function fallbackTarget(p: Patient, recorded?: RecordedLookup): ReanimateTarget | undefined; // Req 1.3: drift whose claimed version cannot be reanimated → the ledger-pinned body (ctx.claimFailure says why)
 
 // cli/src/index.ts: public API
 export { scan } from './scan.js'; export * from './types.js';
@@ -90,3 +91,11 @@ Composite. Step 1 runs `npm ci --prefix "$GITHUB_ACTION_PATH/cli" --no-audit --n
 - **Property 3: Every monster is named.** *For any* scan result, every MONSTER patient's `name@version` appears in `formatReport` output and in `githubAnnotations`. **Validates: Requirements 2.3, 4.1**
 - **Property 4: Exit code agrees with verdict.** *For any* results and strict flag, `exitCodeFor(overallVerdict(results, strict))` is 1 iff some patient is MONSTER, and `main` exits 3 iff there is no MONSTER, some UNKNOWN, and either `--strict` or no ALIVE. **Validates: Requirement 3.1**
 - **Property 5: UNKNOWN is never shown as ALIVE.** *For any* scan result, the report's verdict line and the step summary's heading say ALIVE iff no patient is UNKNOWN and the verdict is ALIVE. **Validates: Requirements 2.5, 4.1**
+
+## Untrusted output (security)
+- `render/report.ts` `visible()` escapes C0/C1 controls (`\xNN`) and BiDi/format characters (`\uNNNN`); `clean()` adds the workflow-command guard (leading `::` → `\::`, `##[` → `##\[`). Every renderer passes untrusted text through one of them.
+- `render/github.ts`: `code()` and `codeBlock()` apply `visible()`; `cell()` also backslash-escapes `\ ` * [ ] ! |` and HTML-escapes `& < >`; `html()` is for `<summary>`.
+- `cli.ts`: outside `--json`, GitHub mode prints `::stop-commands::<token>` (16 random bytes, hex) before anything else and `::<token>::` in a `finally`, then the annotations. `safeJson()` writes `--json` and `--report`.
+- `gate.ts` `checkLauncher(root, { execPath, self, pathEnv })` runs after `locateProject` (CLI) and per autopsy call (MCP).
+- `action.yml` resolves `NODE="$(command -v node)"` once per step, refuses one inside `$GITHUB_WORKSPACE`, and runs node and npm through `clean() { env -u NODE_OPTIONS -u NODE_PATH -u NODE_EXTRA_CA_CERTS -u NODE_REPL_EXTERNAL_MODULE -u LD_PRELOAD -u LD_LIBRARY_PATH -u DYLD_INSERT_LIBRARIES "$@"; }`.
+

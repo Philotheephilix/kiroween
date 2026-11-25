@@ -104,6 +104,9 @@ function isRemote(resolved: string | undefined): boolean {
   return resolved === undefined || /^https?:\/\//i.test(resolved);
 }
 
+/** Finds the ledger entry recording exactly name@version with an integrity, if any. */
+export type RecordedLookup = (name: string, version: string) => LedgerEntry | undefined;
+
 /**
  * Req 1.3: which published body a patient is compared against.
  *  - identity swap (disk names another package): the ledger identity, so the impostor is caught;
@@ -111,23 +114,55 @@ function isRemote(resolved: string | undefined): boolean {
  *    ledger's integrity (which pins a different tarball), so drift is not mistaken for tampering;
  *  - stray (no ledger entry): what the disk claims;
  *  - otherwise: the ledger entry as recorded.
+ * A claimed name@version (drift or stray) that the ledger records elsewhere with an
+ * integrity is reanimated against that pinned integrity (`recorded`), so it verifies
+ * offline from the npm cache too. When the claimed version cannot be reanimated at
+ * all, the patient is compared with the ledger-pinned body instead (fallbackTarget).
  */
-export function reanimationTarget(p: Patient): ReanimateTarget {
+export function reanimationTarget(p: Patient, recorded?: RecordedLookup): ReanimateTarget {
   const name = claim(p.installed?.manifest?.name);
   const version = claim(p.installed?.manifest?.version);
   const e = p.ledger;
-  if (!e) return { name: name ?? p.name, version: version ?? p.version };
-  const recorded: ReanimateTarget = { name: e.name, version: e.version };
-  if (e.integrity !== undefined) recorded.integrity = e.integrity;
-  if (e.resolved !== undefined) recorded.resolved = e.resolved;
-  if (name !== undefined && name !== e.name) return recorded;
-  if (version !== undefined && e.version !== '' && version !== e.version) {
-    const drifted: ReanimateTarget = { name: e.name, version };
+  const claimed = (claimedName: string, claimedVersion: string, keepResolved?: string): ReanimateTarget => {
+    const target: ReanimateTarget = { name: claimedName, version: claimedVersion };
+    const pinned = keepResolved === undefined && claimedVersion !== '' ? recorded?.(claimedName, claimedVersion) : undefined;
+    if (pinned?.integrity !== undefined) {
+      target.integrity = pinned.integrity;
+      if (pinned.resolved !== undefined) target.resolved = pinned.resolved;
+    }
     // A git/file source stays one: there is still no published body to fetch.
-    if (!isRemote(e.resolved) && e.resolved !== undefined) drifted.resolved = e.resolved;
-    return drifted;
+    if (keepResolved !== undefined) target.resolved = keepResolved;
+    return target;
+  };
+  if (!e) return claimed(name ?? p.name, version ?? p.version);
+  const ledgerTarget = recordedTarget(e);
+  if (name !== undefined && name !== e.name) return ledgerTarget;
+  if (version !== undefined && e.version !== '' && version !== e.version) {
+    return claimed(e.name, version, !isRemote(e.resolved) && e.resolved !== undefined ? e.resolved : undefined);
   }
-  return recorded;
+  return ledgerTarget;
+}
+
+function recordedTarget(e: LedgerEntry): ReanimateTarget {
+  const target: ReanimateTarget = { name: e.name, version: e.version };
+  if (e.integrity !== undefined) target.integrity = e.integrity;
+  if (e.resolved !== undefined) target.resolved = e.resolved;
+  return target;
+}
+
+/**
+ * A2-02: the ledger-pinned body a drifted patient falls back to when the version its
+ * package.json claims cannot be reanimated (never published, or not verifiable here).
+ * A version that cannot be shown to exist explains nothing, so the disk is held to
+ * the body the ledger pins: a tamper hidden behind a version bump surfaces as
+ * FILE_MODIFIED. Only for registry entries that pin an integrity; undefined otherwise.
+ */
+export function fallbackTarget(p: Patient, recorded?: RecordedLookup): ReanimateTarget | undefined {
+  const e = p.ledger;
+  if (!e?.integrity || !isRemote(e.resolved) || p.anomaly) return undefined;
+  const primary = reanimationTarget(p, recorded);
+  const pinned = recordedTarget(e);
+  return targetKey(primary) === targetKey(pinned) ? undefined : pinned;
 }
 
 function targetKey(t: ReanimateTarget): string {
@@ -155,6 +190,13 @@ export function resolveId(isInstalled: (id: string) => boolean, fromId: string, 
 // ───────────────────────────── the body store ─────────────────────────────
 
 type Outcome = { body: Body } | { failure: ReanimationFailure };
+
+/** A patient's own body, or why there is none; `claimFailure`: the body is the ledger-pinned stand-in (A2-02). */
+interface OwnBody {
+  body?: Body;
+  failure?: ReanimationFailure;
+  claimFailure?: ReanimationFailure;
+}
 
 function failureOf(error: unknown): ReanimationFailure {
   if (error instanceof ReanimationError) return { reason: error.reason, message: error.message };
@@ -213,6 +255,8 @@ interface Lab {
   store: BodyStore;
   targets: Map<string, ReanimateTarget>;
   reads: Map<string, Promise<Patient>>;
+  /** name@version → the ledger entry pinning it with an integrity (built on first use). */
+  identities?: Map<string, LedgerEntry>;
 }
 
 /** Reads a package's disk state once; strays take the identity their package.json claims. */
@@ -239,7 +283,17 @@ function ensureInstalled(lab: Lab, id: string): Promise<Patient> | undefined {
 function keyFor(lab: Lab, patient: Patient): string | undefined {
   if (patient.anomaly || isBundled(patient.ledger)) return undefined;
   if (!patient.ledger && patient.version === '') return undefined;
-  const target = reanimationTarget(patient);
+  return remember(lab, reanimationTarget(patient, (name, version) => recordedIdentity(lab, name, version)));
+}
+
+/** The store key of the ledger-pinned body a drifted patient falls back to (fallbackTarget), if any. */
+function fallbackKeyFor(lab: Lab, patient: Patient): string | undefined {
+  if (isBundled(patient.ledger)) return undefined;
+  const target = fallbackTarget(patient, (name, version) => recordedIdentity(lab, name, version));
+  return target === undefined ? undefined : remember(lab, target);
+}
+
+function remember(lab: Lab, target: ReanimateTarget): string {
   const key = targetKey(target);
   lab.targets.set(key, target);
   return key;
@@ -272,27 +326,52 @@ function plannedKeys(lab: Lab, patient: Patient): string[] {
 
 /** The ledger entry recording exactly name@version with an integrity (first by id), if any. */
 function recordedIdentity(lab: Lab, name: string, version: string): LedgerEntry | undefined {
-  let found: LedgerEntry | undefined;
-  for (const entry of lab.entries.values()) {
-    if (entry.name !== name || entry.version !== version || entry.link || !entry.integrity) continue;
-    if (!found || compareText(entry.path, found.path) < 0) found = entry;
+  if (!lab.identities) {
+    const index = new Map<string, LedgerEntry>();
+    for (const entry of lab.entries.values()) {
+      if (entry.link || !entry.integrity) continue;
+      const key = JSON.stringify([entry.name, entry.version]);
+      const found = index.get(key);
+      if (!found || compareText(entry.path, found.path) < 0) index.set(key, entry);
+    }
+    lab.identities = index;
   }
-  return found;
+  return lab.identities.get(JSON.stringify([name, version]));
 }
 
 /** One patient's view of the store: every body it touches is held until release(). */
 function session(
   lab: Lab,
   planned: readonly string[],
-): { bodyOf(id: string): Promise<Body | undefined>; publishedBody(name: string, version: string): Promise<Body | undefined>; release(): void } {
+): {
+  bodyOf(id: string): Promise<Body | undefined>;
+  publishedBody(name: string, version: string): Promise<Body | undefined>;
+  ownBody(patient: Patient): Promise<OwnBody>;
+  release(): void;
+} {
   const held = new Set(planned);
-  const fromStore = async (key: string): Promise<Body | undefined> => {
+  const outcomeOf = (key: string): Promise<Outcome> => {
     if (!held.has(key)) {
       held.add(key);
       lab.store.hold(key);
     }
-    const outcome = await lab.store.get(key);
+    return lab.store.get(key);
+  };
+  const fromStore = async (key: string): Promise<Body | undefined> => {
+    const outcome = await outcomeOf(key);
     return 'body' in outcome ? outcome.body : undefined;
+  };
+  /** A patient's own body: the claimed one, else (A2-02) the ledger-pinned one, with why the claim failed. */
+  const ownBody = async (patient: Patient): Promise<OwnBody> => {
+    const key = keyFor(lab, patient);
+    if (key === undefined) return {};
+    const outcome = await outcomeOf(key);
+    if ('body' in outcome) return { body: outcome.body };
+    if (outcome.failure.reason === 'NOT_REGISTRY_SOURCE') return { failure: outcome.failure };
+    const fallback = fallbackKeyFor(lab, patient);
+    const pinned = fallback === undefined ? undefined : await outcomeOf(fallback);
+    if (pinned && 'body' in pinned) return { body: pinned.body, claimFailure: outcome.failure };
+    return { failure: outcome.failure };
   };
   const publishedBody = async (name: string, version: string): Promise<Body | undefined> => {
     if (name === '' || version === '') return undefined;
@@ -312,18 +391,16 @@ function session(
       const bundler = bundle && (await bodyOf(bundle.bundler));
       return bundle && bundler ? bundledBody(bundler, bundle.subpath, { name: patient.name, version: patient.version }) : undefined;
     }
-    const key = keyFor(lab, patient);
-    return key === undefined ? undefined : fromStore(key);
+    return (await ownBody(patient)).body;
   };
-  return { bodyOf, publishedBody, release: () => held.forEach((key) => lab.store.release(key)) };
+  return { bodyOf, publishedBody, ownBody, release: () => held.forEach((key) => lab.store.release(key)) };
 }
 
 async function examine(lab: Lab, patient: Patient, planned: readonly string[], emit: (e: ScanEvent) => void): Promise<PatientResult> {
   emit({ type: 'patient-start', id: patient.id, name: patient.name, version: patient.version });
   const visit = session(lab, planned);
   try {
-    const ownKey = keyFor(lab, patient);
-    const outcome = ownKey === undefined ? undefined : await lab.store.get(ownKey);
+    const own = await visit.ownBody(patient);
     const ctx: ExamContext = {
       patient,
       registry: lab.registry,
@@ -336,8 +413,9 @@ async function examine(lab: Lab, patient: Patient, planned: readonly string[], e
       },
       patches: lab.patches.forPatient(patient.id),
     };
-    if (outcome && 'body' in outcome) ctx.body = outcome.body;
-    if (outcome && 'failure' in outcome) ctx.reanimationError = outcome.failure;
+    if (own.body) ctx.body = own.body;
+    if (own.failure) ctx.reanimationError = own.failure;
+    if (own.claimFailure) ctx.claimFailure = own.claimFailure;
 
     const organs: OrganReport[] = [];
     for (const organ of CREW) {

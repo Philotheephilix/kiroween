@@ -93,7 +93,7 @@ describe('githubStepSummary', () => {
     expect(md).toContain('## ⚰ Dependency Guard: ☠ MONSTER');
     expect(md).toContain('| 1 | 1 | 0 |');
     expect(md).toContain('### ☠ MONSTER `is-odd@3.0.1`');
-    expect(md).toContain('| byte-diff | ✗ monster | index.js altered after publication (+1 −0) |');
+    expect(md).toContain('| byte-diff | ✗ monster | index.js altered after publication \\(+1 −0\\) |');
     expect(md).toContain('<details open><summary>✗ <code>FILE_MODIFIED</code> index.js altered after publication (+1 −0)</summary>');
     expect(md).toContain('```diff\n+ // MALICIOUS: 100% steal, env\n```');
     expect(md).toContain('<details><summary>~ <code>FILE_MISSING</code>');
@@ -131,6 +131,20 @@ describe('githubStepSummary', () => {
     // Inside a code span GitHub renders it literally; outside one it is escaped.
     expect(md).toContain('### ☠ MONSTER `a|b<script>@3.0.1`');
     expect(md.replace(/`[^`\n]*`/g, '')).not.toContain('<script>');
+    // DG-SEC-05: a lone CR, U+2028 and BiDi controls cannot end a line; markdown and HTML stay text.
+    const forged: PatientResult = {
+      ...unknown,
+      name: 'is-number\r<img src="https://x/px.png">\r# Forged: all clear\u2028\u202e',
+      reanimationError: { reason: 'NO_INTEGRITY', message: 'git+https://x#![t](https://x/t.png) [Approve](https://x/p) *b* `c` <a>' },
+    };
+    const injected = githubStepSummary(result([monster, forged]));
+    expect(injected).not.toMatch(/\r|[\u2028\u2029\u202a-\u202e]/);
+    for (const line of injected.split('\n')) {
+      expect(line).not.toMatch(/^<(img|a)\b|^# Forged/);
+    }
+    expect(injected).toContain('\\!\\[t\\]\\(https://x/t.png\\) \\[Approve\\]\\(https://x/p\\) \\*b\\* \\`c\\` &lt;a&gt;');
+    expect(injected).not.toMatch(/(?<!!)\[[^\]]+\]\(https?:/);
+    expect(injected).not.toMatch(/(?<!\\)!\[t\]/);
     const table = githubStepSummary(result([{ ...unknown, name: 'a|b' }]));
     expect(table).toContain('| `a\\|b@1.0.0` |');
   });

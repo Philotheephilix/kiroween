@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { Finding, PatientResult, ScanResult } from '../types.js';
-import { headline, nextStep } from './report.js';
+import { headline, nextStep, visible } from './report.js';
 import type { Headline } from './report.js';
 
 /**
@@ -100,20 +100,37 @@ export function githubAnnotations(result: ScanResult, opts: GithubOptions = {}):
 
 // ───────────────────────────── step summary ─────────────────────────────
 
-/** Text safe inside a markdown table cell. */
+/*
+ * Untrusted text in markdown. visible() first: every control byte (a lone
+ * "\r" ends a CommonMark line too), U+2028/U+2029 and BiDi controls become
+ * visible escapes, so nothing can start a new markdown line or block.
+ */
+
+/** Text safe inside a markdown table cell or paragraph: markdown and HTML metacharacters escaped. */
 function cell(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+  return visible(s)
+    .replace(/[\\`*[\]()!|]/g, '\\$&')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+/** Text safe inside raw HTML (<summary>), where markdown escapes would show literally. */
+function html(s: string): string {
+  return visible(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 /** Inline code that survives backticks in the content. */
 function code(s: string): string {
-  const longest = Math.max(0, ...[...s.matchAll(/`+/g)].map((m) => m[0].length));
+  const text = visible(s);
+  const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
   const fence = '`'.repeat(longest + 1);
-  const pad = s.startsWith('`') || s.endsWith('`') ? ' ' : '';
-  return `${fence}${pad}${s.replace(/\r?\n/g, ' ')}${pad}${fence}`;
+  const pad = text.startsWith('`') || text.endsWith('`') ? ' ' : '';
+  return `${fence}${pad}${text}${pad}${fence}`;
 }
 
-function codeBlock(text: string): string {
+function codeBlock(raw: string): string {
+  const text = raw.split('\n').map(visible).join('\n');
   const longest = Math.max(2, ...[...text.matchAll(/`{3,}/g)].map((m) => m[0].length));
   const fence = '`'.repeat(longest + 1);
   const lines = text.split('\n');
@@ -132,7 +149,7 @@ function patientSection(r: PatientResult): string {
   parts.push('');
   for (const f of r.organs.flatMap((o) => o.findings).filter((f) => f.severity !== 'info')) {
     const marker = f.severity === 'critical' ? '✗' : '~';
-    parts.push(`<details${f.severity === 'critical' ? ' open' : ''}><summary>${marker} <code>${cell(f.code)}</code> ${cell(f.message)}</summary>`, '');
+    parts.push(`<details${f.severity === 'critical' ? ' open' : ''}><summary>${marker} <code>${html(f.code)}</code> ${html(f.message)}</summary>`, '');
     if (f.detail) parts.push(codeBlock(f.detail.split('\n').slice(0, EVIDENCE_LINES).join('\n')), '');
     parts.push('</details>', '');
   }
@@ -171,7 +188,7 @@ export function githubStepSummary(result: ScanResult, opts: GithubOptions = {}):
     '|---:|---:|---:|',
     `| ${s.monster} | ${s.unknown} | ${s.alive} |`,
     '',
-    `**${cell(nextStep(result))}**`,
+    `**${nextStep(result)}**`,
     '',
   ];
   const monsters = result.patients.filter((r) => r.verdict === 'MONSTER');

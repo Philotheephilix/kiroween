@@ -1,3 +1,5 @@
+import { lookup } from 'node:dns/promises';
+import { BlockList, isIP } from 'node:net';
 import type { RegistryClient, RegistryKey, VersionManifest } from './types.js';
 import { USER_AGENT } from './version.js';
 
@@ -7,6 +9,15 @@ import { USER_AGENT } from './version.js';
  * downloads are shared only while in flight (callers own the bytes), at most
  * `maxConcurrent` are in flight, and 5xx / 429 / network failures are retried
  * with exponential backoff. HTTP 404 on a JSON endpoint yields undefined.
+ *
+ * What it will fetch (DG-SEC-08, DG-SEC-11):
+ *  - tarballs and attestations only from the configured registry's origin
+ *    (scheme, host, port); manifests and keys are built from it anyway;
+ *  - redirects are followed by hand (at most 10) and every hop is re-checked:
+ *    http(s) only, and never a loopback, link-local or private address unless
+ *    the configured registry itself is one (a local test registry);
+ *  - response bodies are streamed with a byte cap (JSON 64 MiB, tarballs
+ *    512 MiB), refused early on Content-Length, and never retried.
  */
 
 export const NPM_REGISTRY = 'https://registry.npmjs.org';
@@ -23,8 +34,22 @@ export class RegistryHttpError extends Error {
   }
 }
 
+/** Raised for a request that retrying cannot fix: a refused URL, an oversized body, a redirect loop. */
+export class RegistryRefusal extends Error {
+  override name = 'RegistryRefusal';
+}
+
+/** Default cap on a JSON response (manifests, keys, attestations). */
+export const MAX_JSON_BYTES = 64 * 1024 ** 2;
+/** Default cap on a downloaded (compressed) tarball. The largest real ones are under 100 MB. */
+export const MAX_TARBALL_BYTES = 512 * 1024 ** 2;
+const MAX_REDIRECTS = 10;
+
+/** A loop, not /\/+$/: that regex is quadratic on a long run of slashes (DG-SEC-09). */
 function stripTrailingSlashes(url: string): string {
-  return url.replace(/\/+$/, '');
+  let end = url.length;
+  while (end > 0 && url.charCodeAt(end - 1) === 0x2f) end--;
+  return url.slice(0, end);
 }
 
 /** `npm_config_registry`, else https://registry.npmjs.org; never a trailing slash. */
@@ -65,6 +90,10 @@ export interface RegistryClientOptions {
   timeoutMs?: number;
   /** First backoff delay; doubles per retry (default 500 ms). */
   retryDelayMs?: number;
+  /** Largest JSON response read (default MAX_JSON_BYTES, 64 MiB). */
+  maxJsonBytes?: number;
+  /** Largest tarball response read (default MAX_TARBALL_BYTES, 512 MiB). */
+  maxTarballBytes?: number;
 }
 
 interface Answer {
@@ -95,36 +124,161 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function assertHttpUrl(url: string): void {
-  if (!/^https?:\/\//i.test(url)) throw new Error(`refusing to fetch a non-http(s) URL: ${url}`);
+  if (!/^https?:\/\//i.test(url)) throw new RegistryRefusal(`refusing to fetch a non-http(s) URL: ${url}`);
+}
+
+function originOf(url: string): string | undefined {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Loopback, link-local, private, shared, reserved and multicast ranges: never fetched on a lockfile's or a server's say-so. */
+const INTERNAL = new BlockList();
+for (const [network, prefix] of [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['224.0.0.0', 4],
+  ['240.0.0.0', 4],
+] as const) {
+  INTERNAL.addSubnet(network, prefix, 'ipv4');
+}
+for (const [network, prefix] of [
+  ['::', 127], // :: and ::1
+  ['64:ff9b::', 96],
+  ['fc00::', 7],
+  ['fe80::', 10],
+  ['fec0::', 10],
+  ['ff00::', 8],
+] as const) {
+  INTERNAL.addSubnet(network, prefix, 'ipv6');
+}
+
+/** BlockList also matches IPv4-mapped IPv6 addresses (::ffff:7f00:1) against the IPv4 ranges. */
+function isInternalAddress(address: string): boolean {
+  const family = isIP(address);
+  if (family === 4) return INTERNAL.check(address, 'ipv4');
+  if (family === 6) return INTERNAL.check(address, 'ipv6');
+  return false;
+}
+
+/** True for a host that is, or resolves to, an internal address. A name that does not resolve is left to fetch. */
+export async function isInternalHost(hostname: string): Promise<boolean> {
+  const bare = hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
+  if (isIP(bare)) return isInternalAddress(bare);
+  const name = (bare.endsWith('.') ? bare.slice(0, -1) : bare).toLowerCase();
+  if (name === 'localhost' || name.endsWith('.localhost')) return true;
+  try {
+    const addresses = await lookup(name, { all: true, verbatim: true });
+    return addresses.some((a) => isInternalAddress(a.address));
+  } catch {
+    return false;
+  }
+}
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/** Streams a response body, refusing more than `max` bytes (announced or sent). */
+async function readCapped(response: Response, max: number, url: string): Promise<Buffer> {
+  const announced = Number(response.headers.get('content-length') ?? NaN);
+  if (Number.isFinite(announced) && announced > max) {
+    await response.body?.cancel().catch(() => {});
+    throw new RegistryRefusal(`GET ${url} announced ${announced} bytes, above the ${max}-byte limit; nothing was read`);
+  }
+  if (!response.body) return Buffer.alloc(0);
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      throw new RegistryRefusal(`GET ${url} sent more than ${max} bytes; the response was abandoned`);
+    }
+    chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+  }
+  return Buffer.concat(chunks, total);
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function createRegistryClient(opts: RegistryClientOptions = {}): RegistryClient {
   const registryUrl = stripTrailingSlashes(opts.registry ?? defaultRegistry());
+  const registryOrigin = originOf(registryUrl);
   const fetchImpl = opts.fetch ?? globalThis.fetch;
   const retries = Math.max(0, opts.retries ?? 2);
   const timeoutMs = opts.timeoutMs ?? 60_000;
   const retryDelayMs = opts.retryDelayMs ?? 500;
+  const maxJsonBytes = opts.maxJsonBytes ?? MAX_JSON_BYTES;
+  const maxTarballBytes = opts.maxTarballBytes ?? MAX_TARBALL_BYTES;
   const limit = createLimiter(Math.max(1, opts.maxConcurrent ?? 12));
 
-  const once = async (url: string, accept: string): Promise<Answer | { error: unknown }> =>
+  /** A local registry (tests, Verdaccio on localhost) may redirect to internal hosts; a public one may not. */
+  let registryInternal: Promise<boolean> | undefined;
+  const internalAllowed = (): Promise<boolean> => {
+    registryInternal ??= registryOrigin === undefined ? Promise.resolve(false) : isInternalHost(new URL(registryOrigin).hostname);
+    return registryInternal;
+  };
+
+  /** The registry's own origin only: a lockfile or a manifest never chooses the host. */
+  const assertRegistryOrigin = (url: string, what: string): void => {
+    assertHttpUrl(url);
+    const origin = originOf(url);
+    if (origin === undefined || origin !== registryOrigin) {
+      throw new RegistryRefusal(`refusing to fetch ${what} from ${origin ?? url}: only the configured registry ${registryOrigin ?? registryUrl} is asked`);
+    }
+  };
+
+  /** Each redirect hop: http(s), and no internal address unless the registry itself is internal. */
+  const checkHop = async (next: string, from: string): Promise<void> => {
+    if (!/^https?:$/.test(new URL(next).protocol)) throw new RegistryRefusal(`${from} redirected to a non-http(s) URL: ${next}`);
+    if (originOf(next) === registryOrigin) return;
+    if ((await isInternalHost(new URL(next).hostname)) && !(await internalAllowed())) {
+      throw new RegistryRefusal(`${from} redirected to an internal address (${new URL(next).host}); refused`);
+    }
+  };
+
+  const once = async (url: string, accept: string, maxBytes: number): Promise<Answer | { error: unknown }> =>
     limit(async () => {
       try {
-        const response = await fetchImpl(url, {
-          headers: { 'user-agent': USER_AGENT, accept },
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-        const body = Buffer.from(await response.arrayBuffer());
-        return { status: response.status, body, retryAfter: response.headers.get('retry-after') };
+        const signal = AbortSignal.timeout(timeoutMs);
+        let current = url;
+        for (let hop = 0; ; hop++) {
+          const response = await fetchImpl(current, { headers: { 'user-agent': USER_AGENT, accept }, signal, redirect: 'manual' });
+          const location = REDIRECT_STATUSES.has(response.status) ? response.headers.get('location') : null;
+          if (location !== null) {
+            await response.body?.cancel().catch(() => {});
+            if (hop >= MAX_REDIRECTS) throw new RegistryRefusal(`GET ${url} redirected more than ${MAX_REDIRECTS} times`);
+            const next = new URL(location, current).href;
+            await checkHop(next, current);
+            current = next;
+            continue;
+          }
+          const ok = response.status >= 200 && response.status <= 299;
+          if (!ok) await response.body?.cancel().catch(() => {});
+          const body = ok ? await readCapped(response, maxBytes, current) : Buffer.alloc(0);
+          return { status: response.status, body, retryAfter: response.headers.get('retry-after') };
+        }
       } catch (error) {
         return { error };
       }
     });
 
-  const get = async (url: string, accept: string): Promise<Answer> => {
+  const get = async (url: string, accept: string, maxBytes: number): Promise<Answer> => {
     for (let attempt = 0; ; attempt++) {
-      const answer = await once(url, accept);
+      const answer = await once(url, accept, maxBytes);
+      if ('error' in answer && answer.error instanceof RegistryRefusal) throw answer.error;
       const retryable = 'error' in answer || answer.status === 429 || answer.status >= 500;
       if (retryable && attempt < retries) {
         const hinted = 'error' in answer ? NaN : Number(answer.retryAfter);
@@ -141,7 +295,7 @@ export function createRegistryClient(opts: RegistryClientOptions = {}): Registry
 
   /** JSON GET; undefined on 404; throws on other non-2xx and on invalid JSON. */
   const getJson = async (url: string): Promise<unknown> => {
-    const answer = await get(url, 'application/json');
+    const answer = await get(url, 'application/json', maxJsonBytes);
     if (answer.status === 404) return undefined;
     if (answer.status < 200 || answer.status > 299) throw new RegistryHttpError(answer.status, url);
     try {
@@ -207,15 +361,15 @@ export function createRegistryClient(opts: RegistryClientOptions = {}): Registry
 
     attestations(url) {
       return memoised(`json ${url}`, async () => {
-        assertHttpUrl(url);
+        assertRegistryOrigin(url, 'attestations');
         return getJson(url);
       });
     },
 
     tarball(url) {
       return shared(url, async () => {
-        assertHttpUrl(url);
-        const answer = await get(url, '*/*');
+        assertRegistryOrigin(url, 'a tarball');
+        const answer = await get(url, '*/*', maxTarballBytes);
         if (answer.status < 200 || answer.status > 299) throw new RegistryHttpError(answer.status, url);
         return answer.body;
       });

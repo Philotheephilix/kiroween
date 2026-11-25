@@ -250,6 +250,19 @@ describe('formatReport', () => {
     expect(formatReport(r, { ...plain, verbose: true })).toContain('· 1 optional/dev/peer package not installed, as npm intended');
   });
 
+  // DG-SEC-06, DG-SEC-03
+  it('escapes BiDi and format characters, and never lets untrusted text start a workflow command', () => {
+    expect(clean('is-odd\u202e\u2066x\u200f\u061c\u2028\ufeff')).toBe('is-odd\\u202e\\u2066x\\u200f\\u061c\\u2028\\ufeff');
+    expect(clean('::stop-commands::tok')).toBe('\\::stop-commands::tok');
+    expect(clean('  ::add-mask::x')).toBe('  \\::add-mask::x');
+    expect(clean('a ##[add-mask]b ##[x')).toBe('a ##\\[add-mask]b ##\\[x');
+    expect(clean('a::b')).toBe('a::b');
+    const absent = result([alive('a')], { absent: [{ id: 'node_modules/x', name: '::add-mask::MONSTER', version: '1\u202e', reason: 'missing' }] });
+    const text = formatReport(absent, plain);
+    for (const line of text.split('\n')) expect(line.trimStart().startsWith('::')).toBe(false);
+    expect(text).not.toMatch(/[\u202a-\u202e]/);
+  });
+
   it('escapes terminal control bytes that come from disk', () => {
     const evil = alive('\x1b[2Jevil', '1.0.0\x07', 'node_modules/evil');
     const text = formatReport(result([evil]), { style: createStyle(true) });
@@ -290,6 +303,7 @@ class VirtualTerminal {
         const [, arg, cmd] = csi;
         if (cmd === 'A') this.row = Math.max(0, this.row - Number(arg || 1));
         if (cmd === 'J') (this.lines.length = this.row + 1), (this.lines[this.row] = [...(this.lines[this.row] ?? '')].slice(0, this.col).join(''));
+        if (cmd === 'K' && arg === '2') this.lines[this.row] = '';
         continue;
       }
       const line = [...(this.lines[this.row] ?? '')];

@@ -19,6 +19,8 @@ export interface ReportOptions {
   width?: number;
   /** The reader is an agent (MCP), not a shell: no rule, and no hints that name CLI flags. */
   agent?: boolean;
+  /** Quote evidence lines (diff lines, script text) under findings (default true). */
+  evidence?: boolean;
 }
 
 export interface HeaderInfo {
@@ -56,12 +58,28 @@ export const NEXT_STEP = {
   UNKNOWN: 'Some bodies could not be reanimated; run online or warm the npm cache (npm ci) and retry.',
 } as const;
 
+/** BiDi marks, embeddings, overrides and isolates, zero-width and line/paragraph separators, BOM: format characters that reorder or hide text. */
+const FORMAT_CHARS = /[\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
+
+/** Control bytes as \xNN and format characters as \uNNNN: nothing that moves the cursor, ends a line or reorders text survives. */
+export function visible(text: string): string {
+  return text
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`)
+    .replace(FORMAT_CHARS, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
 /**
- * Data from disk, the ledger or the registry can carry terminal control
- * bytes (a stray package may name itself "\x1b[2J…"). Print them escaped.
+ * Data from disk, the ledger or the registry is untrusted. Before it is
+ * printed anywhere (terminal, CI log, markdown, MCP text):
+ *  - control bytes are escaped (a stray package may name itself "\x1b[2J…"),
+ *    and so are BiDi and other format characters (Trojan-Source spoofing);
+ *  - it can never start a GitHub workflow command: a leading "::" becomes
+ *    "\::" and "##[" becomes "##\[" (the runner reads both from any log line).
  */
 export function clean(text: string): string {
-  return text.replace(/[\u0000-\u001f\u007f-\u009f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`);
+  return visible(text)
+    .replace(/^(\s*)::/, '$1\\::')
+    .replace(/##\[/g, '##\\[');
 }
 
 function plural(n: number, noun: string, many = `${noun}s`): string {
@@ -124,10 +142,10 @@ function evidence(detail: string, style: Style): string[] {
   return shown;
 }
 
-function findingLines(f: Finding, style: Style): string[] {
+function findingLines(f: Finding, style: Style, withEvidence: boolean): string[] {
   const code = f.severity === 'critical' ? style.bold(style.red(f.code)) : f.severity === 'warn' ? style.yellow(f.code) : style.dim(f.code);
   const head = `       ${severityGlyph(f.severity, style)} ${code} ${clean(f.message)}`;
-  return [head, ...(f.detail ? evidence(f.detail, style) : [])];
+  return [head, ...(f.detail && withEvidence ? evidence(f.detail, style) : [])];
 }
 
 /** Cells before an organ summary: "   ✓ " plus the organ column. */
@@ -154,7 +172,7 @@ export function formatBlock(r: PatientResult, o: ReportOptions): string {
   }
   for (const organ of r.organs) {
     lines.push(organLine(organ, o));
-    for (const f of shownFindings(organ, o.verbose)) lines.push(...findingLines(f, style));
+    for (const f of shownFindings(organ, o.verbose)) lines.push(...findingLines(f, style, o.evidence !== false));
   }
   return lines.join('\n');
 }

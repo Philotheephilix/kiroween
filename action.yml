@@ -8,7 +8,7 @@ branding:
 
 inputs:
   path:
-    description: Project directory that holds package-lock.json (or npm-shrinkwrap.json), relative to the workspace. Install its dependencies (npm ci) before this step.
+    description: Project directory that holds package-lock.json (or npm-shrinkwrap.json), relative to the workspace. Install its dependencies before this step with `npm ci --ignore-scripts`, so no install script runs before the gate; run `npm rebuild` after it passes.
     required: false
     default: "."
   offline:
@@ -48,12 +48,20 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        if ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'; then
-          echo "::error title=Dependency Guard::Node.js 22 or newer is required (found $(node --version)). Add actions/setup-node with node-version: 22 before this step."
+        # An install script that ran in an earlier step can export NODE_OPTIONS
+        # (--require=<hook>), NODE_PATH or a preload library through $GITHUB_ENV.
+        # Everything here runs without them, with Node.js resolved to one absolute path.
+        NODE="$(command -v node)"
+        case "$NODE" in
+          "${GITHUB_WORKSPACE:-/nonexistent}"/*) echo "::error title=Dependency Guard::Node.js resolves to $NODE, inside the workspace under examination. Put actions/setup-node before this step and do not let install scripts change PATH."; exit 2 ;;
+        esac
+        clean() { env -u NODE_OPTIONS -u NODE_PATH -u NODE_EXTRA_CA_CERTS -u NODE_REPL_EXTERNAL_MODULE -u LD_PRELOAD -u LD_LIBRARY_PATH -u DYLD_INSERT_LIBRARIES "$@"; }
+        if ! clean "$NODE" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'; then
+          echo "::error title=Dependency Guard::Node.js 22 or newer is required (found $(clean "$NODE" --version)). Add actions/setup-node with node-version: 22 before this step."
           exit 2
         fi
-        npm ci --prefix "$GITHUB_ACTION_PATH/cli" --no-audit --no-fund --ignore-scripts
-        npm run build --prefix "$GITHUB_ACTION_PATH/cli"
+        clean npm ci --prefix "$GITHUB_ACTION_PATH/cli" --no-audit --no-fund --ignore-scripts
+        clean npm run build --prefix "$GITHUB_ACTION_PATH/cli"
 
     - name: Autopsy of node_modules
       id: autopsy
@@ -65,6 +73,12 @@ runs:
         INPUT_ARGS: ${{ inputs.args }}
       run: |
         set -euo pipefail
+        # See the build step: no NODE_OPTIONS, NODE_PATH or preload library from $GITHUB_ENV.
+        NODE="$(command -v node)"
+        case "$NODE" in
+          "${GITHUB_WORKSPACE:-/nonexistent}"/*) echo "::error title=Dependency Guard::Node.js resolves to $NODE, inside the workspace under examination."; exit 2 ;;
+        esac
+        clean() { env -u NODE_OPTIONS -u NODE_PATH -u NODE_EXTRA_CA_CERTS -u NODE_REPL_EXTERNAL_MODULE -u LD_PRELOAD -u LD_LIBRARY_PATH -u DYLD_INSERT_LIBRARIES "$@"; }
         set -- scan "$INPUT_PATH"
         case "$INPUT_OFFLINE" in
           true | True | TRUE) set -- "$@" --offline ;;
@@ -84,11 +98,11 @@ runs:
         report="${RUNNER_TEMP:-$(mktemp -d)}/dependency-guard-report.json"
         rm -f "$report"
         set +e
-        node "$GITHUB_ACTION_PATH/cli/dist/cli.js" "$@" --report "$report"
+        clean "$NODE" "$GITHUB_ACTION_PATH/cli/dist/cli.js" "$@" --report "$report"
         code=$?
         set -e
         # Outputs for later steps; the exit code still decides the job.
-        node -e '
+        clean "$NODE" -e '
           const fs = require("node:fs");
           const file = process.argv[1];
           let lines = ["verdict=ERROR", "monster=", "alive=", "unknown=", "report="];

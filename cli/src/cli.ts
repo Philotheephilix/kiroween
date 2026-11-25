@@ -1,10 +1,11 @@
 #!/usr/bin/env node
+import { randomBytes } from 'node:crypto';
 import { appendFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { checkCacheDir, emptyScanError, GateError, gateResult, locateProject, onlyError } from './gate.js';
-import type { ProjectLocation } from './gate.js';
+import { checkCacheDir, checkLauncher, currentLauncher, emptyScanError, GateError, gateResult, locateProject, onlyError } from './gate.js';
+import type { Launcher, ProjectLocation } from './gate.js';
 import { LedgerError } from './lockfile.js';
 import { startMcpServer } from './mcp.js';
 import { colorEnabled, createStyle } from './render/ansi.js';
@@ -42,6 +43,21 @@ export interface CliIo {
   scan?: (opts: ScanOptions) => Promise<ScanResult>;
   /** Replaces the project lookup (tests whose scan is scripted). */
   locate?: (dir: string) => ProjectLocation;
+  /** Who is running (default: this process). */
+  launcher?: Launcher;
+}
+
+
+/**
+ * JSON for stdout and --report. Valid JSON that parses to the same value,
+ * but C1, BiDi and line-separator characters are \u-escaped (a terminal or a
+ * log viewer never sees them raw) and "##[" is written "##\u005b", so the
+ * Actions runner's legacy "##[command]" parser cannot fire on a package name.
+ */
+export function safeJson(value: unknown): string {
+  return JSON.stringify(value, null, 2)
+    .replace(/[\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+    .replace(/##\[/g, '##\\u005b');
 }
 
 export const USAGE = `Usage: depguard [scan] [dir] [options]
@@ -256,6 +272,7 @@ async function runScan(args: CliArgs, io: CliIo): Promise<number> {
   const style = createStyle(args.color ?? colorEnabled(io.stdout, undefined, io.env));
   const report: ReportOptions = { style, all: args.all, verbose: args.verbose };
   const located = (io.locate ?? locateProject)(path.resolve(cwd, args.dir));
+  checkLauncher(located.dir, io.launcher ?? currentLauncher(io.env));
   if (located.requested !== undefined) io.stderr.write(`depguard: no lockfile in ${located.requested}; scanning the project at ${located.dir}\n`);
   const options: ScanOptions = { dir: located.dir, offline: args.offline, strict: args.strict };
   if (args.only.length > 0) options.only = args.only;
@@ -268,6 +285,32 @@ async function runScan(args: CliArgs, io: CliIo): Promise<number> {
   const run = io.scan ?? scan;
   const live = wantsLiveView(io, args);
 
+  // DG-SEC-03: in Actions, nothing the report quotes may act as a workflow
+  // command. Report text is printed between ::stop-commands::<token> and
+  // ::<token>::, with an unguessable token; only the annotations follow.
+  const github = io.env['GITHUB_ACTIONS'] === 'true' && !args.json;
+  const token = github ? randomBytes(16).toString('hex') : '';
+  if (github) io.stdout.write(`::stop-commands::${token}\n`);
+  let result: ScanResult;
+  try {
+    result = await examine(args, io, options, report, live, run, cwd);
+  } finally {
+    if (github) io.stdout.write(`::${token}::\n`);
+  }
+  reportGithub(result, io, args);
+  return exitCodeFor(result.verdict);
+}
+
+/** The scan, the gate and everything printed about it (but not the annotations). */
+async function examine(
+  args: CliArgs,
+  io: CliIo,
+  options: ScanOptions,
+  report: ReportOptions,
+  live: boolean,
+  run: (opts: ScanOptions) => Promise<ScanResult>,
+  cwd: string,
+): Promise<ScanResult> {
   let scanned: ScanResult;
   if (live) {
     const width = io.stdout.columns !== undefined && io.stdout.columns > 0 ? io.stdout.columns : undefined;
@@ -292,13 +335,13 @@ async function runScan(args: CliArgs, io: CliIo): Promise<number> {
   if (args.report !== undefined) {
     const file = path.resolve(cwd, args.report);
     try {
-      writeFileSync(file, `${JSON.stringify(result, null, 2)}\n`);
+      writeFileSync(file, `${safeJson(result)}\n`);
     } catch (error) {
       throw new GateError(`could not write the --report file ${file}: ${(error as Error).message}`);
     }
   }
   if (args.json) {
-    io.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    io.stdout.write(`${safeJson(result)}\n`);
   } else if (live && result.patients.length > 0) {
     const tail = formatTail(result, report);
     io.stdout.write(`${tail === '' ? '' : `${tail}\n\n`}${formatVerdict(result, report)}\n`);
@@ -306,8 +349,7 @@ async function runScan(args: CliArgs, io: CliIo): Promise<number> {
     // The live view prints nothing for an empty scan, so it gets the whole report.
     io.stdout.write(formatReport(result, report));
   }
-  reportGithub(result, io, args);
-  return exitCodeFor(result.verdict);
+  return result;
 }
 
 /** One line on stderr (and one annotation in GitHub Actions) for an exit-2 failure. */

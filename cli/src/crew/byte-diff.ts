@@ -142,9 +142,16 @@ interface DonorMatch {
   file: string;
 }
 
+/** Longest dependency spec read as a pinned version; semver caps a version at 256 characters. */
+const SPEC_MAX = 256;
+
 /** "1.2.3", "=1.2.3" or "v1.2.3": the one version an exact dependency spec allows. */
-function pinnedVersion(spec: string): string | undefined {
-  return /^\s*=?\s*v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)\s*$/.exec(spec)?.[1];
+export function pinnedVersion(spec: string): string | undefined {
+  // Trim first and match without leading or trailing \s*: "\s*=?\s*" and "\s*$" are quadratic
+  // on long whitespace runs (DG-SEC-09); the length cap bounds the rest.
+  const text = spec.trim();
+  if (text.length > SPEC_MAX) return undefined;
+  return /^(?:=\s*)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$/.exec(text)?.[1];
 }
 
 const HOST_PLATFORM: Record<string, readonly string[]> = {

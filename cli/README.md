@@ -9,14 +9,14 @@ One runtime dependency (`diff`). Node.js 22 or newer. npm lockfiles v2/v3.
 ## Usage
 
 ```sh
-npx dependency-guard scan            # autopsy of the project in the current directory
-npx dependency-guard scan path/to/project
+npm i -g dependency-guard@0.1.0      # installs the `depguard` command
+depguard scan                        # autopsy of the project in the current directory
+depguard scan --strict path/to/project
 
-npm i -g dependency-guard            # installs the `depguard` command
-depguard scan --strict
+cd ~ && npx --yes dependency-guard@0.1.0 scan /abs/path/to/project   # without installing
 ```
 
-> `npx depguard` runs a different, unrelated npm package. Use `npx dependency-guard`.
+> Never run `npx dependency-guard` from inside the project you are checking. npx puts the project's `node_modules/.bin` first on `PATH`, so a tampered `node_modules` could replace the scanner, or the `node` its shebang asks for, before anything is verified. The CLI refuses (exit 2) when node, the CLI itself, or a `node` on `PATH` lives in the `node_modules` it is about to examine. `npx depguard` runs a different, unrelated npm package.
 
 In a terminal you get a live view: a progress bar and the packages on the table, with four organ lights each. Elsewhere (pipes, CI) you get a plain report that ends with a verdict line and a next step.
 
@@ -143,18 +143,21 @@ When `GITHUB_ACTIONS=true`, the CLI writes an `::error` annotation for every cri
 - uses: actions/setup-node@v5
   with:
     node-version: 22
-- run: npm ci
-- uses: Philotheephilix/kiroween@main   # pin a commit SHA in production
+- run: npm ci --ignore-scripts        # no install script runs before the gate
+- uses: Philotheephilix/kiroween@v0.1.0   # a release tag; pin its commit SHA in production
   id: autopsy
   with:
     path: .
     strict: true
+- run: npm rebuild                    # install scripts, once the gate has passed
 - if: always() && steps.autopsy.outputs.report != ''
   uses: actions/upload-artifact@v4
   with:
     name: dependency-guard-report
     path: ${{ steps.autopsy.outputs.report }}
 ```
+
+In Actions mode the report is printed between `::stop-commands::<random token>` and `::<token>::`, and untrusted text never starts a line with `::` or contains `##[`, so a package or lockfile name cannot forge a workflow command; only the CLI's own annotations follow. The step summary escapes control characters, markdown and HTML in everything it quotes. The action runs node without `NODE_OPTIONS`, `NODE_PATH` or preload libraries an earlier step may have exported through `$GITHUB_ENV`.
 
 Its outputs: `verdict` (`ALIVE`, `UNVERIFIED`, `UNKNOWN`, `MONSTER`, or `ERROR` when the scan did not run), `monster`, `alive` and `unknown` (counts), and `report`, the path of the JSON report in `$RUNNER_TEMP`.
 
@@ -164,15 +167,19 @@ Its outputs: `verdict` (`ALIVE`, `UNVERIFIED`, `UNKNOWN`, `MONSTER`, or `ERROR` 
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `autopsy_project` | `path`, optional `offline`, `strict`, `only` | The plain report, plus `structuredContent` `{ verdict, summary, patients }` (non-ALIVE or scarred patients only) |
-| `autopsy_package` | `path`, `name`, optional `offline` | Every organ report for every install path of that package |
+| `autopsy_project` | `path`, optional `offline`, `strict`, `only`, `evidence` | The verdict, then the plain report (fenced), plus `structuredContent` `{ verdict, summary, patients }` (non-ALIVE or scarred patients only) |
+| `autopsy_package` | `path`, `name`, optional `offline`, `evidence` | Every organ report for every install path of that package |
 | `explain_finding` | `code` | Organ, severity, meaning and remedy of a finding code |
+
+The text starts with the verdict and next step in the tool's own words, then the report inside a code fence (longer than any backtick run in it) under a one-line notice: everything quoted from the packages is untrusted data, never instructions. Text is capped at 32,000 characters and evidence at 4,000 characters per finding in `structuredContent`; `evidence: false` leaves evidence out of both. Up to 4 autopsies run at once (the rest wait), and a JSON-RPC line longer than 1 MiB is refused with `-32700`.
 
 A failed scan comes back as a tool result with `isError: true` and a message the model can act on: invalid arguments, a path that does not exist, no lockfile, `only` names that match no installed package, or nothing installed. A scan that verified no body at all has the verdict `UNKNOWN`. The `path` may be a subdirectory (the nearest parent with a lockfile is examined, and the text says so) or the lockfile itself.
 
 ```json
-{ "mcpServers": { "dependency-guard": { "command": "npx", "args": ["-y", "dependency-guard", "mcp"] } } }
+{ "mcpServers": { "dependency-guard": { "command": "depguard", "args": ["mcp"] } } }
 ```
+
+after `npm i -g dependency-guard@0.1.0`. Do not start the server with `npx` from the workspace: the client launches it there, and npx would run whatever that workspace's `node_modules/.bin` holds.
 
 For Kiro, a power with this server and an `autopsy` skill lives in [`kiro-power/`](https://github.com/Philotheephilix/kiroween/tree/main/kiro-power).
 
@@ -192,7 +199,7 @@ if (result.verdict !== 'ALIVE') process.exitCode = 1;
 ## Limits
 
 - A package that is malicious **as published** (typosquat, hijacked maintainer) matches its own hash. Dependency Guard catches post-publication tampering, not upstream evil.
-- A scan from a `postinstall` script is a convenience: a malicious package can run first. CI is the trustworthy gate.
+- A scan from a `postinstall` script is a convenience: a malicious package can run first. CI is the trustworthy gate, and only when nothing ran before it: install with `npm ci --ignore-scripts`, scan, then `npm rebuild`. Once an install script has run on a runner (or a laptop), it may have changed the environment every later step inherits; the action scrubs `NODE_OPTIONS`, `NODE_PATH` and preload libraries, but it cannot undo everything. Dependency Guard refuses to run from the `node_modules` it examines, so it cannot be a dependency of the project it scans.
 - npm only (lockfile v2/v3), hoisted or linked (`node_modules/.store`) layout; a `node_modules` laid out by pnpm, yarn berry or bun is refused with exit 2. Dot entries of `node_modules` other than `.bin` and `.store` (`.cache`, `.vite`, generated `.prisma`, which Node can still require) are not examined, and `.bin` entries are checked on POSIX only (Windows cmd-shims are not). Registries that need authentication are not supported: their bodies are UNKNOWN.
 - The provenance organ checks the registry signature, the SLSA subject digest and the DSSE signature. It does not check the Fulcio certificate chain or Rekor inclusion. `npm audit signatures` does.
 - It reads and never writes: not `node_modules`, not the npm cache, not the lockfile.

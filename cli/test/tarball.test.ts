@@ -1,10 +1,14 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { lstat, readdir, readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { x as untar } from 'tar';
 import { describe, expect, it } from 'vitest';
 import { cachePathFor, defaultCacheDir } from '../src/cache.js';
 import { parseSri } from '../src/sri.js';
-import { extractFile, gunzipTarball, indexTarball, normalizeEntryPath, TarballError } from '../src/tarball.js';
-import { buildTgz, fingerprintsOf, nodeTarIndex, paxRecords, rawTar, sha512Hex } from './helpers/tarballs.js';
+import { extractFile, gunzipTarball, indexTarball, InflatedTar, inflateTarball, normalizeEntryPath, TarballError } from '../src/tarball.js';
+import type { FileFingerprint } from '../src/types.js';
+import { buildTgz, fingerprintsOf, makeTempDir, nodeTarIndex, paxRecords, rawTar, removeDir, sha512Hex } from './helpers/tarballs.js';
 import type { FileTree, RawTarEntry } from './helpers/tarballs.js';
 
 /** Our index must agree with node-tar (npm's extractor) on every well-formed archive. */
@@ -195,16 +199,18 @@ describe('indexTarball safety', () => {
     const tar = rawTar([
       { name: 'package/../evil.js', body: 'e' },
       { name: 'package/a/../../evil.js', body: 'e' },
+      { name: 'package/C:../evil.js', body: 'e' },
       { name: '/etc/passwd', body: 'p' },
       { name: 'package', body: 'top-level file' },
       { name: 'package/ok.js', body: 'ok' },
     ]);
     const index = indexTarball(tar);
-    expect([...index.files.keys()]).toEqual(['ok.js']);
+    // npm strips "" (the first component) from "/etc/passwd": it lands inside the package.
+    expect([...index.files.keys()]).toEqual(['etc/passwd', 'ok.js']);
     expect(index.skipped).toEqual([
       { path: 'package/../evil.js', reason: 'unsafe-path' },
       { path: 'package/a/../../evil.js', reason: 'unsafe-path' },
-      { path: '/etc/passwd', reason: 'unsafe-path' },
+      { path: 'package/C:../evil.js', reason: 'unsafe-path' },
       { path: 'package', reason: 'empty-path' },
     ]);
   });
@@ -243,10 +249,34 @@ describe('normalizeEntryPath', () => {
     expect(normalizeEntryPath('../a.js')).toBe('a.js');
   });
 
+  it('strips absolute roots and drive letters after the first component, as node-tar does (DG-SEC-13)', () => {
+    expect(normalizeEntryPath('/abs/x')).toBe('abs/x');
+    expect(normalizeEntryPath('/package/abs2.js')).toBe('package/abs2.js');
+    expect(normalizeEntryPath('C:/x/y')).toBe('x/y');
+    expect(normalizeEntryPath('package/C:drive.js')).toBe('drive.js');
+    expect(normalizeEntryPath('package/C:\\win.js')).toBe('win.js');
+    expect(normalizeEntryPath('package//etc/x')).toBe('etc/x');
+    expect(normalizeEntryPath('package/\\\\server\\share\\y.js')).toBe('y.js');
+    expect(normalizeEntryPath('package///?/C:/r.js')).toBe('r.js');
+    expect(normalizeEntryPath('package/c:/d:/e.js')).toBe('e.js');
+    expect(normalizeEntryPath('package/a\\b.js')).toBe('a\\b.js');
+  });
+
   it('returns null for unsafe or empty paths', () => {
-    for (const raw of ['', 'package', 'package/', 'package/./', '/abs/x', 'C:/x/y', 'package/../x', 'package/a/..', 'package/a\0b', 'package/..\\..\\x']) {
-      expect(normalizeEntryPath(raw)).toBeNull();
+    const tooDeep = `package/${'d/'.repeat(1024)}f.js`;
+    for (const raw of ['', 'package', 'package/', 'package/./', '/', 'C:', 'package/C:', 'package/../x', 'package/a/..', 'package/a\0b', 'package/..\\..\\x', 'package/C:../x', tooDeep]) {
+      expect(normalizeEntryPath(raw), JSON.stringify(raw.slice(0, 40))).toBeNull();
     }
+    expect(normalizeEntryPath(`package/${'d/'.repeat(1023)}f.js`)).not.toBeNull();
+  });
+
+  it('stays linear on long runs of roots', () => {
+    const started = performance.now();
+    expect(normalizeEntryPath(`package/${'\\'.repeat(1 << 20)}x`)).toBe('x');
+    expect(normalizeEntryPath(`package/${'C:\\'.repeat(1 << 18)}x`)).toBe('x');
+    expect(normalizeEntryPath(`package/${'/'.repeat(1000)}x`)).toBe('x');
+    expect(normalizeEntryPath(`package/${'\\\\s\\h\\'.repeat(1 << 17)}x`)).toBe('x');
+    expect(performance.now() - started).toBeLessThan(2000);
   });
 });
 
@@ -280,6 +310,124 @@ describe('extractFile', () => {
     expect(extractFile(tgz, 'b/c.bin')).toEqual(Buffer.from([9, 8, 7]));
     expect(extractFile(tgz, 'missing.js')).toBeUndefined();
     expect(extractFile(tgz, 'package/a.js')).toBeUndefined();
+  });
+});
+
+/**
+ * What `npm install` really writes: node-tar's Unpack with pacote's options
+ * (strip: 1, links filtered out), into a temp dir, then fingerprinted.
+ */
+async function npmExtractedFiles(tgz: Buffer): Promise<Map<string, FileFingerprint>> {
+  const dir = await makeTempDir('depguard-untar-');
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const unpack = untar({ cwd: dir, strip: 1, filter: (_p, entry) => !/Link$/.test((entry as { type: string }).type), onwarn: () => {} });
+      unpack.on('close', () => resolve());
+      unpack.on('error', reject);
+      unpack.end(tgz);
+    });
+    const files = new Map<string, FileFingerprint>();
+    const walk = async (rel: string): Promise<void> => {
+      for (const entry of await readdir(path.join(dir, rel), { withFileTypes: true })) {
+        const child = rel ? `${rel}/${entry.name}` : entry.name;
+        const stat = await lstat(path.join(dir, child));
+        if (stat.isDirectory()) await walk(child);
+        else if (stat.isFile()) {
+          const data = await readFile(path.join(dir, child));
+          files.set(child, { sha512: sha512Hex(data), size: data.length });
+        }
+      }
+    };
+    await walk('');
+    return files;
+  } finally {
+    await removeDir(dir);
+  }
+}
+
+describe('absolute and drive-letter entries: the files npm really installs (DG-SEC-13)', () => {
+  it('agrees with node-tar Unpack (strip: 1) entry for entry', async () => {
+    const tar = rawTar([
+      { name: 'package/package.json', body: '{"name":"abs-entries","version":"1.0.0"}' },
+      { name: 'package/x.js', body: 'what a naive reader thinks is installed' },
+      { name: '/x.js', body: 'what npm installed over it' },
+      { name: '/abs.js', body: 'abs' },
+      { name: '/package/abs2.js', body: 'abs2' },
+      { name: 'package/C:drive.js', body: 'drive' },
+      { name: 'package/C:\\win.js', body: 'win' },
+      { name: 'C:/pkg/c.js', body: 'first component is a drive' },
+      { name: 'package//etc/y.js', body: 'double slash' },
+      { name: 'package/\\\\server\\share\\unc.js', body: 'unc' },
+      { name: 'package///?/C:/dev.js', body: 'device path' },
+      { name: 'package/a\\b.js', body: 'a backslash is a file name character on POSIX' },
+      { name: 'package/C:../evil.js', body: 'never extracted' },
+      { name: 'package/a\\..\\evil2.js', body: 'never extracted' },
+      { name: '../evil3.js', body: 'the first component is stripped whatever it is' },
+      { name: '../../evil4.js', body: 'never extracted' },
+    ]);
+    const ours = indexTarball(tar);
+    expect(ours.files).toEqual(await npmExtractedFiles(tar));
+    expect(ours.files.get('x.js')).toEqual(fp('what npm installed over it'));
+    expect(ours.files.has('evil3.js')).toBe(true);
+    expect(ours.skipped.map((s) => s.path)).toEqual(['package/C:../evil.js', 'package/a\\..\\evil2.js', '../../evil4.js']);
+  });
+
+  it('agrees with node-tar Unpack on every well-formed archive too', async () => {
+    const tgz = await buildTgz({ 'package.json': '{}', 'lib/a.js': 'a', [`deep/${'n'.repeat(120)}.js`]: 'pax' });
+    expect(indexTarball(tgz).files).toEqual(await npmExtractedFiles(tgz));
+  });
+});
+
+describe('inflation: once, and within hard caps (DG-SEC-07)', () => {
+  const zeros = (bytes: number) => rawTar([{ name: 'package/package.json', body: '{}' }, { name: 'package/zeros.bin', body: Buffer.alloc(bytes) }]);
+
+  it('never inflates twice: gzip(gzip(tar)) is not a tar archive npm can extract', () => {
+    const nested = gzipSync(gzipSync(zeros(1024)));
+    expect(() => indexTarball(nested)).toThrow(/itself gzip data/);
+    const once = inflateTarball(nested);
+    expect(() => indexTarball(once)).toThrow(TarballError);
+    expect(() => extractFile(once, 'zeros.bin')).toThrow(TarballError);
+  });
+
+  it('reads an InflatedTar as is and agrees with reading the raw bytes', () => {
+    const tgz = gzipSync(zeros(5000));
+    const inflated = inflateTarball(tgz);
+    expect(inflated).toBeInstanceOf(InflatedTar);
+    expect(inflated.bytes).toEqual(gunzipTarball(tgz));
+    expect(indexTarball(inflated).files).toEqual(indexTarball(tgz).files);
+    expect(extractFile(inflated, 'zeros.bin')).toEqual(Buffer.alloc(5000));
+  });
+
+  it('inflates an honest archive into one buffer of exactly the size its trailer declares', () => {
+    const tar = zeros(3 * 1024 * 1024);
+    const out = gunzipTarball(gzipSync(tar));
+    expect(out).toEqual(tar);
+    expect(out.buffer.byteLength).toBeLessThanOrEqual(tar.length + 1);
+    expect(gunzipTarball(gzipSync(tar), { inflatedSize: tar.length })).toEqual(tar);
+  });
+
+  it('refuses a bomb from its gzip trailer before inflating it', () => {
+    const bomb = gzipSync(zeros(64 * 1024 * 1024), { level: 9 });
+    expect(bomb.length).toBeLessThan(200 * 1024);
+    expect(() => gunzipTarball(bomb, { maxInflatedBytes: 16 * 1024 * 1024 })).toThrow(/declares \d+ inflated bytes.*16777216-byte \(16 MiB\) inflated-size limit/);
+    expect(() => indexTarball(bomb, { maxInflatedBytes: 16 * 1024 * 1024 })).toThrow(TarballError);
+  });
+
+  it('caps streams whose trailer understates them (several gzip members), and still reads them as npm does', () => {
+    const tar = zeros(4 * 1024 * 1024);
+    const head = tar.subarray(0, tar.length - 1024);
+    const multi = Buffer.concat([gzipSync(head), gzipSync(tar.subarray(head.length))]);
+    expect(multi.readUInt32LE(multi.length - 4)).toBe(1024);
+    expect(gunzipTarball(multi)).toEqual(tar);
+    expect(indexTarball(multi).files).toEqual(indexTarball(tar).files);
+    expect(() => gunzipTarball(multi, { maxInflatedBytes: 1024 * 1024 })).toThrow(/inflates to more than 1048576 bytes/);
+  });
+
+  it('caps uncompressed input and single entries', () => {
+    const tar = zeros(4096);
+    expect(() => indexTarball(tar, { maxInflatedBytes: 1024 })).toThrow(/uncompressed tar/);
+    expect(() => indexTarball(tar, { maxEntryBytes: 4095 })).toThrow(/declares 4096 bytes, above the 4095-byte .* per-entry limit/);
+    expect(indexTarball(tar, { maxEntryBytes: 4096 }).files.get('zeros.bin')?.size).toBe(4096);
   });
 });
 

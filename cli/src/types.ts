@@ -149,6 +149,13 @@ export interface Patient {
    * without the flag, so the crew examines an ordinary registry package.
    */
   forgedBundle?: boolean;
+  /**
+   * The ledger marks this entry `link: true` yet records a registry tarball
+   * (an http(s) `resolved`) or an integrity for it, which npm never writes,
+   * and a real folder sits there. `ledger` then holds a copy of the entry
+   * without the flag, so the crew examines an ordinary registry package.
+   */
+  forgedLink?: boolean;
 }
 
 export type AnomalyKind =
@@ -231,6 +238,12 @@ export interface ExamContext {
    */
   body?: Body;
   reanimationError?: ReanimationFailure;
+  /**
+   * Set when the version the installed package.json claims (it differs from the
+   * ledger's) could not be reanimated: `body` is then the ledger-pinned body
+   * instead, and this says why the claimed version failed.
+   */
+  claimFailure?: ReanimationFailure;
   /** null when running --offline. */
   registry: RegistryClient | null;
   /** Absolute project root. */

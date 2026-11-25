@@ -75,12 +75,13 @@ export function lineDiffExcerpt(before: string, after: string, maxLines?: number
 | `STRAY_PACKAGE` | graph-drift | warn | On disk, not in ledger |
 | `PACKAGE_DIR_SYMLINK` | graph-drift | critical | Package folder is a symlink the ledger does not record (and not a linked-strategy store link), or a scope / own node_modules / .bin folder is a symlink |
 | `LINK_RETARGETED` | graph-drift | critical | A recorded link points elsewhere than recorded, or a real folder sits where the ledger records a link |
+| `LINK_FORGED` | graph-drift | critical | Real folder at a ledger entry marked `link: true` that also records an http(s) `resolved` or an integrity (npm never writes that); examined as a registry package |
 | `LOOSE_FILE` | graph-drift | critical | Regular file / FIFO / socket / device directly in a node_modules or scope folder: hijacks `require('x')` |
 | `UNLISTED_DIRECTORY` | graph-drift | critical | Folder without package.json, not in the ledger, holding files Node loads (index.js) |
 | `BIN_LINK_HIJACKED` | graph-drift | critical | node_modules/.bin entry is not a link to the file its package declares as that bin (POSIX) |
 | `SHADOW_MODULE` | graph-drift | critical | node_modules folder inside a package's own files holds entries the true body does not |
 | `IDENTITY_SWAP` | graph-drift | critical | Installed name ≠ ledger name |
-| `VERSION_DRIFT` | graph-drift | warn | Installed version ≠ ledger version |
+| `VERSION_DRIFT` | graph-drift | warn | Installed version ≠ ledger version (body: the claimed version, else the ledger-pinned one) |
 | `INTEGRITY_AMBIGUOUS` | graph-drift | critical | Ledger integrity lists several digests of one algorithm (decoy hash) |
 | `NO_INTEGRITY_RECORDED` | graph-drift | warn | Ledger entry lacks integrity |
 | `NON_REGISTRY_SOURCE` | graph-drift | info | git/file/link dependency |
@@ -116,8 +117,8 @@ Identity is `body ?? patient` name@version. Ledger integrity is compared only wh
 Pure comparison of `patient.ledger` against `patient.installed.manifest` and the ledger flags. Always examines (never abstains).
 - Census anomalies (`patient.anomaly`, set by the orchestrator from `disk.ts surveyNodeModules` → `census.ts planCensus`): one critical finding per anomaly kind (`LOOSE_FILE`, `UNLISTED_DIRECTORY`, `PACKAGE_DIR_SYMLINK`, `LINK_RETARGETED`, `BIN_LINK_HIJACKED`); no disk access in the organ.
 - `patient.forgedBundle` → `BUNDLE_FORGED` (the ledger copy it sees has no `inBundle`, so `NO_INTEGRITY_RECORDED` applies too).
-- A patient whose ledger entry is a `link` exists only when a real folder sits there → `LINK_RETARGETED`.
-- Installed paths under a `node_modules` folder inside the package (any segment but the first, not followed by a dot entry): links and special files always, regular files when the true body lacks them → `SHADOW_MODULE`, one finding per folder. Exception: with a published install script, regular files under a `node_modules` folder whose parent folder the true body lacks (node-gyp's `build/node_modules/node-addon-api/*.mk`) are no shadow, since only grown code resolves through it; byte-diff reports them as `FILE_GROWN`.
+- A patient whose ledger entry is a `link` exists only when a real folder sits there → `LINK_RETARGETED`. When that entry also records an http(s) `resolved` or an integrity (npm writes link entries with a relative `resolved` only), the census strips the flag and sets `patient.forgedLink` → `LINK_FORGED`, and the crew examines the registry package it is (byte-diff against the recorded integrity). A link entry is trusted only when its path is a symbolic link (census checks the target) or absent.
+- Installed paths under a `node_modules` folder inside the package (any segment but the first, not followed by a dot entry): links and special files always, regular files when the true body lacks them → `SHADOW_MODULE`, one finding per folder. Exception: with a published install script, a `node_modules` folder whose parent folder the true body lacks (node-gyp's `build/node_modules/node-addon-api/*.target.mk`) is no shadow when every entry in it is a regular build-tool file inside a subfolder: `Makefile`, `config.gypi`, or `.mk`, `.Makefile`, `.gypi`, `.d`, `.o`, `.a`, `.node`, `.stamp`, `.lib`, `.obj`, `.pdb`, `.exp`, `.ilk`, `.iobj`, `.ipdb`, `.tlog`, `.lastbuildstate`, `.recipe`, `.log`, `.rsp`; never a `package.json` or an `index.*`, and nothing directly in the folder. Rationale: Node searches `<dir>/node_modules` only for `require()` calls made from files under `<dir>`; when the true body has no `<dir>`, every file there was grown (byte-diff weighs each as `FILE_GROWN`), so no verified code resolves through it. A folder that could answer a bare `require('x')` (a `package.json`, an `index.*`, a file directly in it) stays `SHADOW_MODULE`, since grown code under `build/` (byte-diff's `FILE_GROWN`) is then all that stands between it and a planted module.
 
 ## Correctness properties
 Implemented in `cli/test/properties/crew.prop.test.ts` and `verdict.prop.test.ts`. Each test names itself `Feature: autopsy-crew, Property N`.

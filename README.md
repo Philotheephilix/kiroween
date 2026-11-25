@@ -14,7 +14,7 @@ Dependency Guard rebuilds every installed package from its published sources (th
 |---|---|
 | **Problem** | Your lockfile verifies the download. Nothing verifies what is on your disk now. |
 | **What it does** | Rebuilds each installed npm package from its verified published tarball and compares it with `node_modules`: four examiners vote ALIVE, MONSTER or UNKNOWN; a MONSTER exits 1. |
-| **Try it** | `npx dependency-guard scan` in a project with a `package-lock.json`, or the [tamper demo](#30-second-demo) from a clone. |
+| **Try it** | `npm i -g dependency-guard@0.1.0`, then `depguard scan` in a project with a `package-lock.json` (never `npx` from inside the project: [why](#install)), or the [tamper demo](#30-second-demo) from a clone. |
 | **Runs in** | A terminal, CI (a GitHub Action), any MCP client, and Kiro (MCP settings and a Kiro power). |
 | **Frankenstein fit** | It stitches dead sources into a true body, and the tool is itself stitched from parts never meant to meet ([below](#why-it-is-a-frankenstein)). |
 | **Built with Kiro** | Five specs (EARS requirements, designs with numbered correctness properties, tasks), steering, hooks, custom agents, MCP settings and a power ([how](#how-kiro-is-used)). |
@@ -27,7 +27,7 @@ The product is the theme. Dependency Guard stitches a true body together from de
 ## 30-second demo
 
 ```sh
-npx dependency-guard scan          # in any project with a package-lock.json
+npm i -g dependency-guard@0.1.0 && depguard scan    # in any project with a package-lock.json
 ```
 
 The tamper demo, from a clone. It runs a clean install, then appends one line to `node_modules/is-odd/index.js` and scans again:
@@ -86,9 +86,11 @@ Patch-package patches and esbuild's binary hard-link are recognised and reported
 Node.js 22 or newer.
 
 ```sh
-npx dependency-guard scan        # run without installing
-npm i -g dependency-guard        # then: depguard scan
+npm i -g dependency-guard@0.1.0                                      # then, in a project: depguard scan
+cd ~ && npx --yes dependency-guard@0.1.0 scan /abs/path/to/project   # without installing
 ```
+
+> Never run `npx dependency-guard` from inside the project you are checking. npx puts that project's `node_modules/.bin` first on `PATH`, so a tampered `node_modules` could replace the scanner, or the `node` its shebang asks for, before a single byte is verified. Run it from a neutral directory with an absolute path, or install it globally. Dependency Guard refuses (exit 2) when it sees that node, itself, or a `node` on `PATH` lives in the `node_modules` it is about to examine.
 
 The project site also serves the packed tarball, with its version, size and sha512 SRI: `npm i -g https://philotheephilix.github.io/kiroween/downloads/dependency-guard-latest.tgz`.
 
@@ -105,7 +107,7 @@ depguard scan [dir]       # autopsy of dir (default: .)
   --all --verbose         # list every ALIVE body; show info findings
 ```
 
-Exit codes: `0` ALIVE · `1` MONSTER · `2` error · `3` UNKNOWN under `--strict`. More in [`cli/README.md`](cli/README.md).
+Exit codes: `0` no MONSTER (`? UNVERIFIED` when some bodies are UNKNOWN) · `1` MONSTER · `2` error · `3` UNKNOWN (under `--strict`, or when nothing could be verified). More in [`cli/README.md`](cli/README.md).
 
 ## CI: GitHub Action
 
@@ -114,27 +116,29 @@ Exit codes: `0` ALIVE · `1` MONSTER · `2` error · `3` UNKNOWN under `--strict
 - uses: actions/setup-node@v5
   with:
     node-version: 22
-- run: npm ci
-- uses: Philotheephilix/kiroween@main   # pin a commit SHA in production
+- run: npm ci --ignore-scripts     # no install script runs before the gate
+- uses: Philotheephilix/kiroween@v0.1.0   # a release tag; pin its commit SHA in production
   with:
     path: .          # directory with package-lock.json
     strict: true     # also fail on UNKNOWN
     # offline: true  # npm cache only
     # args: --only lodash
+- run: npm rebuild                 # install scripts, only once the gate has passed
 ```
 
-The action builds the CLI from its own source, fails the job on a MONSTER, writes `::error` annotations for critical findings and adds an autopsy table to the job summary. Inputs reach the script through `env`, never through `${{ }}` interpolation.
+The action builds the CLI from its own source, fails the job on a MONSTER, writes `::error` annotations for critical findings and adds an autopsy table to the job summary. Inputs reach the script through `env`, never through `${{ }}` interpolation, and node runs without `NODE_OPTIONS`, `NODE_PATH` or preload libraries that an earlier step may have exported. Install with `--ignore-scripts` before the gate: once an install script has run on a runner, no later step on that runner can be fully trusted, this one included.
 
 ## MCP and Kiro
 
 `depguard mcp` serves the autopsy over the Model Context Protocol (stdio). It has three read-only tools: `autopsy_project`, `autopsy_package` and `explain_finding`.
 
 - **In this repository**, Kiro picks up [`.kiro/settings/mcp.json`](.kiro/settings/mcp.json), which runs `node cli/dist/cli.js mcp`. Build the CLI first.
-- **In any project**, install the Kiro power in [`kiro-power/`](kiro-power). Open the Powers panel, choose **Add Custom Power**, then **Import power from a repository URL** with `https://github.com/Philotheephilix/kiroween/tree/main/kiro-power`, or **Import power from a folder**. The power adds the MCP server (`npx -y dependency-guard mcp`) and an `autopsy` skill.
+- **In any project**, install the Kiro power in [`kiro-power/`](kiro-power). Open the Powers panel, choose **Add Custom Power**, then **Import power from a repository URL** with `https://github.com/Philotheephilix/kiroween/tree/main/kiro-power`, or **Import power from a folder**. The power adds the MCP server (`depguard mcp`: install it first with `npm i -g dependency-guard@0.1.0`) and an `autopsy` skill.
 - **Other MCP clients:**
   ```json
-  { "mcpServers": { "dependency-guard": { "command": "npx", "args": ["-y", "dependency-guard", "mcp"] } } }
+  { "mcpServers": { "dependency-guard": { "command": "depguard", "args": ["mcp"] } } }
   ```
+  after `npm i -g dependency-guard@0.1.0`. Do not launch it with `npx` from the workspace: the client starts it there, and npx would run whatever that workspace's `node_modules/.bin` holds.
 
 ## Finding codes
 
@@ -200,8 +204,8 @@ Built spec-first: the five specs and the steering were committed before the engi
 | **4 steering files** in [`.kiro/steering/`](.kiro/steering) | `product.md` (vocabulary, verdict rules, honest limits), `tech.md`, `structure.md` (always included) and `crew-organs.md` (included only for files under `cli/src/crew/`, the crew's tests and `cli/src/verdict.ts`). | Nothing to do: Kiro adds them to the agent's context. Edit them when a rule changes. |
 | **3 hooks** in [`.kiro/hooks/`](.kiro/hooks) | [`cli-checks-on-save`](.kiro/hooks/cli-checks-on-save.json): typecheck and offline tests when a `.ts` file under `cli/src` or `cli/test` is saved. [`autopsy-on-lockfile-save`](.kiro/hooks/autopsy-on-lockfile-save.json): an agent prompt that runs `autopsy_project` over MCP when a lockfile is saved and lists every MONSTER and UNKNOWN with its evidence. [`spec-drift-on-stop`](.kiro/hooks/spec-drift-on-stop.json): when the agent stops after editing `cli/src`, compares task checkboxes and the finding table with the code. | Each fires on its trigger once Kiro loads `.kiro/hooks/`; set `"enabled": false` to turn one off. The lockfile hook needs the MCP server below (build the CLI first). |
 | **5 custom agents** in [`.kiro/agents/`](.kiro/agents) | [`coroner`](.kiro/agents/coroner.json): runs autopsies over MCP and explains verdicts; file writes and shell are denied. One maintainer per organ ([`byte-diff`](.kiro/agents/byte-diff.json), `script-sniffer`, `provenance`, `graph-drift`): each may write only its organ source and its tests, and runs those tests at session start. Prompts are in [`prompts/`](.kiro/agents/prompts). | Start a Kiro session with one of them: ask the coroner whether `node_modules` in a path was tampered with, or ask an organ's maintainer to change what that organ flags. |
-| **MCP settings** [`.kiro/settings/mcp.json`](.kiro/settings/mcp.json) | This workspace's `dependency-guard` server, run from the local build (`node cli/dist/cli.js mcp`), with its three read-only tools auto-approved. | `npm --prefix cli ci && npm --prefix cli run build`, then the tools are available to Kiro's agent in this repo. In your own project use the npx form from [MCP and Kiro](#mcp-and-kiro). |
-| **Kiro power** [`kiro-power/`](kiro-power) | [`plugin.json`](kiro-power/plugin.json) (name and the keywords that activate it), [`mcp.json`](kiro-power/mcp.json) (`npx -y dependency-guard mcp`) and the [`autopsy` skill](kiro-power/skills/autopsy/SKILL.md) (when to run an autopsy and how to read each verdict). | Powers panel → **Add Custom Power** → import from the repository URL or from the `kiro-power/` folder, then ask whether `node_modules` has been tampered with. |
+| **MCP settings** [`.kiro/settings/mcp.json`](.kiro/settings/mcp.json) | This workspace's `dependency-guard` server, run from the local build (`node cli/dist/cli.js mcp`), with its three read-only tools auto-approved. | `npm --prefix cli ci && npm --prefix cli run build`, then the tools are available to Kiro's agent in this repo. In your own project use the global `depguard mcp` from [MCP and Kiro](#mcp-and-kiro). |
+| **Kiro power** [`kiro-power/`](kiro-power) | [`plugin.json`](kiro-power/plugin.json) (name and the keywords that activate it), [`mcp.json`](kiro-power/mcp.json) (`depguard mcp`, after `npm i -g dependency-guard@0.1.0`) and the [`autopsy` skill](kiro-power/skills/autopsy/SKILL.md) (when to run an autopsy and how to read each verdict). | Powers panel → **Add Custom Power** → import from the repository URL or from the `kiro-power/` folder, then ask whether `node_modules` has been tampered with. |
 
 ## License
 

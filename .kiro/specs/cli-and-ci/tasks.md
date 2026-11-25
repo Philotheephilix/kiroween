@@ -24,3 +24,6 @@
 - [x] 9. Field-test UX fixes: `gate.ts` (project lookup, `--cache` check, unmatched `--only`, empty install, nothing verified ⇒ UNKNOWN), UNVERIFIED label, one-line errors and GitHub `::error`, EPIPE, `--report`, action outputs, compact step summary, terminal-only truncation
   - Property tests 1, 4, 5; `test/gate.test.ts`
   - _Requirements: 1.7–1.10, 2.5–2.9, 3.1, 4.1, 4.2_
+- [x] 10. Security fixes: launcher refusal (`checkLauncher`), `clean()` for BiDi/format characters and workflow commands, `safeJson`, `::stop-commands::` window, step-summary escaping, scrubbed node environment in `action.yml`, `--ignore-scripts` in docs and dogfood, SHA-pinned actions
+  - Tests in `test/cli.test.ts`, `test/render.test.ts`, `test/github.test.ts`
+  - _Requirements: 1.11, 2.10, 4.1, 4.2_

@@ -2,8 +2,8 @@ import { readFromCache } from './cache.js';
 import { parseManifest } from './disk.js';
 import { NPM_REGISTRY, tarballUrl } from './registry.js';
 import { parseSri, shasumToSri, sriOf, strongest, verifySri } from './sri.js';
-import { extractFile, gunzipTarball, indexTarball } from './tarball.js';
-import type { TarballIndex, TarOptions } from './tarball.js';
+import { extractFile, indexTarball, inflateTarball } from './tarball.js';
+import type { InflatedTar, TarballIndex, TarOptions } from './tarball.js';
 import type { Body, FileFingerprint, LedgerEntry, ReanimationReason, RegistryClient, VersionManifest } from './types.js';
 
 /**
@@ -11,6 +11,8 @@ import type { Body, FileFingerprint, LedgerEntry, ReanimationReason, RegistryCli
  * against an integrity string: the ledger's, or (when the ledger records none
  * and we are online) the registry's for that exact name@version.
  * Order: npm cache first, then the registry. Offline means no network at all.
+ * Downloads come from the configured registry's origin only: a `resolved` (or
+ * `dist.tarball`) URL elsewhere is replaced by the registry's canonical URL.
  */
 
 export class ReanimationError extends Error {
@@ -34,6 +36,8 @@ export interface ReanimateDeps {
   cacheDir: string;
   /** null ⇒ offline: zero network requests. */
   registry: RegistryClient | null;
+  /** Refuse tarballs that inflate beyond this many bytes (default 1 GiB: tarball.ts MAX_INFLATED_BYTES). */
+  maxInflatedBytes?: number;
 }
 
 /** Every Body note about a cache entry that failed verification starts with this. */
@@ -62,6 +66,39 @@ function isHttpUrl(url: string | undefined): url is string {
 function viaConfiguredRegistry(resolved: string, registryUrl: string): string {
   const npmjs = /^https?:\/\/registry\.npmjs\.org\//i;
   return npmjs.test(resolved) ? resolved.replace(npmjs, `${registryUrl || NPM_REGISTRY}/`) : resolved;
+}
+
+function originOf(url: string): string | undefined {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Where to download name@version from. The scanner only ever requests the
+ * configured registry's origin (scheme, host, port): a URL the lockfile or a
+ * manifest names on any other host is replaced by the registry's canonical
+ * tarball URL. The integrity still pins the bytes, so nothing is lost, and a
+ * lockfile cannot point the scanner at an internal address.
+ */
+function registryDownload(
+  candidate: string | undefined,
+  registryUrl: string,
+  name: string,
+  version: string,
+  what: string,
+): { url: string; note?: string } {
+  const canonical = tarballUrl(registryUrl, name, version);
+  if (!isHttpUrl(candidate)) return { url: canonical };
+  const url = viaConfiguredRegistry(candidate, registryUrl);
+  const origin = originOf(url);
+  if (origin !== undefined && origin === originOf(registryUrl)) return { url };
+  return {
+    url: canonical,
+    note: `${what} ${candidate} is not on the configured registry ${registryUrl}; the tarball was downloaded from ${canonical} instead (the integrity pins the bytes)`,
+  };
 }
 
 function summariseSkipped(skipped: TarballIndex['skipped']): string[] {
@@ -93,7 +130,7 @@ export async function reanimate(target: ReanimateTarget, deps: ReanimateDeps): P
     notes.push(`ledger integrity "${integrity}" holds no usable sha512/384/256/1 hash; it was ignored`);
     integrity = undefined;
   }
-  let downloadUrl: string | undefined;
+  let download: { url: string; note?: string } | undefined;
   if (integrity === undefined) {
     if (!registry) {
       fail('NO_INTEGRITY', `The ledger records no integrity for ${id} and --offline forbids asking the registry which bytes are canonical.`);
@@ -111,12 +148,11 @@ export async function reanimate(target: ReanimateTarget, deps: ReanimateDeps): P
     }
     integrity = published;
     notes.push('the ledger records no integrity; the registry integrity for this exact version was used');
-    downloadUrl = isHttpUrl(manifest.dist.tarball) ? manifest.dist.tarball : tarballUrl(registry.registryUrl, name, version);
+    download = registryDownload(manifest.dist.tarball, registry.registryUrl, name, version, 'the registry manifest names the tarball URL');
   } else if (registry) {
-    downloadUrl = isHttpUrl(target.resolved)
-      ? viaConfiguredRegistry(target.resolved, registry.registryUrl)
-      : tarballUrl(registry.registryUrl, name, version);
+    download = registryDownload(target.resolved, registry.registryUrl, name, version, 'the ledger resolves this package to');
   }
+  const downloadUrl = download?.url;
 
   // 3–5. Cache first, then the registry; bytes count only once verified.
   const cached = readFromCache(deps.cacheDir, integrity);
@@ -149,17 +185,19 @@ export async function reanimate(target: ReanimateTarget, deps: ReanimateDeps): P
       fail('INTEGRITY_MISMATCH', `The tarball downloaded for ${id} from ${downloadUrl} is ${actual}, but the ledger integrity is ${integrity}${poisonedHint}.`);
     }
     source = 'registry';
+    if (download?.note) notes.push(download.note);
     if (cached.poisoned) notes.push(`${NOTE_CACHE_POISONED}; the tarball was re-downloaded and verified`);
   }
 
-  // 6. Read the verified tarball the way npm extracts it.
-  let tar: Buffer;
+  // 6. Read the verified tarball the way npm extracts it: inflated once, within the size caps.
+  const options: TarOptions = { ...AS_INSTALLED, maxInflatedBytes: deps.maxInflatedBytes };
+  let tar: InflatedTar;
   let index: TarballIndex;
   let manifestBytes: Buffer | undefined;
   try {
-    tar = gunzipTarball(tgz);
-    index = indexTarball(tar, AS_INSTALLED);
-    manifestBytes = index.files.has('package.json') ? extractFile(tar, 'package.json', AS_INSTALLED) : undefined;
+    tar = inflateTarball(tgz, options);
+    index = indexTarball(tar, options);
+    manifestBytes = index.files.has('package.json') ? extractFile(tar, 'package.json', options) : undefined;
   } catch (error) {
     fail('CORRUPT_TARBALL', `The verified tarball of ${id} could not be read: ${errorText(error)}`);
   }
@@ -168,7 +206,7 @@ export async function reanimate(target: ReanimateTarget, deps: ReanimateDeps): P
   if (!manifest) notes.push('the tarball has no readable package.json');
 
   const files = index.files;
-  const readInflated = inflatedReader(tgz, tar);
+  const readInflated = inflatedReader(tgz, tar, options);
   return {
     name,
     version,
@@ -185,16 +223,18 @@ export async function reanimate(target: ReanimateTarget, deps: ReanimateDeps): P
  * Body.read keeps only the compressed tarball alive. The inflated archive is
  * held through a WeakRef, so repeated reads (bundled packages, diffs) skip
  * re-inflating while the garbage collector may still reclaim it at any time.
+ * A re-inflation knows the exact size, so it allocates exactly once.
  */
-function inflatedReader(tgz: Buffer, inflated: Buffer): (file: string) => Buffer | undefined {
+function inflatedReader(tgz: Buffer, inflated: InflatedTar, options: TarOptions): (file: string) => Buffer | undefined {
+  const inflatedSize = inflated.bytes.length;
   let cache = new WeakRef(inflated);
   return (file) => {
     let tar = cache.deref();
     if (!tar) {
-      tar = gunzipTarball(tgz);
+      tar = inflateTarball(tgz, { ...options, inflatedSize });
       cache = new WeakRef(tar);
     }
-    return extractFile(tar, file, AS_INSTALLED);
+    return extractFile(tar, file, options);
   };
 }
 

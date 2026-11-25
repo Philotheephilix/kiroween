@@ -1,7 +1,9 @@
-import { statSync } from 'node:fs';
+import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { findLockfile, nameFromPath, readLedger } from './lockfile.js';
 import type { PatientResult, ScanResult, ScanSummary } from './types.js';
+import { VERSION } from './version.js';
 
 /**
  * What the CLI and the MCP server decide around a scan
@@ -53,6 +55,69 @@ export function locateProject(target: string): ProjectLocation {
   for (let dir = path.dirname(requested); ; dir = path.dirname(dir)) {
     if (isProject(dir)) return { dir, requested };
     if (path.dirname(dir) === dir) return { dir: requested };
+  }
+}
+
+// ───────────────────────────── who is running ─────────────────────────────
+
+function real(file: string): string {
+  try {
+    return realpathSync(file);
+  } catch {
+    return path.resolve(file);
+  }
+}
+
+function inside(file: string, dir: string): boolean {
+  const relative = path.relative(dir, file);
+  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+function executable(file: string): boolean {
+  try {
+    accessSync(file, constants.X_OK);
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export interface Launcher {
+  /** process.execPath: the node binary running us. */
+  execPath: string;
+  /** This CLI's own file. */
+  self: string;
+  /** $PATH, which `#!/usr/bin/env node` resolved. */
+  pathEnv?: string;
+}
+
+/** This process: node, this package's own files, and $PATH. */
+export function currentLauncher(env: NodeJS.ProcessEnv = process.env): Launcher {
+  return { execPath: process.execPath, self: fileURLToPath(import.meta.url), pathEnv: env['PATH'] ?? '' };
+}
+
+/**
+ * DG-SEC-01: the scanner must not come from the tree it is about to verify.
+ * `npx dependency-guard` run inside a project resolves the project's own
+ * node_modules/.bin first (for the package and for `env node`), so a
+ * tampered node_modules would run before a single byte is checked. Refuses
+ * (GateError) when node, this CLI, or a `node` on $PATH
+ * lives under `<root>/node_modules`. A hijack that already ran cannot be
+ * undone, but it is never silently trusted.
+ */
+export function checkLauncher(root: string, launcher: Launcher): void {
+  const modules = path.join(real(root), 'node_modules');
+  const advice = `run Dependency Guard from outside the project: \`npm i -g dependency-guard@${VERSION}\` then \`depguard scan ${root}\`, or \`cd ~ && npx --yes dependency-guard@${VERSION} scan ${root}\``;
+  for (const [what, file] of [
+    ['node', launcher.execPath],
+    ['Dependency Guard itself', launcher.self],
+  ] as const) {
+    if (inside(real(file), modules)) throw new GateError(`refusing to run: ${what} (${real(file)}) lives in ${modules}, the tree under examination, so a tampered node_modules could already have replaced it; ${advice}`);
+  }
+  for (const entry of (launcher.pathEnv ?? '').split(path.delimiter)) {
+    if (entry === '' || !inside(real(entry), modules)) continue;
+    const node = path.join(entry, process.platform === 'win32' ? 'node.exe' : 'node');
+    if (executable(node)) throw new GateError(`refusing to run: $PATH holds ${node}, inside ${modules}, the tree under examination, and \`env node\` may have picked it (npx and npm scripts add node_modules/.bin to $PATH); ${advice}`);
   }
 }
 

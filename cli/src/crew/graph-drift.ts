@@ -60,13 +60,22 @@ async function examineGraph(ctx: ExamContext): Promise<Examination> {
     findings.push(
       finding(ORGAN, 'VERSION_DRIFT', `installed version ${printable(installedVersion)} differs from the ledger's ${printable(ledger.version)}`, {
         file: 'package.json',
-        detail: `the body is examined against the version it claims (${printable(installedVersion)}); run npm ci to restore ${printable(ledger.version)}`,
+        detail: ctx.claimFailure
+          ? `${printable(installedVersion)} cannot be reanimated (${ctx.claimFailure.reason}: ${printable(ctx.claimFailure.message)}), so the body is examined against the ledger's ${printable(ledger.version)}; run npm ci to restore it`
+          : `the body is examined against the version it claims (${printable(installedVersion)}); run npm ci to restore ${printable(ledger.version)}`,
       }),
     );
   }
 
   const resolved = ledger.resolved;
   const remote = resolved === undefined || /^https?:\/\//i.test(resolved);
+  if (patient.forgedLink) {
+    const forged = finding(ORGAN, 'LINK_FORGED', `the ledger marks ${printable(ledger.name)}@${printable(ledger.version)} as a link, but records a registry tarball${ledger.integrity ? ' and an integrity' : ''} for ${id}`, {
+      detail: `npm writes link entries with a relative folder and nothing else; this flag would keep a real package folder from being verified. It is examined as an ordinary registry package instead.${resolved ? `\nresolved: ${printable(resolved)}` : ''}`,
+    });
+    short.set(forged, 'forged link flag in the ledger');
+    findings.push(forged);
+  }
   if (ledger.link) {
     // Recorded links that are links never become patients (census.ts checks their target).
     const folder = finding(ORGAN, 'LINK_RETARGETED', `${id} is a real folder, but the ledger records a link${resolved ? ` to ${printable(resolved)}` : ''}`, {
@@ -213,17 +222,19 @@ async function shadowModules(ctx: ExamContext): Promise<Finding[]> {
   // A node_modules folder is searched only by require() calls from files under its parent. When
   // the true body has nothing there (node-gyp's build/node_modules/node-addon-api/*.mk), no
   // verified code resolves through it, and a published install script grows such folders:
-  // byte-diff already weighs those files (FILE_GROWN), so they are no shadow.
+  // byte-diff already weighs those files (FILE_GROWN). Such a folder is no shadow when it holds
+  // only regular build-tool files; anything resolvable as a module stays a shadow.
   const grown = body && Object.keys(publishedInstallScripts(body.manifest, body.files)).length > 0 ? publishedShape(body.files) : undefined;
-  const planted = new Map<string, string[]>();
+  const planted = new Map<string, { file: string; plain: boolean }[]>();
   for (const c of candidates) {
     if (c.plain && (!body || body.files.has(c.file))) continue;
-    if (c.plain && grown && !grown.dirs.has(parentOf(c.folder))) continue;
-    planted.set(c.folder, [...(planted.get(c.folder) ?? []), c.file]);
+    planted.set(c.folder, [...(planted.get(c.folder) ?? []), c]);
   }
   const findings: Finding[] = [];
   for (const folder of [...planted.keys()].sort()) {
-    const files = (planted.get(folder) ?? []).sort();
+    const entries = planted.get(folder) ?? [];
+    if (grown && !grown.dirs.has(parentOf(folder)) && entries.every((e) => e.plain && isBuildToolOutput(e.file.slice(folder.length + 1)))) continue;
+    const files = entries.map((e) => e.file).sort();
     const parent = parentOf(folder);
     findings.push(
       finding(ORGAN, 'SHADOW_MODULE', `${printable(folder)} holds ${plural(files.length, 'entry', 'entries')} the true body does not: require() calls from ${printable(parent)}/ resolve there first`, {
@@ -233,6 +244,23 @@ async function shadowModules(ctx: ExamContext): Promise<Finding[]> {
     );
   }
   return findings;
+}
+
+/** What node-gyp (make, MSBuild) writes per target: makefiles, gyp configs, objects, archives, logs. */
+const BUILD_TOOL_EXTENSIONS = /\.(?:mk|Makefile|gypi|d|o|a|node|stamp|lib|obj|pdb|exp|ilk|iobj|ipdb|tlog|lastbuildstate|recipe|log|rsp)$/;
+const BUILD_TOOL_NAMES = new Set(['Makefile', 'config.gypi']);
+
+/**
+ * A file node-gyp writes under build/node_modules/<target>/ that no require()
+ * resolves on its own: not a package.json, not an index.* (a folder's main),
+ * not JavaScript or JSON, and no .node file directly in the node_modules folder
+ * (require('x') tries x.node there). `inFolder` is relative to that folder.
+ */
+function isBuildToolOutput(inFolder: string): boolean {
+  const segments = inFolder.split('/');
+  const base = segments[segments.length - 1] ?? '';
+  if (segments.length < 2 || base === 'package.json' || base.startsWith('index.')) return false;
+  return BUILD_TOOL_NAMES.has(base) || BUILD_TOOL_EXTENSIONS.test(base);
 }
 
 /** The first algorithm for which an SRI string lists more than one distinct digest. */

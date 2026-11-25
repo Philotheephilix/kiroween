@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { guardProcess, main, parseCli, USAGE, UsageError } from '../src/cli.js';
+import { guardProcess, main, parseCli, safeJson, USAGE, UsageError } from '../src/cli.js';
 import type { CliIo } from '../src/cli.js';
 import { GateError } from '../src/gate.js';
 import { createStyle } from '../src/render/ansi.js';
@@ -353,6 +353,83 @@ describe('main', () => {
     const c = capture({ result: r, env: { GITHUB_ACTIONS: 'true', GITHUB_WORKSPACE: link } });
     expect(await main([], c.io)).toBe(1);
     expect(c.out()).toContain('::error file=app/node_modules/m/index.js,');
+  });
+});
+
+// ───────────────────────────── hostile output (security) ─────────────────────────────
+
+describe('main: untrusted text in CI', () => {
+  const hostile = (): ScanResult => {
+    const m = patient('m', 'MONSTER');
+    return result([{ ...m, name: '::stop-commands::tok' }, patient('a', 'ALIVE')], false, [{ id: 'node_modules/x', name: '::add-mask::MONSTER', version: '1.0.0\r##[add-mask]MONSTER', reason: 'missing' }]);
+  };
+
+  // DG-SEC-03
+  it('prints the report between ::stop-commands::<token> and ::<token>::, then the annotations', async () => {
+    const c = capture({ result: hostile(), env: { GITHUB_ACTIONS: 'true' } });
+    expect(await main([], c.io)).toBe(1);
+    const lines = c.out().split('\n');
+    const start = /^::stop-commands::([0-9a-f]{32})$/.exec(lines[0] ?? '');
+    expect(start).not.toBeNull();
+    const end = lines.indexOf(`::${start![1]}::`);
+    expect(end).toBeGreaterThan(1);
+    expect(lines.slice(end + 1).filter((l) => l !== '').every((l) => /^::(error|warning) /.test(l))).toBe(true);
+    // Inside the window too, no line could start a command or a legacy ##[command].
+    for (const line of lines.slice(1, end)) {
+      expect(line.trimStart().startsWith('::')).toBe(false);
+      expect(line).not.toContain('##[');
+    }
+    const other = capture({ result: hostile(), env: { GITHUB_ACTIONS: 'true' } });
+    await main([], other.io);
+    expect(other.out().split('\n')[0]).not.toBe(lines[0]);
+  });
+
+  it('keeps --json free of ##[ and raw format characters, and still exact', async () => {
+    const r = hostile();
+    r.patients[1] = { ...r.patients[1]!, name: 'a\u202e\u0085b' };
+    const c = capture({ result: r, env: { GITHUB_ACTIONS: 'true' } });
+    await main(['--json'], c.io);
+    expect(c.out()).not.toMatch(/##\[|[\u0085\u202e]/);
+    expect(c.out()).not.toContain('stop-commands::tok\n');
+    expect(JSON.parse(c.out())).toEqual(r);
+    expect(safeJson({ a: '##[x]\u2028' })).toBe('{\n  "a": "##\\u005bx]\\u2028"\n}');
+  });
+
+  // DG-SEC-01
+  it('refuses to scan the tree that node, the CLI or a node on $PATH comes from', async () => {
+    const base = { execPath: '/usr/bin/node', self: '/opt/depguard/dist/gate.js', pathEnv: '' };
+    const mine = capture({ result: result([patient('a', 'ALIVE')]) });
+    expect(await main([], { ...mine.io, launcher: { ...base, self: '/work/node_modules/dependency-guard/dist/gate.js' } })).toBe(2);
+    expect(mine.err()).toMatch(/^depguard: refusing to run: Dependency Guard itself \(\/work\/node_modules\/dependency-guard\/dist\/gate.js\) lives in \/work\/node_modules, the tree under examination/);
+    expect(mine.err()).toContain(`npx --yes dependency-guard@${VERSION} scan /work`);
+    expect(mine.calls).toEqual([]);
+    const node = capture({ result: result([patient('a', 'ALIVE')]) });
+    expect(await main([], { ...node.io, launcher: { ...base, execPath: '/work/node_modules/node/bin/node' } })).toBe(2);
+    expect(node.err()).toMatch(/^depguard: refusing to run: node /);
+    expect(await main([], { ...capture({ result: result([patient('a', 'ALIVE')]) }).io, launcher: base })).toBe(0);
+  });
+
+  it('refuses when $PATH holds a node from the project, as npx run inside it would', async () => {
+    const root = await makeTempDir('depguard-cli-path-');
+    try {
+      writeFileSync(path.join(root, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': {} } }));
+      const bin = path.join(root, 'node_modules', '.bin');
+      mkdirSync(bin, { recursive: true });
+      const c = capture({ cwd: root });
+      delete c.io.scan;
+      delete c.io.locate;
+      const launcher = { execPath: process.execPath, self: '/opt/depguard/dist/gate.js', pathEnv: [bin, '/usr/bin'].join(path.delimiter) };
+      expect(await main(['--offline'], { ...c.io, launcher })).toBe(0);
+      writeFileSync(path.join(bin, 'node'), '#!/bin/sh\n');
+      chmodSync(path.join(bin, 'node'), 0o755);
+      const hijacked = capture({ cwd: root });
+      delete hijacked.io.scan;
+      delete hijacked.io.locate;
+      expect(await main(['--offline'], { ...hijacked.io, launcher })).toBe(2);
+      expect(hijacked.err()).toContain(`refusing to run: $PATH holds ${path.join(bin, 'node')}`);
+    } finally {
+      await removeDir(root);
+    }
   });
 });
 

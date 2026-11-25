@@ -19,3 +19,6 @@ Tool results use `content: [{ type: 'text', text }]`. `checkArguments` returns a
 
 ## Interop test
 `cli/test/mcp.test.ts` spawns `node dist/cli.js mcp` and drives it with the official `@modelcontextprotocol/sdk` client (dev dependency): initialize, list tools, then call `autopsy_project` on a fixture project.
+
+Untrusted content: `agentText(head, body)` returns the verdict line and next step, the `UNTRUSTED` notice, and the report in a fence one backtick longer than the longest run inside (at least three), cut at `MAX_TEXT_CHARS`. `forAgent()` caps each finding's `detail` at `MAX_DETAIL_CHARS`, or drops it for `evidence: false`. Framing keeps the current line as a list of chunks and searches only each new chunk for `\n`; a line over `MAX_LINE_CHARS` gets one `-32700` and is skipped to its end. `createLimiter(MAX_CONCURRENT_TOOLS)` queues autopsy calls.
+
