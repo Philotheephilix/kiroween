@@ -1,6 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { MAX_TARBALL_BYTES } from './registry.js';
 import { parseSri, verifySri } from './sri.js';
 import type { Algorithm, Hash } from './sri.js';
 
@@ -41,8 +42,13 @@ export function cachePathFor(cacheDir: string, hash: Hash): string {
   return path.join(cacheDir, '_cacache', 'content-v2', hash.algorithm, hex.slice(0, 2), hex.slice(2, 4), hex.slice(4));
 }
 
-function readIfPresent(file: string): Buffer | undefined {
+/**
+ * A content file larger than any tarball the registry client would download
+ * (512 MiB) is never read into memory: no real npm tarball is near that size.
+ */
+function readIfPresent(file: string, maxBytes: number): Buffer | undefined {
   try {
+    if (statSync(file).size > maxBytes) return undefined;
     return readFileSync(file);
   } catch {
     // Missing, a directory, unreadable: none of these is content we can use.
@@ -56,11 +62,11 @@ function readIfPresent(file: string): Buffer | undefined {
  * (its strongest algorithm). `poisoned` is true when some content file existed
  * but failed that verification.
  */
-export function readFromCache(cacheDir: string, integrity: string): { data?: Buffer; poisoned: boolean } {
+export function readFromCache(cacheDir: string, integrity: string, maxBytes: number = MAX_TARBALL_BYTES): { data?: Buffer; poisoned: boolean } {
   const hashes = parseSri(integrity).sort((a, b) => ORDER.indexOf(a.algorithm) - ORDER.indexOf(b.algorithm));
   let poisoned = false;
   for (const hash of hashes) {
-    const data = readIfPresent(cachePathFor(cacheDir, hash));
+    const data = readIfPresent(cachePathFor(cacheDir, hash), maxBytes);
     if (data === undefined) continue;
     if (verifySri(data, integrity)) return { data, poisoned };
     poisoned = true;

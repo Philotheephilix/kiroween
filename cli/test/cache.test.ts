@@ -58,6 +58,13 @@ describe('readFromCache', () => {
     expect(result.data?.equals(data)).toBe(true);
   });
 
+  it('never reads a content file larger than the tarball cap into memory (DG-SEC-08)', async () => {
+    const data = Buffer.alloc(4096, 7);
+    await store(sriOf(data), data);
+    expect(readFromCache(cacheDir, sriOf(data), 4095)).toEqual({ poisoned: false });
+    expect(readFromCache(cacheDir, sriOf(data), 4096).data?.equals(data)).toBe(true);
+  });
+
   it('misses cleanly when nothing is stored', () => {
     expect(readFromCache(cacheDir, sriOf(Buffer.from('absent')))).toEqual({ poisoned: false });
     expect(readFromCache(path.join(cacheDir, 'does-not-exist'), sriOf(Buffer.from('x')))).toEqual({ poisoned: false });

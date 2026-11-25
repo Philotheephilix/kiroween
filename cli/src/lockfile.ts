@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { Ledger, LedgerEntry } from './types.js';
 
@@ -23,13 +23,67 @@ function isFile(file: string): boolean {
   }
 }
 
-/** npm-shrinkwrap.json wins over package-lock.json, as in npm. */
+/** A regular file, or a symbolic link (refused later by readLedger, never followed). */
+function isFileOrLink(file: string): boolean {
+  try {
+    const stat = lstatSync(file);
+    return stat.isFile() || stat.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** npm-shrinkwrap.json wins over package-lock.json, as in npm. A symbolic link counts as present (readLedger refuses it). */
 export function findLockfile(dir: string): string | undefined {
   for (const name of LOCKFILES) {
     const file = path.resolve(dir, name);
-    if (isFile(file)) return file;
+    if (isFileOrLink(file)) return file;
   }
   return undefined;
+}
+
+/** O_NOFOLLOW: a lockfile swapped for a link after the lstat is refused too (DG-SEC-16). */
+const LOCK_OPEN_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+
+/**
+ * The lockfile's text, read without following a symbolic link: a link could
+ * point anywhere on the machine, and a parse error would quote its first bytes.
+ */
+function readLockText(lockfilePath: string): string {
+  const name = path.basename(lockfilePath);
+  let isLink = false;
+  try {
+    isLink = lstatSync(lockfilePath).isSymbolicLink();
+  } catch {
+    // Reported by the open below.
+  }
+  const refuseLink = (): never => {
+    throw new LedgerError(`${name} is a symbolic link; Dependency Guard reads only a real lockfile in the project. Replace the link with the file itself.`);
+  };
+  if (isLink) refuseLink();
+  let fd: number;
+  try {
+    fd = openSync(lockfilePath, LOCK_OPEN_FLAGS);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ELOOP') refuseLink();
+    throw new LedgerError(`Cannot read ${lockfilePath}: ${(error as NodeJS.ErrnoException).code ?? 'unreadable'}`);
+  }
+  try {
+    if (!fstatSync(fd).isFile()) throw new LedgerError(`${name} is not a regular file.`);
+    return readFileSync(fd, 'utf8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Where JSON.parse failed, without V8's quote of the input (it could be anyone's secret). */
+function parseErrorPosition(error: unknown): string {
+  const text = (error instanceof Error ? error.message : String(error)).slice(0, 400);
+  const at = /at position (\d+)(?: \(line (\d+) column (\d+)\))?/.exec(text);
+  if (at?.[2] !== undefined && at[3] !== undefined) return `invalid JSON at line ${at[2]}, column ${at[3]}`;
+  if (at?.[1] !== undefined) return `invalid JSON at character ${at[1]}`;
+  if (/end of JSON input/i.test(text)) return 'it ends early';
+  return 'invalid JSON';
 }
 
 /**
@@ -56,6 +110,22 @@ function scopedNameAt(segments: string[], i: number): string {
   return first.startsWith('@') && second !== undefined ? `${first}/${second}` : first;
 }
 
+/**
+ * DG-SEC-10: npm writes lockfile keys as POSIX paths relative to the root. A
+ * key holding a backslash (a separator on Windows, where "..\\.." escapes the
+ * root), a colon (a drive letter or an NTFS stream) or a NUL is no path npm
+ * wrote; the ledger ignores it, so it can never steer a read outside the root.
+ */
+export function isSafeLockKey(key: string): boolean {
+  return !key.includes('\\') && !key.includes(':') && !key.includes('\0');
+}
+
+/** Is `absolute` `root` itself or inside it (path.relative, so it holds on every platform)? */
+export function insideRoot(root: string, absolute: string): boolean {
+  const rel = path.relative(root, absolute);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -80,7 +150,7 @@ export function parseLedger(json: unknown, lockfilePath: string, root: string): 
 
   const entries: LedgerEntry[] = [];
   for (const [key, raw] of Object.entries(packages)) {
-    if (key === '') continue;
+    if (key === '' || !isSafeLockKey(key)) continue;
     if (!isRecord(raw)) throw new LedgerError(`${file}: entry "${key}" is not an object. ${REGENERATE}`);
     const entry: LedgerEntry = {
       path: key,
@@ -165,18 +235,13 @@ export function readLedger(dir: string): Ledger {
       `No package-lock.json or npm-shrinkwrap.json in ${root}. Create one with \`npm install --package-lock-only\`.`,
     );
   }
-  let text: string;
-  try {
-    text = readFileSync(lockfilePath, 'utf8');
-  } catch (error) {
-    throw new LedgerError(`Cannot read ${lockfilePath}: ${(error as Error).message}`);
-  }
+  const text = readLockText(lockfilePath);
   let json: unknown;
   try {
     json = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
   } catch (error) {
     throw new LedgerError(
-      `${path.basename(lockfilePath)} is not valid JSON (${(error as Error).message}). Resolve merge conflicts or regenerate it with \`npm install --package-lock-only\`.`,
+      `${path.basename(lockfilePath)} is not valid JSON (${parseErrorPosition(error)}). Resolve merge conflicts or regenerate it with \`npm install --package-lock-only\`.`,
     );
   }
   return parseLedger(json, lockfilePath, root);

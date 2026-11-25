@@ -386,8 +386,12 @@ export function surveyNodeModules(root: string, trees: readonly string[] = []): 
 
   modules(path.join(base, 'node_modules'), 'node_modules', true);
   for (const tree of [...new Set(trees)].sort()) {
-    if (tree === '' || !realDirectoryChain(base, tree)) continue;
-    nested(path.join(base, ...tree.split('/'), 'node_modules'), `${tree}/node_modules`);
+    // Containment by path.relative too: on Windows a "\\" inside a segment is a separator (DG-SEC-10).
+    if (tree === '' || !safeSegments(tree) || /[\\:]/.test(tree) || !realDirectoryChain(base, tree)) continue;
+    const folder = path.join(base, ...tree.split('/'));
+    const rel = path.relative(base, folder);
+    if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) continue;
+    nested(path.join(folder, 'node_modules'), `${tree}/node_modules`);
   }
   return out.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }

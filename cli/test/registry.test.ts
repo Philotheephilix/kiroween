@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createRegistryClient, defaultRegistry, encodeName, RegistryHttpError, tarballUrl } from '../src/registry.js';
+import { createRegistryClient, defaultRegistry, encodeName, isInternalHost, RegistryHttpError, RegistryRefusal, tarballUrl } from '../src/registry.js';
 import { USER_AGENT } from '../src/version.js';
 
 const live = process.env.DEPGUARD_OFFLINE_TESTS === '1' ? describe.skip : describe;
@@ -7,6 +7,7 @@ const live = process.env.DEPGUARD_OFFLINE_TESTS === '1' ? describe.skip : descri
 interface Call {
   url: string;
   headers: Record<string, string>;
+  redirect?: RequestInit['redirect'];
 }
 
 type Reply = { status: number; body?: unknown; headers?: Record<string, string> } | Error;
@@ -18,7 +19,7 @@ function fakeFetch(script: Record<string, Reply[]>, options: { delayMs?: number 
   let maxInFlight = 0;
   const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
-    calls.push({ url, headers: Object.fromEntries(new Headers(init?.headers).entries()) });
+    calls.push({ url, headers: Object.fromEntries(new Headers(init?.headers).entries()), redirect: init?.redirect });
     inFlight++;
     maxInFlight = Math.max(maxInFlight, inFlight);
     try {
@@ -55,6 +56,13 @@ describe('URL helpers', () => {
     expect(defaultRegistry({})).toBe('https://registry.npmjs.org');
     expect(defaultRegistry({ npm_config_registry: 'https://mirror.example/npm/' })).toBe('https://mirror.example/npm');
     expect(defaultRegistry({ NPM_CONFIG_REGISTRY: 'https://upper.example' })).toBe('https://upper.example');
+  });
+
+  it('strips a long run of trailing slashes in linear time (DG-SEC-09)', () => {
+    const started = performance.now();
+    expect(defaultRegistry({ npm_config_registry: `https://m.example/${'/'.repeat(200_000)}` })).toBe('https://m.example');
+    expect(tarballUrl(`https://m.example${'/'.repeat(200_000)}x${'/'.repeat(200_000)}`, 'a', '1.0.0')).toMatch(/x\/a\/-\/a-1\.0\.0\.tgz$/);
+    expect(performance.now() - started).toBeLessThan(500);
   });
 });
 
@@ -142,6 +150,99 @@ describe('createRegistryClient', () => {
     expect(await client.keys()).toEqual([key]);
     expect(await client.attestations(`${REG}/-/npm/v1/attestations/a@1`)).toEqual({ attestations: [] });
     expect(await client.attestations(`${REG}/-/npm/v1/attestations/missing@1`)).toBeUndefined();
+  });
+
+  it('fetches tarballs and attestations from the registry origin only (DG-SEC-11)', async () => {
+    const fake = fakeFetch({});
+    const client = createRegistryClient({ registry: `${REG}/npm/`, fetch: fake.fetch });
+    for (const url of ['http://127.0.0.1:9/admin/delete?all=1', 'http://169.254.169.254/latest/meta-data/', 'https://evil.example/x.tgz', 'http://reg.example/x.tgz', 'https://reg.example:8443/x.tgz']) {
+      await expect(client.tarball(url)).rejects.toThrow(/only the configured registry https:\/\/reg\.example is asked/);
+      await expect(client.attestations(url)).rejects.toBeInstanceOf(RegistryRefusal);
+    }
+    await expect(client.attestations('file:///etc/passwd')).rejects.toThrow(/non-http/);
+    expect(fake.calls).toEqual([]);
+  });
+
+  it('follows redirects by hand and re-checks every hop', async () => {
+    const fake = fakeFetch({
+      [`${REG}/same.tgz`]: [{ status: 301, headers: { location: '/moved/same.tgz' } }],
+      [`${REG}/moved/same.tgz`]: [{ status: 200, body: Buffer.from('same') }],
+      [`${REG}/cdn.tgz`]: [{ status: 302, headers: { location: 'https://93.184.215.14/blob/cdn.tgz' } }],
+      ['https://93.184.215.14/blob/cdn.tgz']: [{ status: 200, body: Buffer.from('cdn') }],
+      [`${REG}/internal.tgz`]: [{ status: 302, headers: { location: 'http://127.0.0.1:8080/admin' } }],
+      [`${REG}/metadata.tgz`]: [{ status: 307, headers: { location: 'http://[::ffff:169.254.169.254]/latest' } }],
+      [`${REG}/localhost.tgz`]: [{ status: 308, headers: { location: 'http://localhost/x' } }],
+      [`${REG}/file.tgz`]: [{ status: 302, headers: { location: 'file:///etc/passwd' } }],
+      [`${REG}/loop.tgz`]: [{ status: 302, headers: { location: `${REG}/loop.tgz` } }],
+    });
+    const client = createRegistryClient({ registry: REG, fetch: fake.fetch, retryDelayMs: 1 });
+    expect(String(await client.tarball(`${REG}/same.tgz`))).toBe('same');
+    expect(String(await client.tarball(`${REG}/cdn.tgz`))).toBe('cdn');
+    await expect(client.tarball(`${REG}/internal.tgz`)).rejects.toThrow(/redirected to an internal address \(127\.0\.0\.1:8080\)/);
+    await expect(client.tarball(`${REG}/metadata.tgz`)).rejects.toThrow(/internal address/);
+    await expect(client.tarball(`${REG}/localhost.tgz`)).rejects.toThrow(/internal address/);
+    await expect(client.tarball(`${REG}/file.tgz`)).rejects.toThrow(/non-http/);
+    await expect(client.tarball(`${REG}/loop.tgz`)).rejects.toThrow(/redirected more than 10 times/);
+    const urls = fake.calls.map((c) => c.url);
+    expect(urls.filter((u) => !u.startsWith(`${REG}/`) && !u.startsWith('https://93.184.215.14/'))).toEqual([]);
+    expect(urls.filter((u) => u === `${REG}/loop.tgz`)).toHaveLength(11);
+    expect(fake.calls.every((c) => c.redirect === 'manual')).toBe(true);
+  });
+
+  it('lets a registry on an internal address redirect to internal addresses (local test registries)', async () => {
+    const local = 'http://127.0.0.1:4873';
+    const fake = fakeFetch({
+      [`${local}/a.tgz`]: [{ status: 302, headers: { location: 'http://localhost:4873/elsewhere/a.tgz' } }],
+      ['http://localhost:4873/elsewhere/a.tgz']: [{ status: 200, body: Buffer.from('a') }],
+    });
+    const client = createRegistryClient({ registry: local, fetch: fake.fetch });
+    expect(String(await client.tarball(`${local}/a.tgz`))).toBe('a');
+  });
+
+  it('caps response bodies, honours Content-Length early, and never retries an oversized answer (DG-SEC-08)', async () => {
+    const fake = fakeFetch({
+      [`${REG}/big.tgz`]: [{ status: 200, body: Buffer.alloc(2048) }],
+      [`${REG}/announced.tgz`]: [{ status: 200, body: Buffer.alloc(10), headers: { 'content-length': '999999999' } }],
+      [`${REG}/fits.tgz`]: [{ status: 200, body: Buffer.alloc(1024, 1) }],
+      [`${REG}/is-odd/3.0.1`]: [{ status: 200, body: { ...manifest, pad: 'x'.repeat(600) } }],
+    });
+    const client = createRegistryClient({ registry: REG, fetch: fake.fetch, maxTarballBytes: 1024, maxJsonBytes: 512, retryDelayMs: 1 });
+    await expect(client.tarball(`${REG}/big.tgz`)).rejects.toThrow(/sent more than 1024 bytes; the response was abandoned/);
+    await expect(client.tarball(`${REG}/announced.tgz`)).rejects.toThrow(/announced 999999999 bytes, above the 1024-byte limit/);
+    expect(await client.tarball(`${REG}/fits.tgz`)).toEqual(Buffer.alloc(1024, 1));
+    await expect(client.versionManifest('is-odd', '3.0.1')).rejects.toBeInstanceOf(RegistryRefusal);
+    expect(fake.calls.map((c) => c.url)).toEqual([`${REG}/big.tgz`, `${REG}/announced.tgz`, `${REG}/fits.tgz`, `${REG}/is-odd/3.0.1`]);
+  });
+
+  it('abandons an endless body as soon as it passes the cap', async () => {
+    let cancelled = false;
+    let sent = 0;
+    const endless = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            sent += 64 * 1024;
+            controller.enqueue(new Uint8Array(64 * 1024));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { status: 200 },
+      )) as typeof fetch;
+    const client = createRegistryClient({ registry: REG, fetch: endless, maxTarballBytes: 1024 * 1024 });
+    await expect(client.tarball(`${REG}/endless.tgz`)).rejects.toThrow(/sent more than 1048576 bytes/);
+    expect(cancelled).toBe(true);
+    expect(sent).toBeLessThan(4 * 1024 * 1024);
+  });
+
+  it('knows internal hosts', async () => {
+    for (const host of ['127.0.0.1', '10.1.2.3', '172.20.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '[::1]', '[::]', '[fe80::1]', '[fd00::1]', '[::ffff:7f00:1]', 'localhost', 'LOCALHOST.', 'api.localhost']) {
+      expect(await isInternalHost(host), host).toBe(true);
+    }
+    for (const host of ['93.184.215.14', '8.8.8.8', '[2606:4700:4700::1111]', '[::ffff:808:808]']) {
+      expect(await isInternalHost(host), host).toBe(false);
+    }
   });
 
   it('returns no keys from a registry without a keys endpoint', async () => {

@@ -1,14 +1,16 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cachePathFor } from '../src/cache.js';
+import { cachePathFor, defaultCacheDir } from '../src/cache.js';
 import { bundledBody, locateBundle, NOTE_CACHE_POISONED, reanimate, ReanimationError } from '../src/reanimate.js';
 import type { ReanimateTarget } from '../src/reanimate.js';
 import { createRegistryClient, RegistryHttpError } from '../src/registry.js';
 import { parseSri, sriOf } from '../src/sri.js';
+import { indexTarball } from '../src/tarball.js';
 import type { LedgerEntry, RegistryClient, ReanimationReason, VersionManifest } from '../src/types.js';
-import { buildTgz, fingerprintsOf, makeTempDir, removeDir, sha512Hex } from './helpers/tarballs.js';
+import { buildTgz, fingerprintsOf, makeTempDir, nodeTarIndex, rawTar, removeDir, sha512Hex } from './helpers/tarballs.js';
 import type { FileTree } from './helpers/tarballs.js';
 
 const live = process.env.DEPGUARD_OFFLINE_TESTS === '1' ? describe.skip : describe;
@@ -125,10 +127,33 @@ describe('reanimate: the true body', () => {
     expect(registry.calls).toEqual([`tarball ${REG}/demo/-/demo-1.0.0.tgz`]);
   });
 
-  it('downloads from a non-registry https tarball URL as recorded', async () => {
+  it('downloads from the registry, never from a resolved URL on another host (DG-SEC-11)', async () => {
+    for (const resolved of ['https://cdn.example/demo.tgz', 'http://127.0.0.1:9/admin/delete?all=1', 'http://reg.example/demo.tgz', 'https://reg.example:444/demo.tgz']) {
+      const registry = fakeRegistry({ tarball: tgz });
+      const body = await reanimate(target({ resolved }), { cacheDir, registry });
+      expect(registry.calls).toEqual([`tarball ${REG}/demo/-/demo-1.0.0.tgz`]);
+      expect(body.notes).toEqual([
+        `the ledger resolves this package to ${resolved} is not on the configured registry ${REG}; the tarball was downloaded from ${REG}/demo/-/demo-1.0.0.tgz instead (the integrity pins the bytes)`,
+      ]);
+    }
+  });
+
+  it('keeps a resolved URL on the registry origin as recorded, and adds no note for a cache hit', async () => {
     const registry = fakeRegistry({ tarball: tgz });
-    await reanimate(target({ resolved: 'https://cdn.example/demo.tgz' }), { cacheDir, registry });
-    expect(registry.calls).toEqual(['tarball https://cdn.example/demo.tgz']);
+    const body = await reanimate(target({ resolved: `${REG}/custom/path/demo.tgz` }), { cacheDir, registry });
+    expect(registry.calls).toEqual([`tarball ${REG}/custom/path/demo.tgz`]);
+    expect(body.notes).toEqual([]);
+    await putInCache(integrity, tgz);
+    const cached = await reanimate(target({ resolved: 'https://evil.example/demo.tgz' }), { cacheDir, registry: fakeRegistry({}) });
+    expect(cached.notes).toEqual([]);
+  });
+
+  it('downloads from the registry when the manifest names a tarball on another host', async () => {
+    const manifest: VersionManifest = { name: 'demo', version: '1.0.0', dist: { integrity, tarball: 'http://169.254.169.254/latest/meta-data/' } };
+    const registry = fakeRegistry({ manifest, tarball: tgz });
+    const body = await reanimate(target({ integrity: undefined }), { cacheDir, registry });
+    expect(registry.calls).toEqual(['manifest demo@1.0.0', `tarball ${REG}/demo/-/demo-1.0.0.tgz`]);
+    expect(body.notes.join('\n')).toMatch(/the registry manifest names the tarball URL http:\/\/169\.254\.169\.254\/latest\/meta-data\/ is not on the configured registry/);
   });
 
   it('uses the canonical registry URL when the ledger records no resolved', async () => {
@@ -269,6 +294,21 @@ describe('reanimate: every failure reason', () => {
     await putInCache(sriOf(badGzip), badGzip);
     await expectFailure(reanimate(target({ integrity: sriOf(badGzip) }), { cacheDir, registry: null }), 'CORRUPT_TARBALL');
   });
+
+  it('CORRUPT_TARBALL, never a second inflation, for gzip(gzip(tar)) (DG-SEC-07)', async () => {
+    const nested = gzipSync(tgz);
+    await putInCache(sriOf(nested), nested);
+    const error = await expectFailure(reanimate(target({ integrity: sriOf(nested) }), { cacheDir, registry: null }), 'CORRUPT_TARBALL');
+    expect(error.message).toMatch(/itself gzip data; npm inflates a tarball once/);
+  });
+
+  it('CORRUPT_TARBALL with a clear message when a tarball inflates beyond the cap (DG-SEC-07)', async () => {
+    const bomb = gzipSync(rawTar([{ name: 'package/package.json', body: '{}' }, { name: 'package/zeros.bin', body: Buffer.alloc(8 * 1024 * 1024) }]), { level: 9 });
+    await putInCache(sriOf(bomb), bomb);
+    const error = await expectFailure(reanimate(target({ integrity: sriOf(bomb) }), { cacheDir, registry: null, maxInflatedBytes: 1024 * 1024 }), 'CORRUPT_TARBALL');
+    expect(error.message).toMatch(/could not be read: the tarball declares \d+ inflated bytes in its gzip trailer, above the 1048576-byte \(1 MiB\) inflated-size limit/);
+    expect((await reanimate(target({ integrity: sriOf(bomb) }), { cacheDir, registry: null })).files.get('zeros.bin')?.size).toBe(8 * 1024 * 1024);
+  });
 });
 
 describe('bundled dependencies', () => {
@@ -340,6 +380,67 @@ describe('reanimate: offline means zero network requests', () => {
     await expectFailure(reanimate(target({ resolved: 'file:x.tgz' }), { cacheDir, registry: null }), 'NOT_REGISTRY_SOURCE');
     expect(spy).not.toHaveBeenCalled();
   });
+});
+
+/** The npm cache's index: tarball URL → integrity, for every cached registry tarball. */
+function cachedTarballs(cache: string): { url: string; integrity: string }[] {
+  const found: { url: string; integrity: string }[] = [];
+  const walk = (dir: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(file);
+      else if (entry.isFile()) {
+        for (const line of readFileSync(file, 'utf8').split('\n')) {
+          const json = line.slice(line.indexOf('\t') + 1);
+          try {
+            const record = JSON.parse(json) as { key?: string; integrity?: string };
+            const url = record.key?.replace(/^make-fetch-happen:request-cache:/, '');
+            if (url?.endsWith('.tgz') && record.integrity) found.push({ url, integrity: record.integrity });
+          } catch {
+            // not an index line
+          }
+        }
+      }
+    }
+  };
+  walk(path.join(cache, '_cacache', 'index-v5'));
+  return found;
+}
+
+describe('the largest real packages reanimate under the default caps (npm cache, offline)', () => {
+  const HEAVY = /\/(@prisma\/engines|prisma|@prisma\/client|typescript|next|@next\/swc-linux-x64-gnu|@swc\/core-linux-x64-gnu|esbuild|@esbuild\/linux-x64)\/-\/[^/]+\.tgz$/;
+  const npmCache = defaultCacheDir();
+  const heavy = [...new Map(cachedTarballs(npmCache).filter((t) => HEAVY.test(t.url)).map((t) => [t.integrity, t])).values()];
+
+  it('finds heavy tarballs to check', () => {
+    if (process.env.DEPGUARD_REQUIRE_WARM_CACHE === '1') expect(heavy.length).toBeGreaterThan(3);
+  });
+
+  it('indexes each exactly as node-tar does and reanimates it from the cache', async () => {
+    for (const { url, integrity: sri } of heavy) {
+      const hash = parseSri(sri)[0];
+      if (!hash) continue;
+      let tgzBytes: Buffer;
+      try {
+        tgzBytes = readFileSync(cachePathFor(npmCache, hash));
+      } catch {
+        continue; // indexed but evicted
+      }
+      expect(indexTarball(tgzBytes).files, url).toEqual((await nodeTarIndex(tgzBytes)).files);
+      const [, name, version] = /\/((?:@[^/]+\/)?[^/]+)\/-\/.*-(\d[^/]*)\.tgz$/.exec(url) ?? [];
+      const body = await reanimate({ name: name ?? 'x', version: version ?? '0.0.0', integrity: sri }, { cacheDir: npmCache, registry: null });
+      expect(body.source, url).toBe('cache');
+      expect(body.files.size, url).toBeGreaterThan(0);
+      const pj = body.read('package.json');
+      expect(pj && sha512Hex(pj), url).toBe(body.files.get('package.json')?.sha512);
+    }
+  }, 300_000);
 });
 
 live('reanimate (live registry)', () => {

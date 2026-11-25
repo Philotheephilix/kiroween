@@ -81,7 +81,7 @@ Do not run `npm install`, `npm rebuild` or `npm ci` with scripts enabled until t
 **Something Node would load that npm never put there** (graph-drift, critical: `LOOSE_FILE`, `UNLISTED_DIRECTORY`, `SHADOW_MODULE`, `PACKAGE_DIR_SYMLINK`, `LINK_RETARGETED`, `BIN_LINK_HIJACKED`, `IDENTITY_SWAP`)
 A file, folder, link or `.bin` entry that `require()`, `npm run` or `npx` would pick up instead of the verified package, or a different package where the lockfile expects another. Treat it like altered files: stop, keep the evidence (`ls -l` the path first), `rm -rf node_modules && npm ci`, scan again. If the user ran `npm link` on purpose, unlink before scanning.
 
-**The ledger or the registry disagrees** (byte-diff and provenance, critical: `LEDGER_BODY_MISMATCH`, `LEDGER_FORGED`, `SIGNATURE_INVALID`, `PROVENANCE_MISMATCH`, `PROVENANCE_SIGNATURE_INVALID`; graph-drift, critical: `INTEGRITY_AMBIGUOUS`, `BUNDLE_FORGED`)
+**The ledger or the registry disagrees** (byte-diff and provenance, critical: `LEDGER_BODY_MISMATCH`, `LEDGER_FORGED`, `SIGNATURE_INVALID`, `PROVENANCE_MISMATCH`, `PROVENANCE_SIGNATURE_INVALID`; graph-drift, critical: `INTEGRITY_AMBIGUOUS`, `BUNDLE_FORGED`, `LINK_FORGED`)
 The problem is upstream of `node_modules`: in the lockfile, the registry configuration or a proxy. Reinstalling would fetch the same thing. Check `git log -p package-lock.json` and `npm config get registry`, restore or regenerate the affected lockfile entries from a trusted commit or the public registry, and run `npm audit signatures`.
 
 **Scars: suspicious but explainable** (warn, e.g. `STRAY_PACKAGE`, `VERSION_DRIFT`, `FILE_MISSING`, `FILE_ADDED_DATA`, `NO_INTEGRITY_RECORDED`, `INSECURE_RESOLVED`, `SUSPICIOUS_CAPABILITY`)

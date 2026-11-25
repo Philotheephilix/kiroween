@@ -3,7 +3,7 @@ import { defaultCacheDir } from './cache.js';
 import { planCensus, workspaceFolders } from './census.js';
 import { CREW } from './crew/index.js';
 import { readInstalled, surveyNodeModules } from './disk.js';
-import { assertNpmInstall, nameFromPath, readLedger } from './lockfile.js';
+import { assertNpmInstall, insideRoot, nameFromPath, readLedger } from './lockfile.js';
 import { loadPatches } from './patches.js';
 import type { LoadedPatches } from './patches.js';
 import { bundledBody, locateBundle, reanimate, ReanimationError } from './reanimate.js';
@@ -266,7 +266,10 @@ function ensureInstalled(lab: Lab, id: string): Promise<Patient> | undefined {
   if (patient.anomaly) return Promise.resolve(patient);
   let read = lab.reads.get(id);
   if (!read) {
-    read = readInstalled(path.join(lab.root, ...id.split('/'))).then((installed) => {
+    const folder = path.join(lab.root, ...id.split('/'));
+    // Ids come from the census walk, so this always holds; a path that escaped the root is never read (DG-SEC-10).
+    const contained = !/[\\:\0]/.test(id) && insideRoot(lab.root, folder) && folder !== path.resolve(lab.root);
+    read = (contained ? readInstalled(folder) : Promise.resolve(undefined)).then((installed) => {
       if (installed) patient.installed = installed;
       if (!patient.ledger) {
         patient.name = claim(installed?.manifest?.name) ?? patient.name;

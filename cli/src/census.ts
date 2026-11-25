@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { readManifest } from './disk.js';
 import type { CensusEntry } from './disk.js';
-import { nameFromPath } from './lockfile.js';
+import { insideRoot, isSafeLockKey, nameFromPath } from './lockfile.js';
 import { locateBundle } from './reanimate.js';
 import type { Ledger, LedgerEntry, PackageManifest, Patient, PatientAnomaly } from './types.js';
 
@@ -162,13 +162,18 @@ export function declaresBin(manifest: PackageManifest, name: string, file: strin
 
 // ───────────────────────────── planning ─────────────────────────────
 
-/** Workspace folders and other non-node_modules ledger paths whose own node_modules Node resolves from. */
+/**
+ * Workspace folders and other non-node_modules ledger paths whose own node_modules Node resolves from.
+ * Only keys that are plain POSIX paths inside the root (no "..", backslash or colon: DG-SEC-10).
+ */
 export function workspaceFolders(ledger: Ledger): string[] {
   const out: string[] = [];
   for (const entry of ledger.entries) {
     const key = entry.path;
     if (entry.link || key.startsWith('node_modules/') || key.includes('/node_modules/')) continue;
-    if (key === '' || key.startsWith('/') || /^[A-Za-z]:/.test(key) || !key.split('/').every((s) => s !== '' && s !== '.' && s !== '..')) continue;
+    if (key === '' || key.startsWith('/') || !isSafeLockKey(key) || !key.split('/').every((s) => s !== '' && s !== '.' && s !== '..')) continue;
+    const folder = path.join(ledger.root, ...key.split('/'));
+    if (folder === path.resolve(ledger.root) || !insideRoot(ledger.root, folder)) continue;
     out.push(key);
   }
   return out.sort(compareText);
