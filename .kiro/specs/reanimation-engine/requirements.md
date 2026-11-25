@@ -11,6 +11,7 @@ The reanimation engine reconstructs each installed package's **true body**, mean
 3. THE engine SHALL derive each entry's name from the entry's `name` field when present (npm aliases), otherwise from the last `node_modules/` segment of its key (supporting `@scope/name`).
 4. IF the lockfile is missing, unparseable, or `lockfileVersion` is 1, THEN THE engine SHALL fail with a `LedgerError` whose message tells the user how to fix it.
 5. THE engine SHALL preserve `integrity`, `resolved`, `dev`, `optional`, `devOptional`, `peer`, `inBundle`, `link` and `hasInstallScript` exactly.
+6. IF `node_modules` was laid out by another package manager (`node_modules/.pnpm`, `.modules.yaml`, `.yarn-state.yml` or `.bun`), even beside a `package-lock.json`, or the project has no npm lockfile but another manager's (`pnpm-lock.yaml`, `yarn.lock`, `bun.lock(b)`, `.pnp.cjs`), THEN THE engine SHALL fail with a one-line `LedgerError` (exit 2) that names the manager and says to reinstall with `npm ci`.
 
 ## Requirement 2: Verify integrity strings (SRI)
 **User story:** As a security tool, I need npm-compatible Subresource Integrity checks, so that "verified" means what npm means.
@@ -46,6 +47,7 @@ The reanimation engine reconstructs each installed package's **true body**, mean
 1. THE engine SHALL fingerprint (sha512 + size) every regular file under a package directory, excluding nested `node_modules/` directories.
 2. THE engine SHALL record symlinks inside a package directory without following them.
 3. THE engine SHALL list installed packages under `node_modules/` recursively (scoped and nested), skipping dot-entries and symlinked package directories (workspace links).
+5. THE engine SHALL take a census (`disk.ts surveyNodeModules`) of every non-dot entry of every `node_modules` and scope folder Node can resolve from (the project's, workspaces', nested ones at any depth, folders holding only a `node_modules`, and npm's linked-strategy `node_modules/.store/<name>@<version>-<hash>/node_modules`): package folders, folders without `package.json`, regular files, FIFOs/sockets/devices, symlinks (with their lexical target, never followed), folder links (a scope, own `node_modules` or `.bin` folder that is a symlink) and, on POSIX, every `.bin` entry. Dot entries (`.package-lock.json`, `.cache`, `.vite`, `node_modules/.prisma`) are not surveyed.
 4. THE engine SHALL expose canonical and installed bytes per file on demand for diffing.
 
 ## Requirement 6: Understand patch-package

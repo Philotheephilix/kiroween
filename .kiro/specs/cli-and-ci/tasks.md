@@ -16,3 +16,11 @@
   - _Requirements: 4.2, 4.3_
 - [x] 7. `cli/scripts/demo.sh`
   - _Requirements: 5.1_
+- [x] 8. Hardening (field tests, round 1): `scan.ts` runs the census
+  - `assertNpmInstall` first (pnpm, yarn berry, bun layouts exit 2); anomaly patients (loose files, unlisted folders, unvouched links, `.bin` entries) examined by graph-drift and selected by `--only`; ledger paths swapped for a file count as present
+  - npm's linked strategy: store entries examined once through their links; forged `inBundle` flags unmasked (`unmaskForgedBundles`) and reanimated as ordinary registry packages
+  - Unit tests in `test/scan.test.ts`, `test/census.test.ts`; field tests attacker/39, 40, 46 and fp/24, 26–29
+  - _Requirements: 1.1, 1.6_
+- [x] 9. Field-test UX fixes: `gate.ts` (project lookup, `--cache` check, unmatched `--only`, empty install, nothing verified ⇒ UNKNOWN), UNVERIFIED label, one-line errors and GitHub `::error`, EPIPE, `--report`, action outputs, compact step summary, terminal-only truncation
+  - Property tests 1, 4, 5; `test/gate.test.ts`
+  - _Requirements: 1.7–1.10, 2.5–2.9, 3.1, 4.1, 4.2_

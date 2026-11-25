@@ -23,8 +23,8 @@ const downloads = join(web, 'public', 'downloads');
 const releaseFile = join(web, 'app', 'release.json');
 const catalogueFile = join(web, 'app', 'catalogue.json');
 const LATEST = 'dependency-guard-latest.tgz';
-/** Files the packed CLI cannot work without. */
-const REQUIRED = ['package/package.json', 'package/dist/cli.js', 'package/dist/index.js'];
+/** Files the packed CLI cannot work (or, for the MIT notice, be redistributed) without. */
+const REQUIRED = ['package/package.json', 'package/dist/cli.js', 'package/dist/index.js', 'package/LICENSE'];
 
 function log(message) {
   process.stderr.write(`pack-cli: ${message}\n`);

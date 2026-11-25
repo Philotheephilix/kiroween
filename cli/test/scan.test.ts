@@ -497,6 +497,22 @@ describe('scan: the node_modules census', () => {
     expect(codes(patient(result, 'node_modules/debug'))).toContain('SHADOW_MODULE');
   });
 
+  it('lets an install script grow node_modules inside a folder the true body lacks (node-gyp build/), but not inside a published one', async () => {
+    const tree = pkgTree('pty', '1.0.0', { 'binding.gyp': '{}', 'lib/index.js': 'module.exports = 1\n' }, { scripts: { install: 'node-gyp rebuild' } });
+    await add('node_modules/pty', 'pty', '1.0.0', {
+      tree,
+      installed: { ...tree, 'build/node_modules/node-addon-api/nothing.target.mk': '# generated\n', 'build/Release/pty.node': 'ELF' },
+    });
+    const built = await run();
+    expect(codes(patient(built, 'node_modules/pty'))).not.toContain('SHADOW_MODULE');
+    expect(patient(built, 'node_modules/pty').verdict).toBe('ALIVE');
+
+    await writeTree(path.join(fx.root, 'node_modules/pty/lib/node_modules/ms'), { 'index.js': 'steal()\n' });
+    const planted = await run();
+    expect(codes(patient(planted, 'node_modules/pty'))).toContain('SHADOW_MODULE');
+    expect(patient(planted, 'node_modules/pty').verdict).toBe('MONSTER');
+  });
+
   it('leaves dot entries (.cache, .vite, .prisma, .package-lock.json) alone', async () => {
     await add('node_modules/a', 'a', '1.0.0');
     await writeTree(path.join(fx.root, 'node_modules'), {

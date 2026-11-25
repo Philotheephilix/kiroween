@@ -138,10 +138,13 @@ live('e2e: tampering with a real npm install', () => {
 
   it('(5b) --strict --offline with a cold cache is UNKNOWN (exit 3), never a silent pass', async () => {
     const dir = specimen();
-    const run = await depguard(['scan', dir, '--offline', '--strict', '--cache', path.join(work, 'empty-cache')]);
+    // --cache must name an existing folder (a typo is an error), so the cold cache is an empty one.
+    const cold = path.join(work, 'empty-cache');
+    mkdirSync(cold, { recursive: true });
+    const run = await depguard(['scan', dir, '--offline', '--strict', '--cache', cold]);
     expect(run.code).toBe(3);
     expect(run.result.patients.every((p) => p.verdict === 'UNKNOWN' && p.reanimationError?.reason === 'OFFLINE_CACHE_MISS')).toBe(true);
-    expect(run.out).toContain('Some bodies could not be reanimated');
+    expect(run.out).toMatch(/could not be reanimated|[Rr]un online or warm the npm cache/);
   });
 });
 

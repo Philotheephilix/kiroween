@@ -1,6 +1,6 @@
 import { parseSri } from '../sri.js';
 import type { Body, ExamContext, Examiner, Finding, InstalledBody, Patient, PatientAnomaly } from '../types.js';
-import { bySeverity, defineExaminer, finding, pathList, plural, printable, summaryOf, trueBodyOf } from './shared.js';
+import { bySeverity, defineExaminer, finding, pathList, plural, printable, publishedInstallScripts, publishedShape, summaryOf, trueBodyOf } from './shared.js';
 import type { Examination } from './shared.js';
 
 /**
@@ -179,6 +179,11 @@ function innerModules(file: string, link: boolean): string | undefined {
   return undefined;
 }
 
+/** The folder a package-relative node_modules folder serves ('' for the package root). */
+function parentOf(folder: string): string {
+  return folder === 'node_modules' ? '' : folder.slice(0, -'/node_modules'.length);
+}
+
 /**
  * Paths under node_modules folders inside the package that its true body does
  * not contain. Links and special files are never extracted from a tarball, so
@@ -205,15 +210,21 @@ async function shadowModules(ctx: ExamContext): Promise<Finding[]> {
       body = undefined;
     }
   }
+  // A node_modules folder is searched only by require() calls from files under its parent. When
+  // the true body has nothing there (node-gyp's build/node_modules/node-addon-api/*.mk), no
+  // verified code resolves through it, and a published install script grows such folders:
+  // byte-diff already weighs those files (FILE_GROWN), so they are no shadow.
+  const grown = body && Object.keys(publishedInstallScripts(body.manifest, body.files)).length > 0 ? publishedShape(body.files) : undefined;
   const planted = new Map<string, string[]>();
   for (const c of candidates) {
     if (c.plain && (!body || body.files.has(c.file))) continue;
+    if (c.plain && grown && !grown.dirs.has(parentOf(c.folder))) continue;
     planted.set(c.folder, [...(planted.get(c.folder) ?? []), c.file]);
   }
   const findings: Finding[] = [];
   for (const folder of [...planted.keys()].sort()) {
     const files = (planted.get(folder) ?? []).sort();
-    const parent = folder === 'node_modules' ? '' : folder.slice(0, -'/node_modules'.length);
+    const parent = parentOf(folder);
     findings.push(
       finding(ORGAN, 'SHADOW_MODULE', `${printable(folder)} holds ${plural(files.length, 'entry', 'entries')} the true body does not: require() calls from ${printable(parent)}/ resolve there first`, {
         file: folder,

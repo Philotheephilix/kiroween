@@ -1,5 +1,6 @@
 import path from 'node:path';
 import type { Finding, OrganReport, PatientResult, ScanResult, Severity, Verdict, Vote } from '../types.js';
+import { createStyle, truncate } from './ansi.js';
 import type { Style } from './ansi.js';
 
 /**
@@ -12,8 +13,12 @@ export interface ReportOptions {
   style: Style;
   /** List every ALIVE body, however many were examined. */
   all?: boolean;
-  /** Also show info findings (and absent packages npm skipped on purpose). */
+  /** Also show info findings of the listed bodies (and absent packages npm skipped on purpose). */
   verbose?: boolean;
+  /** Terminal width in cells: the rule and organ summaries are fitted to it. Unset: nothing is cut. */
+  width?: number;
+  /** The reader is an agent (MCP), not a shell: no rule, and no hints that name CLI flags. */
+  agent?: boolean;
 }
 
 export interface HeaderInfo {
@@ -33,9 +38,15 @@ export const EVIDENCE_LINES = 12;
 /** Absent packages listed by name before the rest are counted. */
 const ABSENT_LIST_LIMIT = 10;
 const ORGAN_COLUMN = 16;
-const RULE = '─'.repeat(56);
+const RULE_WIDTH = 56;
 
-const VERDICT_GLYPH: Record<Verdict, string> = { MONSTER: '☠', UNKNOWN: '?', ALIVE: '✓' };
+/**
+ * The overall verdict as the report states it. UNVERIFIED: no monster, but
+ * some bodies are UNKNOWN, so the pass is partial and never shown as ALIVE.
+ */
+export type Headline = Verdict | 'UNVERIFIED';
+
+const VERDICT_GLYPH: Record<Headline, string> = { MONSTER: '☠', UNKNOWN: '?', UNVERIFIED: '?', ALIVE: '✓' };
 const VOTE_GLYPH: Record<Vote, string> = { monster: '✗', alive: '✓', abstain: '·' };
 const SEVERITY_GLYPH: Record<Severity, string> = { critical: '✗', warn: '~', info: 'i' };
 
@@ -57,12 +68,17 @@ function plural(n: number, noun: string, many = `${noun}s`): string {
   return `${n} ${n === 1 ? noun : many}`;
 }
 
+/** ALIVE only when every examined body was verified; UNVERIFIED when some were not. */
+export function headline(result: ScanResult): Headline {
+  return result.verdict === 'ALIVE' && result.summary.unknown > 0 ? 'UNVERIFIED' : result.verdict;
+}
+
 /** "☠ MONSTER", coloured; padded to one column width unless `pad` is false. */
-export function verdictLabel(verdict: Verdict, style: Style, pad = true): string {
+export function verdictLabel(verdict: Headline, style: Style, pad = true): string {
   const label = `${VERDICT_GLYPH[verdict]} ${verdict}`;
   const text = pad ? label.padEnd(9) : label;
   if (verdict === 'MONSTER') return style.bold(style.red(text));
-  if (verdict === 'UNKNOWN') return style.bold(style.yellow(text));
+  if (verdict === 'UNKNOWN' || verdict === 'UNVERIFIED') return style.bold(style.yellow(text));
   return style.green(text);
 }
 
@@ -114,8 +130,13 @@ function findingLines(f: Finding, style: Style): string[] {
   return [head, ...(f.detail ? evidence(f.detail, style) : [])];
 }
 
-function organLine(organ: OrganReport, style: Style): string {
-  const summary = clean(organ.summary);
+/** Cells before an organ summary: "   ✓ " plus the organ column. */
+const ORGAN_INDENT = 5 + ORGAN_COLUMN;
+
+function organLine(organ: OrganReport, o: ReportOptions): string {
+  const { style } = o;
+  const full = clean(organ.summary);
+  const summary = o.width === undefined ? full : truncate(full, Math.max(12, o.width - 1 - ORGAN_INDENT));
   return `   ${voteGlyph(organ.vote, style)} ${organ.organ.padEnd(ORGAN_COLUMN)}${organ.vote === 'monster' ? style.red(summary) : summary}`;
 }
 
@@ -132,7 +153,7 @@ export function formatBlock(r: PatientResult, o: ReportOptions): string {
     lines.push(style.dim(`   ↳ ${r.reanimationError.reason}: ${clean(r.reanimationError.message)}`));
   }
   for (const organ of r.organs) {
-    lines.push(organLine(organ, style));
+    lines.push(organLine(organ, o));
     for (const f of shownFindings(organ, o.verbose)) lines.push(...findingLines(f, style));
   }
   return lines.join('\n');
@@ -174,7 +195,8 @@ export function formatTail(result: ScanResult, o: ReportOptions): string {
   const unlisted = result.patients.filter((r) => !isListed(r, examined, o)).length;
   if (unlisted > 0) {
     const more = unlisted < examined ? 'more ' : '';
-    lines.push(style.green(`✓ ${plural(unlisted, `${more}ALIVE body`, `${more}ALIVE bodies`)}, unscarred and not listed`) + style.dim(' (--all lists them)'));
+    const hint = o.agent ? '' : o.verbose ? ' (--all lists them, with their info findings)' : ' (--all lists them)';
+    lines.push(style.green(`✓ ${plural(unlisted, `${more}ALIVE body`, `${more}ALIVE bodies`)}, unscarred and not listed`) + style.dim(hint));
   }
   const missing = result.absent.filter((a) => a.reason === 'missing');
   if (missing.length > 0) {
@@ -194,17 +216,23 @@ export function formatTail(result: ScanResult, o: ReportOptions): string {
  * helps when every UNKNOWN body is a failed reanimation; a body that could not
  * be read from disk is UNKNOWN for another reason.
  */
-export function nextStep(result: ScanResult): string {
+export function nextStep(result: ScanResult, o: { agent?: boolean } = {}): string {
   if (result.verdict === 'MONSTER') return NEXT_STEP.MONSTER;
   const unknown = result.patients.filter((p) => p.verdict === 'UNKNOWN');
   const reanimation = unknown.every((p) => p.reanimationError !== undefined);
+  if (result.summary.examined === 0) return 'Nothing to examine: no installed package matches the ledger.';
+  if (result.summary.alive === 0 && unknown.length > 0) {
+    return reanimation
+      ? `Nothing was verified: no true body could be reanimated${result.offline ? ' from the npm cache' : ''}. Run online or warm the npm cache (npm ci) and retry.`
+      : 'Nothing was verified; read the UNKNOWN blocks above.';
+  }
   if (result.verdict === 'UNKNOWN') return reanimation ? NEXT_STEP.UNKNOWN : 'Some bodies could not be verified; read the UNKNOWN blocks above.';
-  if (result.summary.examined === 0) return 'No installed packages from the ledger to examine. Install them first (npm ci).';
   if (unknown.length > 0) {
     const bodies = plural(unknown.length, 'body', 'bodies');
+    const strict = o.agent ? 'set strict: true' : 'pass --strict';
     return reanimation
-      ? `No monsters, but ${bodies} could not be reanimated: run online or warm the npm cache (npm ci) and retry, or pass --strict to fail on them.`
-      : `No monsters, but ${bodies} could not be verified (UNKNOWN above); pass --strict to fail on them.`;
+      ? `No monsters, but ${bodies} could not be reanimated: run online or warm the npm cache (npm ci) and retry, or ${strict} to fail on them.`
+      : `No monsters, but ${bodies} could not be verified (UNKNOWN above); ${strict} to fail on them.`;
   }
   return NEXT_STEP.ALIVE;
 }
@@ -214,11 +242,14 @@ export function formatVerdict(result: ScanResult, o: ReportOptions): string {
   const { style } = o;
   const s = result.summary;
   const counts = `${s.monster} monster · ${s.alive} alive · ${s.unknown} unknown · ${s.examined} examined in ${plainSeconds(s.durationMs)}`;
-  return [style.dim(RULE), `${style.bold('VERDICT')} ${verdictLabel(result.verdict, style, false)} · ${counts}`, nextStep(result)].join('\n');
+  const line = `${style.bold('VERDICT')} ${verdictLabel(headline(result), style, false)} · ${counts}`;
+  if (o.agent) return [line, nextStep(result, o)].join('\n');
+  const rule = '─'.repeat(o.width === undefined ? RULE_WIDTH : Math.max(1, Math.min(RULE_WIDTH, o.width - 1)));
+  return [style.dim(rule), line, nextStep(result, o)].join('\n');
 }
 
-/** Header, patients (blocks, then one-liners), tail and verdict, separated by blank lines. */
-export function formatReport(result: ScanResult, o: ReportOptions): string {
+/** Header, patients (blocks, then one-liners), tail and verdict, separated by blank lines. Plain text unless `o.style` says otherwise. */
+export function formatReport(result: ScanResult, o: ReportOptions = { style: createStyle(false) }): string {
   const sections: string[] = [
     formatHeader(
       { version: result.tool.version, root: result.root, lockfile: result.lockfile, lockfileVersion: result.lockfileVersion, total: result.summary.examined, offline: result.offline },

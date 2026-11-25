@@ -1,6 +1,6 @@
 ---
 inclusion: fileMatch
-fileMatchPattern: ["cli/src/crew/**", "cli/test/crew*", "cli/src/verdict.ts"]
+fileMatchPattern: ["cli/src/crew/**", "cli/test/crew/**", "cli/test/properties/crew*", "cli/src/verdict.ts"]
 ---
 
 # Writing or changing an autopsy organ
@@ -14,3 +14,6 @@ fileMatchPattern: ["cli/src/crew/**", "cli/test/crew*", "cli/src/verdict.ts"]
 - Use codes from the catalogue in `.kiro/specs/autopsy-crew/design.md`. A new code needs a catalogue entry first.
 - `summary` is ≤ 60 characters, present tense, no trailing period.
 - Organs read; they never write. They may call `ctx.registry` (null offline) and `ctx.bodyOf()`.
+- Census anomalies (`patient.anomaly`, from `disk.ts surveyNodeModules` → `census.ts planCensus`) are graph-drift's alone: `LOOSE_FILE`, `UNLISTED_DIRECTORY`, `BIN_LINK_HIJACKED`, `LINK_RETARGETED`, `PACKAGE_DIR_SYMLINK`. An anomaly patient has no true body (version `''`); other organs abstain on it.
+- Ledger forgeries graph-drift owns: `BUNDLE_FORGED` (an `inBundle` flag no bundler vouches for), `INTEGRITY_AMBIGUOUS`; links and special files under a package's own `node_modules` folders are `SHADOW_MODULE`.
+- byte-diff judges added files by how Node would resolve them (`shared.ts resolutionShadow`), never by name alone: a `package.json` at any depth, extension-less and special files (`FILE_REPLACED_BY_SPECIAL` when a published path became one) are code.

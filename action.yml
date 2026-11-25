@@ -16,13 +16,30 @@ inputs:
     required: false
     default: "false"
   strict:
-    description: '"true" also fails the job (exit 3) when any body is UNKNOWN, not only on a MONSTER (exit 1).'
+    description: '"true" also fails the job (exit 3) when any body is UNKNOWN, not only on a MONSTER (exit 1). A scan that verified no body at all fails with exit 3 either way.'
     required: false
     default: "false"
   args:
     description: Extra command-line arguments, split on whitespace and never evaluated by a shell, for example "--only lodash --verbose".
     required: false
     default: ""
+
+outputs:
+  verdict:
+    description: 'ALIVE (every examined body verified), UNVERIFIED (no MONSTER, but some bodies are UNKNOWN), UNKNOWN (strict, or nothing could be verified), MONSTER, or ERROR (the scan did not run: bad input, no lockfile, nothing installed).'
+    value: ${{ steps.autopsy.outputs.verdict }}
+  monster:
+    description: Number of MONSTER bodies (empty on ERROR).
+    value: ${{ steps.autopsy.outputs.monster }}
+  alive:
+    description: Number of ALIVE bodies (empty on ERROR).
+    value: ${{ steps.autopsy.outputs.alive }}
+  unknown:
+    description: Number of UNKNOWN bodies (empty on ERROR).
+    value: ${{ steps.autopsy.outputs.unknown }}
+  report:
+    description: Path of the JSON report (the ScanResult, as `depguard --json` prints it) under $RUNNER_TEMP; empty on ERROR. Upload it with actions/upload-artifact, for example.
+    value: ${{ steps.autopsy.outputs.report }}
 
 runs:
   using: composite
@@ -39,6 +56,7 @@ runs:
         npm run build --prefix "$GITHUB_ACTION_PATH/cli"
 
     - name: Autopsy of node_modules
+      id: autopsy
       shell: bash
       env:
         INPUT_PATH: ${{ inputs.path }}
@@ -63,4 +81,23 @@ runs:
         # shellcheck disable=SC2086
         set -- "$@" $INPUT_ARGS
         set +f
-        node "$GITHUB_ACTION_PATH/cli/dist/cli.js" "$@"
+        report="${RUNNER_TEMP:-$(mktemp -d)}/dependency-guard-report.json"
+        rm -f "$report"
+        set +e
+        node "$GITHUB_ACTION_PATH/cli/dist/cli.js" "$@" --report "$report"
+        code=$?
+        set -e
+        # Outputs for later steps; the exit code still decides the job.
+        node -e '
+          const fs = require("node:fs");
+          const file = process.argv[1];
+          let lines = ["verdict=ERROR", "monster=", "alive=", "unknown=", "report="];
+          if (fs.existsSync(file)) {
+            const r = JSON.parse(fs.readFileSync(file, "utf8"));
+            const s = r.summary;
+            const verdict = r.verdict === "ALIVE" && s.unknown > 0 ? "UNVERIFIED" : r.verdict;
+            lines = [`verdict=${verdict}`, `monster=${s.monster}`, `alive=${s.alive}`, `unknown=${s.unknown}`, `report=${file}`];
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n");
+        ' "$report" || echo "::warning title=Dependency Guard::could not write the step outputs"
+        exit "$code"

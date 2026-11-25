@@ -24,7 +24,7 @@ async function fakeScan(o: ScanOptions): Promise<ScanResult> {
 async function serve(input: string): Promise<string[]> {
   const stream = new PassThrough();
   const out: string[] = [];
-  const server = startMcpServer({ input: stream, output: { write: (c) => (out.push(c), true) } }, { scan: fakeScan, cwd: '/work' });
+  const server = startMcpServer({ input: stream, output: { write: (c) => (out.push(c), true) } }, { scan: fakeScan, cwd: '/work', locate: (dir) => ({ dir }) });
   stream.end(input);
   await server.closed;
   return out.join('').split('\n').slice(0, -1);

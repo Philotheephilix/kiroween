@@ -74,7 +74,8 @@ export function createLiveView(stream: LiveStream, o: LiveOptions): LiveView {
 
   /** Usable cells per line; a terminal that reports no size (0) is taken as 80 wide. */
   const columns = (): number => Math.max(20, (stream.columns !== undefined && stream.columns > 0 ? stream.columns : 80) - 1);
-  const clearRegion = (): string => (drawn > 0 ? `\x1b[${drawn}A\x1b[0J` : '');
+  // "\r" first: a "^C" echo or a stray keystroke may have moved the cursor off column 0.
+  const clearRegion = (): string => (drawn > 0 ? `\r\x1b[${drawn}A\x1b[0J` : '');
 
   const row = (entry: OnTable, width: number): string => {
     if (width < 4 + 12 + LIGHTS_WIDTH) {
@@ -134,6 +135,8 @@ export function createLiveView(stream: LiveStream, o: LiveOptions): LiveView {
       if (stopped) return;
       switch (event.type) {
         case 'start':
+          // Nothing to examine: print nothing, so the caller can report it (or refuse it) in plain text.
+          if (event.total === 0) return;
           total = event.total;
           started = true;
           stream.write(

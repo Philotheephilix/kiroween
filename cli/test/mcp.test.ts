@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { cachePathFor } from '../src/cache.js';
+import { CATALOGUE } from '../src/catalogue.js';
 import { LedgerError } from '../src/lockfile.js';
 import { handleMessage, startMcpServer, SUPPORTED_PROTOCOL_VERSIONS } from '../src/mcp.js';
 import type { HandlerDeps } from '../src/mcp.js';
@@ -52,6 +53,7 @@ function deps(over: Partial<HandlerDeps> = {}): HandlerDeps & { calls: ScanOptio
     version: '9.9.9',
     cwd: '/work',
     session: {},
+    locate: (dir) => ({ dir }),
     scan: async (o) => {
       calls.push(o);
       const all = [patient('m', 'MONSTER'), patient('scar', 'ALIVE', true), patient('clean', 'ALIVE')];
@@ -159,16 +161,58 @@ describe('handleMessage: tools', () => {
     expect(unknown.content[0]!.text).toContain('Known codes: ');
   });
 
-  it('rejects bad arguments with -32602', async () => {
+  // UX-23: invalid arguments are a tool error the model can correct (SEP-1303); -32602 is for the protocol.
+  it('answers bad arguments with an isError result, and a malformed call with -32602', async () => {
     const d = deps();
-    expect(await call(d, 'autopsy_project', {})).toMatchObject({ error: { code: -32602, message: expect.stringContaining('missing required argument "path"') } });
-    expect(await call(d, 'autopsy_project', { path: 1 })).toMatchObject({ error: { code: -32602 } });
-    expect(await call(d, 'autopsy_project', { path: '.', only: [1] })).toMatchObject({ error: { code: -32602 } });
-    expect(await call(d, 'autopsy_project', { path: '.', bogus: true })).toMatchObject({ error: { code: -32602, message: expect.stringContaining('unknown argument "bogus"') } });
-    expect(await call(d, 'autopsy_project', 'nope')).toMatchObject({ error: { code: -32602 } });
+    const errorText = async (name: string, args: unknown): Promise<string> => {
+      const res = (await call(d, name, args))['result'] as { isError: boolean; content: { text: string }[] };
+      expect(res.isError).toBe(true);
+      return res.content[0]!.text;
+    };
+    expect(await errorText('autopsy_project', {})).toMatch(/^autopsy_project: missing required argument "path" \(Project directory holding package-lock.json/);
+    expect(await errorText('autopsy_project', { path: 1 })).toBe('autopsy_project: "path" must be a non-empty string, got 1.');
+    expect(await errorText('autopsy_project', { path: '.', offline: 'yes' })).toBe('autopsy_project: "offline" must be a boolean (true or false), got "yes".');
+    expect(await errorText('autopsy_project', { path: '.', only: [1] })).toBe('autopsy_project: "only" must be an array of non-empty package names, got [1].');
+    expect(await errorText('autopsy_project', { path: '.', bogus: true })).toBe('autopsy_project: unknown argument "bogus". autopsy_project takes: path, offline?, strict?, only?.');
+    expect(await errorText('autopsy_project', 'nope')).toMatch(/^autopsy_project: arguments must be an object/);
     expect(await call(d, 'no_such_tool', {})).toMatchObject({ error: { code: -32602, message: expect.stringContaining('Unknown tool') } });
     expect(await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call' }, d)).toMatchObject({ error: { code: -32602 } });
     expect(d.calls).toEqual([]);
+  });
+
+  // UX-06: a scan that examined nothing is never a pass.
+  it('answers an unmatched only, or nothing installed, with an isError result', async () => {
+    const typo = (await call(deps(), 'autopsy_project', { path: '/abs', only: ['mm'] }))['result'] as { isError: boolean; content: { text: string }[] };
+    expect(typo.isError).toBe(true);
+    expect(typo.content[0]!.text).toBe('only mm matched no installed package. Nothing was examined, so this is not a pass.');
+    const empty = deps({ scan: async (o) => fakeResult([], o.dir) });
+    const none = (await call(empty, 'autopsy_project', { path: '/abs', strict: true }))['result'] as { isError: boolean; content: { text: string }[] };
+    expect(none.isError).toBe(true);
+    expect(none.content[0]!.text).toMatch(/^node_modules is missing or empty: run npm ci first/);
+  });
+
+  // UX-03, UX-24
+  it('words the text for an agent: UNVERIFIED or UNKNOWN when bodies are UNKNOWN, and no CLI flags', async () => {
+    const many = Array.from({ length: 45 }, (_, i) => patient(`p${i}`, 'ALIVE'));
+    const partial = deps({ scan: async (o) => fakeResult([patient('cold', 'UNKNOWN'), ...many], o.dir) });
+    const res = (await call(partial, 'autopsy_project', { path: '/abs' }))['result'] as { content: { text: string }[]; structuredContent: { verdict: string } };
+    const text = res.content[0]!.text;
+    expect(text).toContain('VERDICT ? UNVERIFIED · 0 monster · 45 alive · 1 unknown');
+    expect(text).toContain('✓ 45 more ALIVE bodies, unscarred and not listed\n');
+    expect(text).not.toMatch(/--all|--strict|--verbose|──────/);
+    expect(res.structuredContent.verdict).toBe('ALIVE');
+    const nothing = deps({ scan: async (o) => fakeResult([patient('cold', 'UNKNOWN')], o.dir) });
+    const none = (await call(nothing, 'autopsy_project', { path: '/abs' }))['result'] as { content: { text: string }[]; structuredContent: { verdict: string } };
+    expect(none.structuredContent.verdict).toBe('UNKNOWN');
+    expect(none.content[0]!.text).toContain('VERDICT ? UNKNOWN');
+  });
+
+  // UX-09
+  it('says which project it examined when the path was a subdirectory', async () => {
+    const d = deps({ locate: (dir) => ({ dir: '/work', requested: dir }) });
+    const res = (await call(d, 'autopsy_project', { path: 'app/src' }))['result'] as { content: { text: string }[] };
+    expect(d.calls[0]?.dir).toBe('/work');
+    expect(res.content[0]!.text).toMatch(/^No lockfile in \/work\/app\/src; this is the autopsy of the project at \/work\.\n\n⚰/);
   });
 
   it('turns a failing scan into an isError result, not a protocol error', async () => {
@@ -187,6 +231,18 @@ describe('handleMessage: tools', () => {
   });
 });
 
+// ───────────────────────────── the Kiro power's skill ─────────────────────────────
+
+describe('kiro power autopsy skill', () => {
+  // UX-22: families, not an exhaustive list (new codes must not break this); whatever it names must exist, and a rule covers every critical code.
+  it('names only real finding codes, and says severity decides for the codes it does not name', () => {
+    const skill = readFileSync(path.join(CLI_DIR, '../kiro-power/skills/autopsy/SKILL.md'), 'utf8');
+    const named = [...skill.matchAll(/`([A-Z][A-Z0-9_]{3,})`/g)].map((m) => m[1]!).filter((c) => !['ALIVE', 'MONSTER', 'UNKNOWN', 'UNVERIFIED'].includes(c));
+    expect(named.filter((c) => !(c in CATALOGUE))).toEqual([]);
+    expect(skill).toContain('**every `critical` code is tampering or a forged ledger**, whether or not it is named here');
+  });
+});
+
 // ───────────────────────────── framing ─────────────────────────────
 
 describe('startMcpServer: line framing', () => {
@@ -198,6 +254,7 @@ describe('startMcpServer: line framing', () => {
     const server = startMcpServer(
       { input, output: { write: (c) => (lines.push(c), true) } },
       {
+        locate: (dir) => ({ dir }),
         scan: async (o) => {
           await gate;
           return fakeResult([patient('clean', 'ALIVE')], o.dir);
@@ -286,7 +343,11 @@ describe('MCP interop (official SDK client over stdio, built CLI)', () => {
 
       const failed = await client.callTool({ name: 'autopsy_project', arguments: { path: path.join(work, 'no-such-dir') } });
       expect(failed.isError).toBe(true);
-      expect((failed.content as { text: string }[])[0]!.text).toContain('No package-lock.json');
+      expect((failed.content as { text: string }[])[0]!.text).toBe(`${path.join(work, 'no-such-dir')} does not exist`);
+
+      const invalid = await client.callTool({ name: 'autopsy_project', arguments: { path: project, offline: 'yes' } });
+      expect(invalid.isError).toBe(true);
+      expect((invalid.content as { text: string }[])[0]!.text).toContain('"offline" must be a boolean');
     } finally {
       await client.close();
     }

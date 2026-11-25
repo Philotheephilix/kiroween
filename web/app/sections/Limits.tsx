@@ -26,7 +26,19 @@ const LIMITS: { lead: string; text: ReactNode }[] = [
     lead: 'npm only.',
     text: (
       <>
-        Lockfiles v2 and v3 (<code>package-lock.json</code>, <code>npm-shrinkwrap.json</code>). Yarn and pnpm layouts are out of scope.
+        Lockfiles v2 and v3 (<code>package-lock.json</code>, <code>npm-shrinkwrap.json</code>), with npm’s hoisted or linked
+        (<code>node_modules/.store</code>) layout. A <code>node_modules</code> laid out by pnpm, yarn berry or bun is refused with exit
+        2 rather than misjudged.
+      </>
+    ),
+  },
+  {
+    lead: 'Dot-folders and Windows shims.',
+    text: (
+      <>
+        Dot entries of <code>node_modules</code> other than <code>.bin</code> and <code>.store</code> (<code>.cache</code>,{' '}
+        <code>.vite</code>, generated <code>node_modules/.prisma</code>) are not verified, though Node can require some of them.{' '}
+        <code>.bin</code> entries are checked on POSIX only: Windows cmd-shims are not.
       </>
     ),
   },

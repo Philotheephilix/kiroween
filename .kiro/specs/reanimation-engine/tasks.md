@@ -21,3 +21,9 @@
   - _Requirements: 3.1–3.8_
 - [x] 8. patch-package support (`patches.ts`)
   - _Requirements: 6.1, 6.2_
+- [x] 9. Refuse foreign installs (`lockfile.ts assertNpmInstall`, `foreignInstall`): pnpm, yarn berry and bun layouts exit 2 with one line, even beside a package-lock.json
+  - Unit tests in `test/lockfile.test.ts`; field tests fp/26–29
+  - _Requirements: 1.6_
+- [x] 10. Census survey (`disk.ts surveyNodeModules`): loose files, special files, unlisted folders, links with lexical targets, folder links, `.bin` entries, nested trees at any depth and the linked-strategy `.store`
+  - Unit tests in `test/disk.test.ts` (FIFO, store survey); field tests attacker/39, 40, 16, 20, 47 and fp/24
+  - _Requirements: 5.5_

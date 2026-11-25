@@ -1,5 +1,7 @@
 import path from 'node:path';
 import { CATALOGUE, FINDING_CODES } from './catalogue.js';
+import { emptyScanError, GateError, gateResult, locateProject, onlyError } from './gate.js';
+import type { ProjectLocation } from './gate.js';
 import { LedgerError } from './lockfile.js';
 import { createStyle } from './render/ansi.js';
 import { formatBlock, formatReport, isScarred } from './render/report.js';
@@ -31,6 +33,8 @@ export interface McpDeps {
   version?: string;
   /** Directory that relative `path` arguments are resolved against (default process.cwd()). */
   cwd?: string;
+  /** Replaces the project lookup (tests whose scan is scripted). */
+  locate?: (dir: string) => ProjectLocation;
   log?: (msg: string) => void;
 }
 
@@ -99,7 +103,10 @@ const SUMMARY_SCHEMA = {
   required: ['examined', 'alive', 'monster', 'unknown', 'durationMs'],
 };
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true };
-const PATH_PROPERTY = { type: 'string', description: 'Project directory holding package-lock.json (absolute, or relative to the server working directory)' };
+const PATH_PROPERTY = {
+  type: 'string',
+  description: 'Project directory holding package-lock.json, or the lockfile itself (absolute, or relative to the server working directory). From a subdirectory, the nearest parent with a lockfile is used.',
+};
 const OFFLINE_PROPERTY = { type: 'boolean', description: 'Use the npm cache only, never the network (default false)' };
 
 interface ToolDefinition {
@@ -122,7 +129,7 @@ const TOOLS: readonly ToolDefinition[] = [
       properties: {
         path: PATH_PROPERTY,
         offline: OFFLINE_PROPERTY,
-        strict: { type: 'boolean', description: 'Report UNKNOWN overall when any body cannot be verified (default false)' },
+        strict: { type: 'boolean', description: 'Report UNKNOWN overall when any body cannot be verified (default false). A scan that verified no body at all is UNKNOWN regardless.' },
         only: { type: 'array', items: { type: 'string' }, description: 'Examine only these package names' },
       },
       required: ['path'],
@@ -193,27 +200,36 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Checks `args` against the tool's input schema (types, required, no extras). */
-function checkArguments(tool: ToolDefinition, args: unknown): Record<string, unknown> {
+const EXPECTED: Record<string, string> = { array: 'an array of non-empty package names', string: 'a non-empty string', boolean: 'a boolean (true or false)' };
+
+/**
+ * Checks `args` against the tool's input schema (types, required, no extras).
+ * Returns the arguments, or a message the model can act on: invalid arguments
+ * are a tool error (isError), not a protocol error (SEP-1303).
+ */
+function checkArguments(tool: ToolDefinition, args: unknown): Record<string, unknown> | string {
+  const schema = tool.inputSchema as { properties: Record<string, { type: string; description?: string }>; required: string[] };
+  const accepted = `${tool.name} takes: ${Object.keys(schema.properties)
+    .map((k) => (schema.required.includes(k) ? k : `${k}?`))
+    .join(', ')}.`;
   if (args === undefined) args = {};
-  if (!isRecord(args)) throw new InvalidParams(`${tool.name}: arguments must be an object`);
-  const schema = tool.inputSchema as { properties: Record<string, { type: string }>; required: string[] };
+  if (!isRecord(args)) return `${tool.name}: arguments must be an object. ${accepted}`;
   for (const key of Object.keys(args)) {
-    if (!(key in schema.properties)) throw new InvalidParams(`${tool.name}: unknown argument "${key}"`);
+    if (!(key in schema.properties)) return `${tool.name}: unknown argument "${key}". ${accepted}`;
   }
   for (const key of schema.required) {
-    if (args[key] === undefined) throw new InvalidParams(`${tool.name}: missing required argument "${key}"`);
+    if (args[key] === undefined) return `${tool.name}: missing required argument "${key}" (${schema.properties[key]?.description ?? EXPECTED[schema.properties[key]?.type ?? ''] ?? key}).`;
   }
   for (const [key, spec] of Object.entries(schema.properties)) {
     const value = args[key];
     if (value === undefined) continue;
     const ok =
       spec.type === 'array'
-        ? Array.isArray(value) && value.every((v) => typeof v === 'string' && v !== '')
+        ? Array.isArray(value) && value.every((v) => typeof v === 'string' && v.trim() !== '')
         : spec.type === 'string'
           ? typeof value === 'string' && value.trim() !== ''
           : typeof value === spec.type;
-    if (!ok) throw new InvalidParams(`${tool.name}: "${key}" must be ${spec.type === 'array' ? 'an array of package names' : `a non-empty ${spec.type}`}`);
+    if (!ok) return `${tool.name}: "${key}" must be ${EXPECTED[spec.type] ?? spec.type}, got ${JSON.stringify(value) ?? String(value)}.`;
   }
   return args;
 }
@@ -235,14 +251,27 @@ function toolError(text: string): ToolResult {
 }
 
 const PLAIN = { style: createStyle(false) };
+/** The plain report, worded for an agent: no rule, no CLI flags. */
+const AGENT = { ...PLAIN, agent: true };
+
+/** The project directory a `path` argument means: a lockfile's directory, or the nearest parent with a lockfile. */
+function projectDir(args: Record<string, unknown>, deps: HandlerDeps): { dir: string; note: string } {
+  const located = (deps.locate ?? locateProject)(path.resolve(deps.cwd ?? process.cwd(), args['path'] as string));
+  return { dir: located.dir, note: located.requested === undefined ? '' : `No lockfile in ${located.requested}; this is the autopsy of the project at ${located.dir}.\n\n` };
+}
 
 async function autopsyProject(args: Record<string, unknown>, deps: HandlerDeps): Promise<ToolResult> {
-  const options: ScanOptions = { dir: path.resolve(deps.cwd ?? process.cwd(), args['path'] as string), offline: args['offline'] === true, strict: args['strict'] === true };
-  if (Array.isArray(args['only']) && args['only'].length > 0) options.only = args['only'] as string[];
-  const result = await (deps.scan ?? scan)(options);
+  const { dir, note } = projectDir(args, deps);
+  const options: ScanOptions = { dir, offline: args['offline'] === true, strict: args['strict'] === true };
+  const only = Array.isArray(args['only']) ? (args['only'] as string[]).map((n) => n.trim()) : [];
+  if (only.length > 0) options.only = only;
+  const scanned = await (deps.scan ?? scan)(options);
+  const refusal = (only.length > 0 ? onlyError(scanned, only, 'only') : undefined) ?? emptyScanError(scanned);
+  if (refusal !== undefined) throw new GateError(`${refusal}. Nothing was examined, so this is not a pass.`);
+  const result = gateResult(scanned);
   deps.log?.(`autopsy_project ${result.root}: ${result.verdict}`);
   return textResult(
-    formatReport(result, PLAIN),
+    `${note}${formatReport(result, AGENT)}`,
     {
       verdict: result.verdict,
       summary: result.summary,
@@ -256,7 +285,8 @@ async function autopsyProject(args: Record<string, unknown>, deps: HandlerDeps):
 
 async function autopsyPackage(args: Record<string, unknown>, deps: HandlerDeps): Promise<ToolResult> {
   const name = (args['name'] as string).trim();
-  const result = await (deps.scan ?? scan)({ dir: path.resolve(deps.cwd ?? process.cwd(), args['path'] as string), offline: args['offline'] === true, only: [name] });
+  const { dir, note } = projectDir(args, deps);
+  const result = await (deps.scan ?? scan)({ dir, offline: args['offline'] === true, only: [name] });
   deps.log?.(`autopsy_package ${name} in ${result.root}: ${result.verdict}`);
   if (result.patients.length === 0) {
     const absent = result.absent.filter((a) => a.name === name);
@@ -264,7 +294,7 @@ async function autopsyPackage(args: Record<string, unknown>, deps: HandlerDeps):
     return toolError(`${name} is not installed in ${result.root}.${why}`);
   }
   const text = result.patients.map((p) => formatBlock(p, { ...PLAIN, verbose: true })).join('\n\n');
-  return textResult(`${text}\n\nVERDICT ${result.verdict} for ${name} (${result.patients.length} install path${result.patients.length === 1 ? '' : 's'})\n`, { name, verdict: result.verdict, patients: result.patients }, deps.session);
+  return textResult(`${note}${text}\n\nVERDICT ${result.verdict} for ${name} (${result.patients.length} install path${result.patients.length === 1 ? '' : 's'})\n`, { name, verdict: result.verdict, patients: result.patients }, deps.session);
 }
 
 function explainFinding(args: Record<string, unknown>, deps: HandlerDeps): ToolResult {
@@ -280,6 +310,7 @@ async function callTool(params: unknown, deps: HandlerDeps): Promise<ToolResult>
   const tool = TOOLS.find((t) => t.name === params['name']);
   if (!tool) throw new InvalidParams(`Unknown tool "${params['name']}". Tools: ${TOOLS.map((t) => t.name).join(', ')}`);
   const args = checkArguments(tool, params['arguments']);
+  if (typeof args === 'string') return toolError(args);
   try {
     if (tool.name === 'autopsy_project') return await autopsyProject(args, deps);
     if (tool.name === 'autopsy_package') return await autopsyPackage(args, deps);
@@ -288,7 +319,7 @@ async function callTool(params: unknown, deps: HandlerDeps): Promise<ToolResult>
     // Req 2.4: a failing tool is a result the model can read, not a protocol error.
     const message = error instanceof Error ? error.message : String(error);
     deps.log?.(`${tool.name} failed: ${message}`);
-    return toolError(error instanceof LedgerError ? message : `${tool.name} failed: ${message}`);
+    return toolError(error instanceof LedgerError || error instanceof GateError ? message : `${tool.name} failed: ${message}`);
   }
 }
 

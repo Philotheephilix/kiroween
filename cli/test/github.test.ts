@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { githubAnnotations, githubStepSummary } from '../src/render/github.js';
+import { githubAnnotations, githubError, githubStepSummary } from '../src/render/github.js';
 import type { PatientResult, ScanResult } from '../src/types.js';
 import { overallVerdict, summarize } from '../src/verdict.js';
 
@@ -74,10 +74,21 @@ describe('githubAnnotations', () => {
   it('is silent for an ALIVE project', () => {
     expect(githubAnnotations(result([]))).toEqual([]);
   });
+
+  // UX-17: the caller passes both paths with symlinks resolved; the root option wins over result.root.
+  it('relativises against the resolved root when one is given', () => {
+    const [line] = githubAnnotations(result([monster], '/link/ws/app'), { workspace: '/real/ws', root: '/real/ws/app' });
+    expect(line).toMatch(/^::error file=app\/node_modules\/is-odd\/index.js,/);
+  });
+
+  // UX-19
+  it('turns a fatal error into one escaped ::error', () => {
+    expect(githubError('/x: 100% broken\nsecond line')).toBe('::error title=Dependency Guard::/x: 100%25 broken%0Asecond line');
+  });
 });
 
 describe('githubStepSummary', () => {
-  it('renders counts, the next step and every non-ALIVE body with its evidence', () => {
+  it('renders counts, the next step, every MONSTER with its evidence and the UNKNOWN bodies in a table', () => {
     const md = githubStepSummary(result([monster, unknown]));
     expect(md).toContain('## ⚰ Dependency Guard: ☠ MONSTER');
     expect(md).toContain('| 1 | 1 | 0 |');
@@ -86,8 +97,26 @@ describe('githubStepSummary', () => {
     expect(md).toContain('<details open><summary>✗ <code>FILE_MODIFIED</code> index.js altered after publication (+1 −0)</summary>');
     expect(md).toContain('```diff\n+ // MALICIOUS: 100% steal, env\n```');
     expect(md).toContain('<details><summary>~ <code>FILE_MISSING</code>');
-    expect(md).toContain('### ? UNKNOWN `cold@1.0.0`');
-    expect(md).toContain('Reanimation failed (OFFLINE_CACHE_MISS): no tarball in the cache');
+    expect(md).toContain('### ? 1 UNKNOWN body\n\n| Package | Install path | Why it could not be verified |\n|---|---|---|\n| `cold@1.0.0` | `node_modules/cold` | OFFLINE_CACHE_MISS: no tarball in the cache |');
+    expect(md).toContain('Dependency Guard 0.1.0.');
+  });
+
+  // UX-18 (and UX-03): an honest heading, a relative path, and one compact table however many bodies are UNKNOWN.
+  it('stays short and honest when many bodies are UNKNOWN', () => {
+    const many = Array.from({ length: 58 }, (_, i) => ({ ...unknown, id: `node_modules/u${i}`, name: `u${i}` }));
+    const none = { ...result(many), verdict: 'UNKNOWN' as const };
+    const md = githubStepSummary(none, { workspace: '/home/runner/work/app', root: '/home/runner/work/app/app' });
+    expect(md).toMatch(/^## ⚰ Dependency Guard: \? UNKNOWN\n/);
+    expect(md).toContain('Autopsy of `app` (`package-lock.json`, online)');
+    expect(md).not.toContain('/home/runner');
+    expect(md.match(/^\| `u\d+@1\.0\.0` /gm)).toHaveLength(25);
+    expect(md).toContain('+33 more; run `depguard --json` for all of them.');
+    expect(md.split('\n').length).toBeLessThan(60);
+
+    const partial = githubStepSummary(result([unknown, { ...unknown, id: 'node_modules/ok', name: 'ok', verdict: 'ALIVE', organs: [] }]), { workspace: '/home/runner/work/app/app' });
+    expect(partial).toMatch(/^## ⚰ Dependency Guard: \? UNVERIFIED\n/);
+    expect(partial).toContain('Autopsy of `.`');
+    expect(githubStepSummary(result([]))).toMatch(/^## ⚰ Dependency Guard: ✓ ALIVE\n/);
   });
 
   it('keeps hostile text from breaking tables or fences', () => {
@@ -102,5 +131,7 @@ describe('githubStepSummary', () => {
     // Inside a code span GitHub renders it literally; outside one it is escaped.
     expect(md).toContain('### ☠ MONSTER `a|b<script>@3.0.1`');
     expect(md.replace(/`[^`\n]*`/g, '')).not.toContain('<script>');
+    const table = githubStepSummary(result([{ ...unknown, name: 'a|b' }]));
+    expect(table).toContain('| `a\\|b@1.0.0` |');
   });
 });

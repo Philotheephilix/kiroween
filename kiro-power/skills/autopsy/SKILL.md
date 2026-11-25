@@ -20,11 +20,15 @@ Do not run it to answer "is this package malicious?" about a package that was ma
 
 Use the `dependency-guard` MCP tools, and always pass absolute paths:
 
-1. `autopsy_project` with `path` set to the directory that holds `package-lock.json` (or `npm-shrinkwrap.json`). Add `only: ["name"]` to examine just some packages. Add `offline: true` only when the user asks or there is no network. Add `strict: true` when an UNKNOWN body should count as a failure.
+1. `autopsy_project` with `path` set to the directory that holds `package-lock.json` (or `npm-shrinkwrap.json`). A subdirectory works too: the nearest parent with a lockfile is examined, and the result says which. Add `only: ["name"]` to examine just some packages. Add `offline: true` only when the user asks or there is no network. Add `strict: true` when an UNKNOWN body should count as a failure.
 2. `autopsy_package` with `path` and `name` gives every organ report for every install path of one package.
 3. `explain_finding` with a finding `code` gives its organ, severity, meaning and remedy.
 
-If a tool result has `isError: true` (no lockfile, bad path, lockfile v1), report the message. A failed scan is not a pass.
+If a tool result has `isError: true`, report the message and act on it. A failed scan is not a pass. The common ones:
+- invalid arguments: the message names the argument and what the tool takes; fix the call and retry;
+- a path that does not exist, no lockfile, lockfile v1: tell the user;
+- `only` matched no installed package: use the suggested name, or drop `only`;
+- `node_modules is missing or empty`: nothing is installed, so there is nothing to verify. Ask before running `npm ci`.
 
 Without MCP, run the CLI in a terminal: `npx dependency-guard scan <dir>` (add `--json` for machine output). Do not type `npx depguard`. That name belongs to an unrelated npm package. `depguard` is only this tool's command after `npm i -g dependency-guard`.
 
@@ -34,9 +38,13 @@ Without MCP, run the CLI in a terminal: `npx dependency-guard scan <dir>` (add `
 |---|---|---|
 | **ALIVE** | byte-diff compared every file with the true body, and no organ raised a critical finding. | `0` |
 | **MONSTER** | At least one critical finding. One condemning organ is enough. | `1` |
-| **UNKNOWN** | The true body could not be reanimated (offline cache miss, git/file dependency, registry unreachable). It is never a pass. With `--strict` the scan fails. | `3` with `--strict` |
+| **UNKNOWN** | The true body could not be reanimated (offline cache miss, git/file dependency, registry unreachable). Nothing was verified for that body. | see below |
 
-Exit `2` means a usage or lockfile error.
+Per body, UNKNOWN means "not verified", never "fine". Overall:
+- some bodies UNKNOWN, the rest ALIVE: the report says `? UNVERIFIED`, and `verdict` stays `ALIVE` (exit `0`) unless `strict: true` (then `UNKNOWN`, exit `3`). Do not tell the user "all ALIVE": say how many bodies could not be verified;
+- every body UNKNOWN (nothing verified): `verdict` is `UNKNOWN` (exit `3`) even without `strict`.
+
+Exit `2` means a usage, path or lockfile error, or that nothing was installed.
 
 Report it in this order:
 1. The overall verdict and the counts.
@@ -48,29 +56,32 @@ Severity is evidence, not opinion. `critical` means the evidence alone proves ta
 
 ## What to do about it, by finding family
 
-**Files altered after publication** (`FILE_MODIFIED`, `FILE_ADDED`, `FILE_REPLACED_BY_SYMLINK`, all critical)
+Families are stable; codes inside them grow as the crew learns new tricks. The codes below are examples. Severity, not the list, decides: **every `critical` code is tampering or a forged ledger**, whether or not it is named here. For any code, `explain_finding` gives the exact meaning and remedy.
+
+**Files altered after publication** (byte-diff, critical: `FILE_MODIFIED`, `FILE_ADDED`, `FILE_REPLACED_BY_SYMLINK`, `FILE_REPLACED_BY_SPECIAL`)
 1. Stop running code in the project: no build, test, dev or npm scripts.
 2. Keep the evidence. Copy the affected package directory somewhere outside the project before you clean up.
 3. Read `SUSPICIOUS_CAPABILITY`, if present. It quotes what the altered code reaches for (environment variables, `.npmrc`, SSH keys, network, child processes). Rotate any secret it could have read.
 4. Run `rm -rf node_modules && npm ci`, then scan again.
 5. Find out how the change got onto the machine. Other projects on the same machine may be affected.
 
-**Install scripts stitched in** (`INSTALL_SCRIPT_ADDED`, `INSTALL_SCRIPT_CHANGED`, `IMPLICIT_INSTALL_SCRIPT`, all critical)
+**Install scripts stitched in** (script-sniffer, critical: `INSTALL_SCRIPT_ADDED`, `INSTALL_SCRIPT_CHANGED`, `IMPLICIT_INSTALL_SCRIPT`)
 Do not run `npm install`, `npm rebuild` or `npm ci` with scripts enabled until the project is clean. Reinstall with `npm ci --ignore-scripts`, scan again, and only then rebuild the packages that need it.
 
-**The ledger or the registry disagrees** (`LEDGER_BODY_MISMATCH`, `LEDGER_FORGED`, `SIGNATURE_INVALID`, `PROVENANCE_MISMATCH`, `PROVENANCE_SIGNATURE_INVALID`, all critical)
-The problem is upstream of `node_modules`: in the lockfile, the registry configuration or a proxy. Reinstalling would fetch the same thing. Check `git log -p package-lock.json` and `npm config get registry`, regenerate the affected lockfile entries from the public registry, and run `npm audit signatures`.
+**Something Node would load that npm never put there** (graph-drift, critical: `LOOSE_FILE`, `UNLISTED_DIRECTORY`, `SHADOW_MODULE`, `PACKAGE_DIR_SYMLINK`, `LINK_RETARGETED`, `BIN_LINK_HIJACKED`, `IDENTITY_SWAP`)
+A file, folder, link or `.bin` entry that `require()`, `npm run` or `npx` would pick up instead of the verified package, or a different package where the lockfile expects another. Treat it like altered files: stop, keep the evidence (`ls -l` the path first), `rm -rf node_modules && npm ci`, scan again. If the user ran `npm link` on purpose, unlink before scanning.
 
-**The graph disagrees with the ledger** (`IDENTITY_SWAP` critical; `STRAY_PACKAGE`, `VERSION_DRIFT`, `NO_INTEGRITY_RECORDED`, `INSECURE_RESOLVED` warn)
-A different package sitting where the lockfile expects another is tampering: run `npm ci`. Strays and drift are usually a stale install, and `npm ci` fixes them too. Missing integrity or plain-http `resolved` URLs mean the lockfile itself should be regenerated.
+**The ledger or the registry disagrees** (byte-diff and provenance, critical: `LEDGER_BODY_MISMATCH`, `LEDGER_FORGED`, `SIGNATURE_INVALID`, `PROVENANCE_MISMATCH`, `PROVENANCE_SIGNATURE_INVALID`; graph-drift, critical: `INTEGRITY_AMBIGUOUS`, `BUNDLE_FORGED`)
+The problem is upstream of `node_modules`: in the lockfile, the registry configuration or a proxy. Reinstalling would fetch the same thing. Check `git log -p package-lock.json` and `npm config get registry`, restore or regenerate the affected lockfile entries from a trusted commit or the public registry, and run `npm audit signatures`.
+
+**Scars: suspicious but explainable** (warn, e.g. `STRAY_PACKAGE`, `VERSION_DRIFT`, `FILE_MISSING`, `FILE_ADDED_DATA`, `NO_INTEGRITY_RECORDED`, `INSECURE_RESOLVED`, `SUSPICIOUS_CAPABILITY`)
+Usually a stale install or tool output written into `node_modules`; `npm ci` fixes most of them. Missing integrity or plain-http `resolved` URLs mean the lockfile itself should be regenerated. Never present a warn finding as proof of tampering.
 
 **Differences that are already explained** (`PATCHED`, `TRANSPLANT`, `NPM_BIN_SHEBANG_FIXED`, `FILE_GROWN`, `INSTALL_SCRIPT_PUBLISHED`)
 These are not tampering: a patch-package patch, an esbuild-style install, npm's own shebang fix, a native build, a published install script. Review `patches/` like any other code.
 
-**Could not be checked** (`NO_BODY`, `REGISTRY_UNREACHABLE`, `ATTESTATION_UNAVAILABLE`, `CACHE_POISONED`, `VERSION_UNPUBLISHED`)
+**Could not be checked** (`NO_BODY`, `NON_REGISTRY_SOURCE`, `REGISTRY_UNREACHABLE`, `ATTESTATION_UNAVAILABLE`, `CACHE_POISONED`, `VERSION_UNPUBLISHED`)
 Run online, or warm the npm cache with `npm ci`, and retry. Git, file and link dependencies have no published body to compare with. `CACHE_POISONED`: run `npm cache verify`. `VERSION_UNPUBLISHED`: npm removes malware versions this way, so check the package's advisories and upgrade or remove it.
-
-For any code not listed here, call `explain_finding`.
 
 ## Honest limits
 
@@ -78,4 +89,4 @@ For any code not listed here, call `explain_finding`.
 - A scan triggered by `postinstall` is a convenience: a malicious package can run before it. CI (the GitHub Action) is the trustworthy gate.
 - npm only (lockfile v2/v3). Yarn and pnpm layouts are out of scope.
 - The provenance organ verifies the registry signature, the provenance subject and the DSSE signature. It does not check the Fulcio certificate chain or Rekor inclusion. `npm audit signatures` does.
-- Native builds legitimately grow files. These are reported as `FILE_GROWN`, not hidden.
+- Native builds legitimately grow files. These are recorded as `FILE_GROWN`, an info finding: it never condemns, and the CLI shows it with `--verbose` (add `--all` on projects with more than 40 packages). `autopsy_package` always shows it.

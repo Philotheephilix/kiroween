@@ -45,17 +45,18 @@ Something was stitched into node_modules after publication. Reinstall with `npm 
 
 | Flag | Meaning |
 |---|---|
-| `scan [dir]` | The autopsy (the default command). `dir` holds `package-lock.json` or `npm-shrinkwrap.json`. Default: `.` |
+| `scan [dir]` | The autopsy (the default command). `dir` holds `package-lock.json` or `npm-shrinkwrap.json`, or is that lockfile itself. Default: `.`. From a subdirectory, the nearest parent with a lockfile is scanned, as npm would, and stderr says which one. A path that does not exist, or a file that is not a lockfile, is an error (exit 2) |
 | `mcp` | Serve the autopsy as MCP tools over stdio (see below) |
 | `--offline` | Use the npm cache only and never touch the network. The provenance organ abstains, and bodies missing from the cache are UNKNOWN |
 | `--strict` | Exit 3 when any body is UNKNOWN |
-| `--only <name>` | Examine only this package, at every install path. Repeatable, or comma-separated |
+| `--only <name>` | Examine only this package, at every install path. Repeatable, or comma-separated. Names only, no `@version`. A name that matches no installed package is an error (exit 2), with a "did you mean" hint |
 | `--json` | Print one `ScanResult` JSON document on stdout and nothing else |
+| `--report <file>` | Also write that `ScanResult` JSON document to `<file>`, whatever is printed |
 | `--all` | List every ALIVE body (by default they are listed only when 40 or fewer were examined) |
-| `--verbose` | Also show info findings (signatures verified, published install scripts, files grown by native builds) |
+| `--verbose` | Also show the info findings (signatures verified, published install scripts, files grown by native builds) of the bodies that are listed. Beyond 40 examined, unscarred ALIVE bodies are listed only with `--all`, so use `--verbose --all` to see every info finding |
 | `--concurrency <n>` | Packages examined at once (default 8) |
 | `--registry <url>` | Registry (default: `$npm_config_registry` or `https://registry.npmjs.org`) |
-| `--cache <dir>` | npm cache root, the directory that holds `_cacache` (default: `$npm_config_cache` or `~/.npm`) |
+| `--cache <dir>` | npm cache root, the directory that holds `_cacache` (default: `$npm_config_cache` or `~/.npm`). It must exist: a mistyped path is an error (exit 2), not an empty cache |
 | `--no-color`, `--color` | Turn colour off or force it on. `NO_COLOR` and `FORCE_COLOR` are honoured too |
 | `-v`, `--version` / `-h`, `--help` | Version / usage |
 
@@ -65,10 +66,12 @@ Behind an HTTPS proxy, set `NODE_USE_ENV_PROXY=1` so Node's `fetch` uses `HTTPS_
 
 | Code | Meaning |
 |---|---|
-| `0` | ALIVE: no examined body was condemned |
+| `0` | No examined body was condemned. The verdict line says `✓ ALIVE` when every body was verified, and `? UNVERIFIED` (yellow) when some were UNKNOWN |
 | `1` | MONSTER: at least one body has a critical finding |
-| `2` | Error: bad arguments, no lockfile, unreadable or v1 lockfile |
-| `3` | UNKNOWN under `--strict`: some body could not be rebuilt |
+| `2` | Error: bad arguments, no lockfile, unreadable or v1 lockfile, or a `node_modules` laid out by pnpm, yarn berry or bun. Also a path that does not exist, `--only` names that match nothing, and nothing installed (`node_modules is missing or empty: run npm ci first`). One line on stderr, plus one `::error` annotation in GitHub Actions |
+| `3` | UNKNOWN: under `--strict`, some body could not be rebuilt; without it, not a single body could be verified (nothing ALIVE, nothing condemned) |
+
+A pipe that closes early (`depguard --json | head`) ends the run quietly with the verdict's exit code.
 
 ## The crew and the vote
 
@@ -77,11 +80,11 @@ Behind an HTTPS proxy, set `NODE_USE_ENV_PROXY=1` so Node's `fetch` uses `HTTPS_
 | `byte-diff` | Do the installed files match the true body, byte for byte? |
 | `script-sniffer` | Was an install script stitched in, and does altered code reach for secrets, shells or the network? |
 | `provenance` | Does the registry's ECDSA signature vouch for this integrity, and does SLSA provenance bind to this exact tarball? |
-| `graph-drift` | Does the installed graph match the lockfile (strays, version drift, swapped identities)? |
+| `graph-drift` | Does the installed graph match the lockfile (strays, version drift, swapped identities), and is everything else Node could load from `node_modules` accounted for (loose files, folders without a `package.json`, `.bin` links, workspace links, forged `inBundle` flags)? |
 
-One critical finding from any organ makes a MONSTER. A body that cannot be rebuilt is UNKNOWN, never a silent pass. Differences with a known, benign cause are reported as scars, not tampering: patch-package patches (`PATCHED`), native builds (`FILE_GROWN`), esbuild's binary hard-link (`TRANSPLANT`) and npm's shebang fix (`NPM_BIN_SHEBANG_FIXED`).
+One critical finding from any organ makes a MONSTER. A body that cannot be rebuilt is UNKNOWN, and is never shown as a pass: with some UNKNOWN bodies the verdict reads `? UNVERIFIED` (exit 0, or 3 with `--strict`), and a scan that verified nothing is UNKNOWN (exit 3). Differences with a known, benign cause are reported as scars, not tampering: patch-package patches (`PATCHED`), native builds (`FILE_GROWN`), esbuild's binary hard-link (`TRANSPLANT`) and npm's shebang fix (`NPM_BIN_SHEBANG_FIXED`).
 
-Every finding has a stable code. The catalogue, with meaning and remedy for each code, is in the [autopsy-crew design](https://github.com/Philotheephilix/kiroween/blob/main/.kiro/specs/autopsy-crew/design.md#finding-catalogue) and in [`src/catalogue.ts`](https://github.com/Philotheephilix/kiroween/blob/main/cli/src/catalogue.ts). The MCP tool `explain_finding` answers from it.
+Every finding has a stable code. The catalogue, with meaning and remedy for each code, is in the [autopsy-crew design](https://github.com/Philotheephilix/kiroween/blob/main/.kiro/specs/autopsy-crew/design.md#finding-catalogue) and in [`src/catalogue.ts`](https://github.com/Philotheephilix/kiroween/blob/main/cli/src/catalogue.ts). The MCP tool `explain_finding` answers from it. Census codes (graph-drift) cover what lies in `node_modules` besides packages: `LOOSE_FILE`, `UNLISTED_DIRECTORY`, `BIN_LINK_HIJACKED`, `LINK_RETARGETED`, `PACKAGE_DIR_SYMLINK`, `SHADOW_MODULE` and `BUNDLE_FORGED`; byte-diff adds `FILE_REPLACED_BY_SPECIAL` for a published file turned into a FIFO, socket or device.
 
 ## JSON output
 
@@ -128,13 +131,13 @@ Every finding has a stable code. The catalogue, with meaning and remedy for each
 }
 ```
 
-The example above is abridged. A patient that could not be rebuilt carries `reanimationError: { reason, message }` instead of `bodySource`. `absent` lists lockfile entries with nothing on disk (`reason`: `optional`, `dev`, `peer` or `missing`); they never change the verdict.
+The example above is abridged. A patient that could not be rebuilt carries `reanimationError: { reason, message }` instead of `bodySource`. `absent` lists lockfile entries with nothing on disk (`reason`: `optional`, `dev`, `peer` or `missing`); they never change the verdict, but a lockfile with nothing installed at all is refused (exit 2). `verdict` is `UNKNOWN` under `--strict` when any body is, and always when not a single body could be verified; otherwise check `summary.unknown` before calling an `ALIVE` verdict a full pass.
 
 Patients are sorted MONSTER first, then UNKNOWN, then ALIVE, then by install path. Apart from `durationMs`, the same disk, lockfile and sources always give the same result.
 
 ## In CI
 
-When `GITHUB_ACTIONS=true`, the CLI writes an `::error` annotation for every critical finding and appends an autopsy table to `$GITHUB_STEP_SUMMARY`. The repository ships a GitHub Action:
+When `GITHUB_ACTIONS=true`, the CLI writes an `::error` annotation for every critical finding (paths relative to `$GITHUB_WORKSPACE`, symlinks resolved), one `::error` for a failure that stops the scan (exit 2), and appends an autopsy to `$GITHUB_STEP_SUMMARY`: the verdict, the counts, every MONSTER with its evidence, and the UNKNOWN bodies in one table. The repository ships a GitHub Action:
 
 ```yaml
 - uses: actions/setup-node@v5
@@ -142,10 +145,18 @@ When `GITHUB_ACTIONS=true`, the CLI writes an `::error` annotation for every cri
     node-version: 22
 - run: npm ci
 - uses: Philotheephilix/kiroween@main   # pin a commit SHA in production
+  id: autopsy
   with:
     path: .
     strict: true
+- if: always() && steps.autopsy.outputs.report != ''
+  uses: actions/upload-artifact@v4
+  with:
+    name: dependency-guard-report
+    path: ${{ steps.autopsy.outputs.report }}
 ```
+
+Its outputs: `verdict` (`ALIVE`, `UNVERIFIED`, `UNKNOWN`, `MONSTER`, or `ERROR` when the scan did not run), `monster`, `alive` and `unknown` (counts), and `report`, the path of the JSON report in `$RUNNER_TEMP`.
 
 ## MCP server
 
@@ -157,7 +168,7 @@ When `GITHUB_ACTIONS=true`, the CLI writes an `::error` annotation for every cri
 | `autopsy_package` | `path`, `name`, optional `offline` | Every organ report for every install path of that package |
 | `explain_finding` | `code` | Organ, severity, meaning and remedy of a finding code |
 
-A failed scan (no lockfile, bad path) comes back as a tool result with `isError: true`.
+A failed scan comes back as a tool result with `isError: true` and a message the model can act on: invalid arguments, a path that does not exist, no lockfile, `only` names that match no installed package, or nothing installed. A scan that verified no body at all has the verdict `UNKNOWN`. The `path` may be a subdirectory (the nearest parent with a lockfile is examined, and the text says so) or the lockfile itself.
 
 ```json
 { "mcpServers": { "dependency-guard": { "command": "npx", "args": ["-y", "dependency-guard", "mcp"] } } }
@@ -168,11 +179,15 @@ For Kiro, a power with this server and an `autopsy` skill lives in [`kiro-power/
 ## From code
 
 ```js
-import { scan, formatReport } from 'dependency-guard';
+import { createStyle, formatReport, scan } from 'dependency-guard';
 
 const result = await scan({ dir: process.cwd(), strict: true });
+process.stdout.write(formatReport(result));                                  // plain text
+// process.stdout.write(formatReport(result, { style: createStyle(true) })); // with ANSI colour
 if (result.verdict !== 'ALIVE') process.exitCode = 1;
 ```
+
+`scan()` takes the project root itself (the directory that holds the lockfile) and returns the raw `ScanResult`; the CLI's extra gates (walking up from a subdirectory, refusing an empty scan, UNKNOWN when nothing was verified) are not applied.
 
 ## Limits
 

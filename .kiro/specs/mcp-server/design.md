@@ -11,7 +11,7 @@ export const CATALOGUE: Record<string, { organ: OrganId; severity: Severity; mea
 ```
 Line framing: buffer stdin, split on `\n`, ignore blank lines, and handle each message concurrently. Responses are written as `JSON.stringify(msg) + '\n'`. The server exits when stdin ends, after in-flight requests finish.
 
-Tool results use `content: [{ type: 'text', text }]`. When the negotiated version is ≥ `2025-06-18`, they also carry `structuredContent` and the tool definitions include `outputSchema`.
+Tool results use `content: [{ type: 'text', text }]`. `checkArguments` returns a message instead of throwing, and `callTool` turns it into `isError: true`; `-32602` stays for a missing tool name or an unknown tool. `autopsy_project` uses `gate.ts` like the CLI: `locateProject` for `path`, `onlyError(…, 'only')` and `emptyScanError` (both `isError`), and `gateResult` for the verdict. Its text is `formatReport(result, { style: plain, agent: true })`: no rule and no CLI flags. When the negotiated version is ≥ `2025-06-18`, they also carry `structuredContent` and the tool definitions include `outputSchema`.
 
 ## Correctness properties
 - **Property 1: One response per request.** *For any* sequence of requests with distinct ids (valid or not), the server writes exactly one response per id and none for notifications. **Validates: Requirements 1.1, 1.3**

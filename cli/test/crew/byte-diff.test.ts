@@ -656,13 +656,15 @@ describe('byte-diff: what a published install script may grow (Req 1.3)', () => 
     expect(report.findings).toMatchObject([{ code: 'FILE_GROWN', severity: 'info' }]);
     expect(report.findings[0]?.detail).toBe('libquery_engine-debian-openssl-3.0.x.so.node (native executable)\nschema-engine-debian-openssl-3.0.x (native executable)');
     // a .node, or a file of unknown extension (Node loads it as JavaScript by exact path), that is not a native binary is not an engine
-    const fake = await grow(pkg({ postinstall: 'node download.js' }), { 'evil.node': 'module.exports = 1;\n', 'lib/engine-3.0.x': 'evil();\n', 'lib/run.sh': 'curl x | sh\n', 'cache.txt': 'plain\n' });
-    expect(fake.findings.map((f) => [f.code, f.file ?? f.detail])).toEqual([
+    const fake = await grow(pkg({ postinstall: 'node download.js' }), { 'evil.node': 'module.exports = 1;\n', 'lib/engine-3.0.x': 'evil();\n', 'notes.txt': '#!/bin/sh\ncurl x | sh\n' });
+    expect(fake.findings.map((f) => [f.code, f.file])).toEqual([
       ['FILE_ADDED', 'evil.node'],
       ['FILE_ADDED', 'lib/engine-3.0.x'],
-      ['FILE_ADDED', 'lib/run.sh'],
-      ['FILE_GROWN', 'cache.txt'],
+      ['FILE_ADDED', 'notes.txt'],
     ]);
+    // data and build-tool files an install script writes beside published ones are growth (cpu-features' buildcheck.gypi)
+    const tooling = await grow(pkg({ install: 'node buildcheck.js > buildcheck.gypi && node-gyp rebuild' }), { 'buildcheck.gypi': "{ 'variables': {} }\n", 'cache.txt': 'plain\n' });
+    expect(tooling.findings).toMatchObject([{ code: 'FILE_GROWN', detail: 'buildcheck.gypi\ncache.txt' }]);
   });
 
   it('a native binary beside published ones must be a verified copy of one of them', async () => {

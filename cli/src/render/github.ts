@@ -1,6 +1,7 @@
 import path from 'node:path';
 import type { Finding, PatientResult, ScanResult } from '../types.js';
-import { nextStep } from './report.js';
+import { headline, nextStep } from './report.js';
+import type { Headline } from './report.js';
 
 /**
  * The CI gate's voice in GitHub Actions (Requirement 4.1): workflow-command
@@ -11,12 +12,20 @@ import { nextStep } from './report.js';
 export interface GithubOptions {
   /** $GITHUB_WORKSPACE: annotation paths are made relative to it when the scan root lies inside. */
   workspace?: string;
+  /**
+   * The scan root as it compares with `workspace` (default result.root). The
+   * caller passes both with symlinks resolved, so a workspace reached through
+   * a symlink still yields relative paths.
+   */
+  root?: string;
 }
 
 /** Most annotations GitHub shows per step; more are noise. */
 const MAX_WARNINGS = 10;
 const EVIDENCE_LINES = 12;
 const MAX_SUMMARY_PATIENTS = 50;
+/** UNKNOWN bodies listed in the step summary's table before the rest are counted. */
+const MAX_UNKNOWN_ROWS = 25;
 
 /** Workflow-command message escaping. */
 function escapeData(s: string): string {
@@ -36,14 +45,24 @@ function command(kind: 'error' | 'warning', props: Record<string, string | undef
   return `::${kind}${list ? ` ${list}` : ''}::${escapeData(message)}`;
 }
 
-function filePath(result: ScanResult, r: PatientResult, f: Finding, workspace: string | undefined): string | undefined {
+/** `absolute` relative to the workspace (POSIX separators) when it lies inside, else undefined. */
+function insideWorkspace(absolute: string, workspace: string | undefined): string | undefined {
+  if (!workspace) return undefined;
+  const relative = path.relative(workspace, absolute);
+  if (relative.startsWith('..') || path.isAbsolute(relative)) return undefined;
+  return relative.split(path.sep).join('/');
+}
+
+/** One `::error` for a failure that stopped the scan (exit 2), so the run shows why. */
+export function githubError(message: string): string {
+  return command('error', { title: 'Dependency Guard' }, message);
+}
+
+function filePath(result: ScanResult, r: PatientResult, f: Finding, opts: GithubOptions): string | undefined {
   if (f.file === undefined) return undefined;
-  const absolute = path.join(result.root, ...r.id.split('/'), ...f.file.split('/'));
-  if (workspace) {
-    const relative = path.relative(workspace, absolute);
-    if (relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative)) return relative.split(path.sep).join('/');
-  }
-  return absolute.split(path.sep).join('/');
+  const absolute = path.join(opts.root ?? result.root, ...r.id.split('/'), ...f.file.split('/'));
+  const relative = insideWorkspace(absolute, opts.workspace);
+  return relative !== undefined && relative !== '' ? relative : absolute.split(path.sep).join('/');
 }
 
 function withEvidence(message: string, detail: string | undefined): string {
@@ -62,7 +81,7 @@ export function githubAnnotations(result: ScanResult, opts: GithubOptions = {}):
     const who = `${r.name}@${r.version}`;
     const critical = r.organs.flatMap((o) => o.findings.filter((f) => f.severity === 'critical'));
     for (const f of critical) {
-      out.push(command('error', { file: filePath(result, r, f, opts.workspace), title: `MONSTER ${who}: ${f.code}` }, withEvidence(`${r.id}: ${f.message}`, f.detail)));
+      out.push(command('error', { file: filePath(result, r, f, opts), title: `MONSTER ${who}: ${f.code}` }, withEvidence(`${r.id}: ${f.message}`, f.detail)));
     }
     if (critical.length === 0) {
       const condemning = r.organs.filter((o) => o.vote === 'monster').map((o) => `${o.organ}: ${o.summary}`);
@@ -71,8 +90,7 @@ export function githubAnnotations(result: ScanResult, opts: GithubOptions = {}):
   }
   const unknown = result.patients.filter((r) => r.verdict === 'UNKNOWN');
   for (const r of unknown.slice(0, MAX_WARNINGS)) {
-    const why = r.reanimationError ? `${r.reanimationError.reason}: ${r.reanimationError.message}` : (r.organs.find((o) => o.organ === 'byte-diff')?.summary ?? 'not examined');
-    out.push(command('warning', { title: `UNKNOWN ${r.name}@${r.version}` }, `${r.id}: the true body could not be reanimated (${why})`));
+    out.push(command('warning', { title: `UNKNOWN ${r.name}@${r.version}` }, `${r.id}: the true body could not be reanimated (${unknownReason(r)})`));
   }
   if (unknown.length > MAX_WARNINGS) {
     out.push(command('warning', { title: 'UNKNOWN bodies' }, `${unknown.length - MAX_WARNINGS} more bodies could not be reanimated; see the step summary`));
@@ -103,7 +121,7 @@ function codeBlock(text: string): string {
   return `${fence}${diffy ? 'diff' : 'text'}\n${text}\n${fence}`;
 }
 
-const VERDICT_TEXT = { MONSTER: '☠ MONSTER', UNKNOWN: '? UNKNOWN', ALIVE: '✓ ALIVE' } as const;
+const VERDICT_TEXT: Record<Headline, string> = { MONSTER: '☠ MONSTER', UNKNOWN: '? UNKNOWN', UNVERIFIED: '? UNVERIFIED', ALIVE: '✓ ALIVE' };
 const VOTE_TEXT = { monster: '✗ monster', alive: '✓ alive', abstain: '· abstain' } as const;
 
 function patientSection(r: PatientResult): string {
@@ -121,13 +139,33 @@ function patientSection(r: PatientResult): string {
   return parts.join('\n');
 }
 
-/** Markdown for $GITHUB_STEP_SUMMARY: counts, then every MONSTER and UNKNOWN body in detail. */
-export function githubStepSummary(result: ScanResult): string {
+/** Why an UNKNOWN body could not be verified, in one line. */
+function unknownReason(r: PatientResult): string {
+  if (r.reanimationError) return `${r.reanimationError.reason}: ${r.reanimationError.message}`;
+  return r.organs.find((o) => o.organ === 'byte-diff')?.summary ?? 'not examined';
+}
+
+/** UNKNOWN bodies as one compact table: they share a cause far more often than not. */
+function unknownTable(unknown: readonly PatientResult[]): string[] {
+  if (unknown.length === 0) return [];
+  const lines = [`### ? ${unknown.length} UNKNOWN ${unknown.length === 1 ? 'body' : 'bodies'}`, '', '| Package | Install path | Why it could not be verified |', '|---|---|---|'];
+  // In a table, a pipe ends the cell even inside a code span unless escaped.
+  const span = (s: string): string => code(s).replace(/\|/g, '\\|');
+  for (const r of unknown.slice(0, MAX_UNKNOWN_ROWS)) lines.push(`| ${span(`${r.name}@${r.version}`)} | ${span(r.id)} | ${cell(unknownReason(r))} |`);
+  if (unknown.length > MAX_UNKNOWN_ROWS) lines.push('', `+${unknown.length - MAX_UNKNOWN_ROWS} more; run \`depguard --json\` for all of them.`);
+  lines.push('');
+  return lines;
+}
+
+/** Markdown for $GITHUB_STEP_SUMMARY: counts, every MONSTER in detail, then the UNKNOWN bodies in one table. */
+export function githubStepSummary(result: ScanResult, opts: GithubOptions = {}): string {
   const s = result.summary;
+  const where = insideWorkspace(opts.root ?? result.root, opts.workspace);
+  const shown = where === undefined ? result.root : where === '' ? '.' : where;
   const lines = [
-    `## ⚰ Dependency Guard: ${VERDICT_TEXT[result.verdict]}`,
+    `## ⚰ Dependency Guard: ${VERDICT_TEXT[headline(result)]}`,
     '',
-    `Autopsy of ${code(result.root)} (${code(path.basename(result.lockfile))}, ${result.offline ? 'offline' : 'online'}): ${s.examined} examined in ${(s.durationMs / 1000).toFixed(2)}s.`,
+    `Autopsy of ${code(shown)} (${code(path.basename(result.lockfile))}, ${result.offline ? 'offline' : 'online'}): ${s.examined} examined in ${(s.durationMs / 1000).toFixed(2)}s · Dependency Guard ${cell(result.tool.version)}.`,
     '',
     '| ☠ monster | ? unknown | ✓ alive |',
     '|---:|---:|---:|',
@@ -136,8 +174,9 @@ export function githubStepSummary(result: ScanResult): string {
     `**${cell(nextStep(result))}**`,
     '',
   ];
-  const flagged = result.patients.filter((r) => r.verdict !== 'ALIVE');
-  for (const r of flagged.slice(0, MAX_SUMMARY_PATIENTS)) lines.push(patientSection(r));
-  if (flagged.length > MAX_SUMMARY_PATIENTS) lines.push(`… and ${flagged.length - MAX_SUMMARY_PATIENTS} more; run \`depguard --json\` for all of them.`, '');
+  const monsters = result.patients.filter((r) => r.verdict === 'MONSTER');
+  for (const r of monsters.slice(0, MAX_SUMMARY_PATIENTS)) lines.push(patientSection(r));
+  if (monsters.length > MAX_SUMMARY_PATIENTS) lines.push(`+${monsters.length - MAX_SUMMARY_PATIENTS} more MONSTER bodies; run \`depguard --json\` for all of them.`, '');
+  lines.push(...unknownTable(result.patients.filter((r) => r.verdict === 'UNKNOWN')));
   return `${lines.join('\n')}\n`;
 }

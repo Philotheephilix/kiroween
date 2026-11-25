@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { colorEnabled, createStyle, stripAnsi, truncate, visibleWidth } from '../src/render/ansi.js';
 import { createLiveView, progressBar } from '../src/render/live.js';
-import { ALIVE_LIST_LIMIT, clean, formatPatient, formatReport, formatVerdict, nextStep } from '../src/render/report.js';
+import { ALIVE_LIST_LIMIT, clean, formatPatient, formatReport, formatVerdict, headline, nextStep } from '../src/render/report.js';
 import type { Finding, OrganReport, PatientResult, ScanEvent, ScanResult } from '../src/types.js';
 import { overallVerdict, summarize } from '../src/verdict.js';
 
@@ -160,11 +160,72 @@ describe('formatReport', () => {
     ]);
     const r = result([unknown, alive('a')]);
     expect(nextStep(r)).toMatch(/^No monsters, but 1 body could not be reanimated/);
-    expect(nextStep(result([unknown], { verdict: 'UNKNOWN' }))).toBe('Some bodies could not be reanimated; run online or warm the npm cache (npm ci) and retry.');
+    expect(nextStep(result([unknown, alive('a')], { verdict: 'UNKNOWN' }))).toBe('Some bodies could not be reanimated; run online or warm the npm cache (npm ci) and retry.');
     const unreadable: PatientResult = { ...unknown, id: 'node_modules/linked', reanimationError: undefined } as PatientResult;
     delete unreadable.reanimationError;
     expect(nextStep(result([unreadable, alive('a')]))).toBe('No monsters, but 1 body could not be verified (UNKNOWN above); pass --strict to fail on them.');
-    expect(nextStep(result([unreadable], { verdict: 'UNKNOWN' }))).toBe('Some bodies could not be verified; read the UNKNOWN blocks above.');
+    expect(nextStep(result([unreadable, alive('a')], { verdict: 'UNKNOWN' }))).toBe('Some bodies could not be verified; read the UNKNOWN blocks above.');
+    expect(nextStep(result([unreadable], { verdict: 'UNKNOWN' }))).toBe('Nothing was verified; read the UNKNOWN blocks above.');
+  });
+
+  // UX-03: a scan with UNKNOWN bodies is never a green ALIVE.
+  it('labels a pass with UNKNOWN bodies UNVERIFIED, in yellow, and says what to do', () => {
+    const unknown: PatientResult = { ...alive('cold'), verdict: 'UNKNOWN', reanimationError: { reason: 'OFFLINE_CACHE_MISS', message: 'not in the cache' } };
+    const partial = result([unknown, alive('a')]);
+    expect(partial.verdict).toBe('ALIVE');
+    expect(headline(partial)).toBe('UNVERIFIED');
+    const text = formatVerdict(partial, plain);
+    expect(text).toContain('VERDICT ? UNVERIFIED · 0 monster · 1 alive · 1 unknown');
+    expect(text).not.toContain('✓ ALIVE');
+    expect(text).toContain('pass --strict to fail on them');
+    expect(formatVerdict(partial, { style: createStyle(true) })).toContain('\x1b[1m\x1b[33m? UNVERIFIED');
+    expect(headline(result([alive('a')]))).toBe('ALIVE');
+    expect(headline(result([isOdd, unknown]))).toBe('MONSTER');
+
+    const none = result([unknown], { verdict: 'UNKNOWN', offline: true });
+    expect(formatVerdict(none, plain)).toContain('VERDICT ? UNKNOWN · 0 monster · 0 alive · 1 unknown');
+    expect(nextStep(none)).toBe('Nothing was verified: no true body could be reanimated from the npm cache. Run online or warm the npm cache (npm ci) and retry.');
+  });
+
+  // UX-21
+  it('formats with the plain style when no options are given, as the public API exports it', async () => {
+    const r = result([isOdd]);
+    expect(formatReport(r)).toBe(formatReport(r, plain));
+    const api = await import('../src/index.js');
+    expect(api.formatReport(r)).toContain('VERDICT ☠ MONSTER');
+    expect(api.formatReport(r, { style: api.createStyle(true) })).toContain('\x1b[31m');
+  });
+
+  // UX-12
+  it('fits the verdict rule to the terminal width', () => {
+    const r = result([alive('a')]);
+    expect(formatVerdict(r, plain).split('\n')[0]).toBe('─'.repeat(56));
+    expect(formatVerdict(r, { ...plain, width: 40 }).split('\n')[0]).toBe('─'.repeat(39));
+    expect(formatVerdict(r, { ...plain, width: 200 }).split('\n')[0]).toBe('─'.repeat(56));
+  });
+
+  // UX-27: summaries are cut only where the terminal width demands it.
+  it('prints organ summaries in full unless a terminal width is given', () => {
+    const long = 'x'.repeat(90);
+    const p: PatientResult = { ...isOdd, organs: [organ('byte-diff', 'monster', long)] };
+    expect(formatPatient(p, plain)).toContain(long);
+    const narrow = formatPatient(p, { ...plain, width: 60 });
+    expect(narrow).not.toContain(long);
+    for (const line of narrow.split('\n')) expect(visibleWidth(line)).toBeLessThanOrEqual(59);
+    expect(narrow).toContain('…');
+  });
+
+  // UX-24, UX-16
+  it('words the report for an agent without CLI flags, and for --verbose names --all', () => {
+    const many = Array.from({ length: ALIVE_LIST_LIMIT + 2 }, (_, i) => alive(`p${i}`));
+    const unknown: PatientResult = { ...alive('cold'), verdict: 'UNKNOWN', reanimationError: { reason: 'OFFLINE_CACHE_MISS', message: 'm' } };
+    const r = result([unknown, ...many]);
+    const agent = formatReport(r, { ...plain, agent: true });
+    expect(agent).not.toMatch(/--all|--strict|--verbose|─{10}/);
+    expect(agent).toContain(`✓ ${ALIVE_LIST_LIMIT + 2} more ALIVE bodies, unscarred and not listed\n`);
+    expect(agent).toContain('set strict: true to fail on them');
+    expect(formatReport(r, plain)).toContain('not listed (--all lists them)');
+    expect(formatReport(r, { ...plain, verbose: true })).toContain('not listed (--all lists them, with their info findings)');
   });
 
   it('caps evidence at 12 lines', () => {
@@ -198,34 +259,45 @@ describe('formatReport', () => {
 
   it('says what to do when nothing was examined', () => {
     expect(formatVerdict(result([]), plain)).toContain('VERDICT ✓ ALIVE · 0 monster · 0 alive · 0 unknown · 0 examined in 0.42s');
-    expect(nextStep(result([]))).toMatch(/No installed packages/);
+    expect(nextStep(result([]))).toBe('Nothing to examine: no installed package matches the ledger.');
   });
 });
 
 // ───────────────────────────── live view ─────────────────────────────
 
-/** A minimal terminal: understands newlines, cursor-up and erase-down; drops colours and cursor visibility. */
+/** A minimal terminal: newlines, carriage return, cursor-up and erase-down, with a column; drops colours and cursor visibility. */
 class VirtualTerminal {
   lines: string[] = [''];
   row = 0;
+  col = 0;
   maxRegion = 0;
   write(chunk: string): boolean {
-    const tokens = chunk.split(/(\x1b\[[0-9;?]*[A-Za-z]|\n)/);
+    const tokens = chunk.split(/(\x1b\[[0-9;?]*[A-Za-z]|\n|\r)/);
     for (const t of tokens) {
       if (t === '') continue;
       if (t === '\n') {
         this.row++;
+        this.col = 0;
         if (this.lines.length <= this.row) this.lines.push('');
+        continue;
+      }
+      if (t === '\r') {
+        this.col = 0;
         continue;
       }
       const csi = /^\x1b\[([0-9;?]*)([A-Za-z])$/.exec(t);
       if (csi) {
         const [, arg, cmd] = csi;
         if (cmd === 'A') this.row = Math.max(0, this.row - Number(arg || 1));
-        if (cmd === 'J') this.lines.length = this.row + 1, (this.lines[this.row] = '');
+        if (cmd === 'J') (this.lines.length = this.row + 1), (this.lines[this.row] = [...(this.lines[this.row] ?? '')].slice(0, this.col).join(''));
         continue;
       }
-      this.lines[this.row] = (this.lines[this.row] ?? '') + t;
+      const line = [...(this.lines[this.row] ?? '')];
+      while (line.length < this.col) line.push(' ');
+      const text = [...t];
+      line.splice(this.col, text.length, ...text);
+      this.lines[this.row] = line.join('');
+      this.col += text.length;
     }
     return true;
   }
@@ -314,6 +386,28 @@ describe('createLiveView', () => {
     expect(region.at(-1)).toBe('  … and 14 more on the table');
     for (const line of region) expect(visibleWidth(line)).toBeLessThan(50);
     view.stop();
+  });
+
+  // UX-11: the terminal's "^C" echo moves the cursor off column 0; the clear must still remove the whole region.
+  it('clears the whole region after a ^C echo', () => {
+    const term = new VirtualTerminal();
+    const view = createLiveView(Object.assign(term, { columns: 80 }), { ...plain, version: '0.1.0', offline: false });
+    view.onEvent({ type: 'start', root: '/r', lockfile: '/r/package-lock.json', total: 10 });
+    view.onEvent({ type: 'patient-start', id: 'node_modules/a', name: 'a', version: '1.0.0' });
+    vi.advanceTimersByTime(50);
+    expect(term.screen()).toContain('▱');
+    term.write('^C');
+    view.stop();
+    expect(term.screen()).not.toMatch(/[▰▱]|exhuming/);
+  });
+
+  it('prints nothing for a scan with nothing to examine, so the caller can report it', () => {
+    const chunks: string[] = [];
+    const view = createLiveView({ write: (c) => (chunks.push(c), true), columns: 80 }, { ...plain, version: '0.1.0', offline: false });
+    view.onEvent({ type: 'start', root: '/r', lockfile: '/r/package-lock.json', total: 0 });
+    view.onEvent({ type: 'done', result: result([]) });
+    view.stop();
+    expect(chunks.join('')).toBe('');
   });
 
   it('draws a progress bar', () => {

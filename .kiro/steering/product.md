@@ -29,5 +29,6 @@ Gothic-laboratory metaphors in the *presentation* (ALIVE / MONSTER, organs, rean
 ## Honest limits (always state them)
 - A package that is malicious **as published** (typosquat, hijacked maintainer) matches its own hash. We catch *post-publication* tampering, not upstream evil.
 - `postinstall`-triggered scans are a convenience. A malicious package can run first. CI is the trustworthy gate.
-- npm (lockfile v2/v3) only. Yarn and pnpm layouts are out of scope.
+- npm (lockfile v2/v3) only, hoisted or linked (`node_modules/.store`). A `node_modules` laid out by pnpm, yarn berry or bun is refused with exit 2, never misjudged.
+- Dot entries of `node_modules` other than `.bin` and `.store` (`.cache`, `.vite`, generated `node_modules/.prisma`) are not verified, though Node can require some of them. `.bin` entries are checked on POSIX only (Windows cmd-shims are not).
 - Install scripts may legitimately grow files (native builds). These are recorded as `FILE_GROWN` (info): never condemned, and shown in the report only with `--verbose`. Patch-package patches and esbuild-style binary transplants are scars (warn).

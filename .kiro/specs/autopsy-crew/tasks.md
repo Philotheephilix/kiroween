@@ -18,3 +18,15 @@
   - _Requirements: 4.1–4.4_
 - [x] 7. `crew/index.ts` CREW registry in fixed order
   - _Requirements: 5.2_
+- [x] 8. Hardening (field tests, round 1): byte-diff resolves added files the way Node does
+  - FILE_ADDED for any package.json, extension-less file, special file or file that shadows published code (`shared.ts resolutionShadow`), whatever the install script; FILE_GROWN only in folders the true body lacks, or for inert, build-tool and native-by-content files in published ones
+  - FILE_REPLACED_BY_SPECIAL for FIFOs, sockets and devices (never opened); node-gyp-build prebuild preemption (`runsNodeGypBuild`, `hostPrebuild`)
+  - TRANSPLANT only from declared donors' verified published bodies, native binaries by content
+  - Verdicts from fingerprints first; bounded, guarded evidence (no line diff above 1 MiB / 20 000 lines, iterative JSON)
+  - Unit tests in `test/crew/byte-diff.test.ts`, `test/crew/shared.test.ts`, Property 6; field tests attacker/25, 26, 30, 31, 41, 42, 44 and fp/16
+  - _Requirements: 1.2, 1.3, 1.7, 1.11–1.14_
+- [x] 9. Hardening (field tests, round 1): graph-drift reports census anomalies and forged ledger flags
+  - LOOSE_FILE, UNLISTED_DIRECTORY, BIN_LINK_HIJACKED, LINK_RETARGETED, BUNDLE_FORGED, SHADOW_MODULE, folder-link PACKAGE_DIR_SYMLINK; the anomaly patients come from `census.ts planCensus`
+  - SHADOW_MODULE leaves node-gyp's grown `build/node_modules` to byte-diff (fp/06)
+  - Unit tests in `test/crew/graph-drift.test.ts`, `test/census.test.ts`, `test/scan.test.ts`; field tests attacker/05, 16, 20, 21, 39, 40, 46, 47 and fp/06, 24
+  - _Requirements: 4.5–4.13_

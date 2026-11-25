@@ -76,7 +76,7 @@ Something was stitched into node_modules after publication. Reinstall with `npm 
    - `byte-diff`: do the installed files match the true body, byte for byte?
    - `script-sniffer`: was an install script stitched in, and does altered code reach for secrets, shells or the network?
    - `provenance`: does the registry's signature vouch for this integrity, and does SLSA provenance bind to this exact tarball?
-   - `graph-drift`: does the installed graph match the lockfile (strays, version drift, swapped identities)?
+   - `graph-drift`: does the installed graph match the lockfile (strays, version drift, swapped identities), and is everything else Node could load from `node_modules` (loose files, folders without a `package.json`, `.bin` links, workspace links) accounted for?
 3. **The vote.** One critical finding from any organ makes a **MONSTER**. A body that cannot be rebuilt is **UNKNOWN**, never a silent pass (`--strict` fails on it). Otherwise it is **ALIVE**.
 
 Patch-package patches and esbuild's binary hard-link are recognised and reported as scars (warn), not as tampering. Files grown by native builds (`FILE_GROWN`) and npm's own shebang fix are recorded as info: never condemned, and shown only with `--verbose`.
@@ -140,6 +140,18 @@ The action builds the CLI from its own source, fails the job on a MONSTER, write
 
 Every finding has a stable code, an organ and a severity. The catalogue is the table in [`.kiro/specs/autopsy-crew/design.md`](.kiro/specs/autopsy-crew/design.md), mirrored with remedies in [`cli/src/catalogue.ts`](cli/src/catalogue.ts), and the MCP tool `explain_finding` answers from it. A test fails if the two disagree.
 
+Besides comparing each package with its true body, the scan takes a census of every `node_modules` folder, at every depth, so nothing Node can `require()` goes unexamined:
+
+| Code | Severity | What lies there |
+|---|---|---|
+| `LOOSE_FILE` | critical | A file, FIFO, socket or device among the packages (`node_modules/is-number.js` answers `require('is-number')`), or a package folder swapped for a file |
+| `UNLISTED_DIRECTORY` | critical | A folder with no `package.json` that the lockfile does not record |
+| `BIN_LINK_HIJACKED` | critical | A `.bin` entry that is not a link to the bin an installed package declares (POSIX only) |
+| `LINK_RETARGETED` | critical | A workspace or linked-strategy link pointing anywhere but where the lockfile says |
+| `PACKAGE_DIR_SYMLINK` | critical | A package, scope, own `node_modules` or `.bin` folder that is an unrecorded symlink |
+| `SHADOW_MODULE` | critical | A `node_modules` folder inside a package's own files holding entries the true body lacks |
+| `BUNDLE_FORGED` | critical | An `inBundle` lockfile flag no bundling package vouches for |
+
 ## Honest limits
 
 - A package that is malicious **as published** (typosquat, hijacked maintainer) matches its own hash. Dependency Guard catches post-publication tampering, not upstream evil.
@@ -155,7 +167,7 @@ Every finding has a stable code, an organ and a severity. The catalogue is the t
 ```
 .kiro/               specs, steering, hooks, custom agents, MCP settings
 cli/                 the npm package dependency-guard (binary: depguard)
-  src/               engine (sri, tarball, lockfile, disk, cache, registry, reanimate, patches),
+  src/               engine (sri, tarball, lockfile, disk, census, cache, registry, reanimate, patches),
                      crew/ (the four organs), verdict, scan, render/, mcp, cli
   test/              unit tests; test/properties/ holds the property-based tests
   scripts/demo.sh    the live tamper demo
@@ -185,7 +197,7 @@ Built spec-first: the five specs and the steering were committed before the engi
 | Artifact | What it is | How to use it |
 |---|---|---|
 | **5 specs** in [`.kiro/specs/`](.kiro/specs) | `reanimation-engine`, `autopsy-crew`, `cli-and-ci`, `mcp-server`, `landing-site`. Each is `requirements.md` (user stories with EARS criteria: *WHEN … THE engine SHALL …*) → `design.md` → `tasks.md` (each task cites its requirements). Four designs define 22 numbered correctness properties, e.g. *Property 1: SRI round-trip … Validates: Requirements 2.1, 2.2*. | Read a design before changing its module; continue or re-run work from `tasks.md`. Each property-based test in [`cli/test/properties/`](cli/test/properties) names the property it checks (`// Feature: cli-and-ci, Property 1: JSON mode is pure JSON`), and [`catalogue.test.ts`](cli/test/crew/catalogue.test.ts) fails if the finding table in the autopsy-crew design and [`catalogue.ts`](cli/src/catalogue.ts) disagree. |
-| **4 steering files** in [`.kiro/steering/`](.kiro/steering) | `product.md` (vocabulary, verdict rules, honest limits), `tech.md`, `structure.md` (always included) and `crew-organs.md` (included only for files under `cli/src/crew/` and `cli/src/verdict.ts`). | Nothing to do: Kiro adds them to the agent's context. Edit them when a rule changes. |
+| **4 steering files** in [`.kiro/steering/`](.kiro/steering) | `product.md` (vocabulary, verdict rules, honest limits), `tech.md`, `structure.md` (always included) and `crew-organs.md` (included only for files under `cli/src/crew/`, the crew's tests and `cli/src/verdict.ts`). | Nothing to do: Kiro adds them to the agent's context. Edit them when a rule changes. |
 | **3 hooks** in [`.kiro/hooks/`](.kiro/hooks) | [`cli-checks-on-save`](.kiro/hooks/cli-checks-on-save.json): typecheck and offline tests when a `.ts` file under `cli/src` or `cli/test` is saved. [`autopsy-on-lockfile-save`](.kiro/hooks/autopsy-on-lockfile-save.json): an agent prompt that runs `autopsy_project` over MCP when a lockfile is saved and lists every MONSTER and UNKNOWN with its evidence. [`spec-drift-on-stop`](.kiro/hooks/spec-drift-on-stop.json): when the agent stops after editing `cli/src`, compares task checkboxes and the finding table with the code. | Each fires on its trigger once Kiro loads `.kiro/hooks/`; set `"enabled": false` to turn one off. The lockfile hook needs the MCP server below (build the CLI first). |
 | **5 custom agents** in [`.kiro/agents/`](.kiro/agents) | [`coroner`](.kiro/agents/coroner.json): runs autopsies over MCP and explains verdicts; file writes and shell are denied. One maintainer per organ ([`byte-diff`](.kiro/agents/byte-diff.json), `script-sniffer`, `provenance`, `graph-drift`): each may write only its organ source and its tests, and runs those tests at session start. Prompts are in [`prompts/`](.kiro/agents/prompts). | Start a Kiro session with one of them: ask the coroner whether `node_modules` in a path was tampered with, or ask an organ's maintainer to change what that organ flags. |
 | **MCP settings** [`.kiro/settings/mcp.json`](.kiro/settings/mcp.json) | This workspace's `dependency-guard` server, run from the local build (`node cli/dist/cli.js mcp`), with its three read-only tools auto-approved. | `npm --prefix cli ci && npm --prefix cli run build`, then the tools are available to Kiro's agent in this repo. In your own project use the npx form from [MCP and Kiro](#mcp-and-kiro). |

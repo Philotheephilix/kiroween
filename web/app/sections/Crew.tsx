@@ -26,6 +26,7 @@ export const CREW: OrganSpec[] = [
     codes: [
       { code: 'FILE_ADDED', severity: 'critical' },
       { code: 'FILE_REPLACED_BY_SYMLINK', severity: 'critical' },
+      { code: 'FILE_REPLACED_BY_SPECIAL', severity: 'critical' },
       { code: 'PATCHED', severity: 'warn' },
       { code: 'FILE_GROWN', severity: 'info' },
     ],
@@ -81,7 +82,9 @@ export const CREW: OrganSpec[] = [
     method: (
       <>
         Compares what lies at each install path with what the ledger says belongs there: strays the ledger never mentions, versions
-        that drifted, one package wearing another’s name.
+        that drifted, one package wearing another’s name. It also takes a census of every <code>node_modules</code> folder: a loose
+        file Node would load, a folder with no <code>package.json</code>, a <code>.bin</code> link to an undeclared file, a retargeted
+        workspace link.
       </>
     ),
     finding: {
@@ -91,6 +94,9 @@ export const CREW: OrganSpec[] = [
     },
     evidenceCaption: 'is-odd copied over node_modules/is-number.',
     codes: [
+      { code: 'LOOSE_FILE', severity: 'critical' },
+      { code: 'BIN_LINK_HIJACKED', severity: 'critical' },
+      { code: 'LINK_RETARGETED', severity: 'critical' },
       { code: 'STRAY_PACKAGE', severity: 'warn' },
       { code: 'VERSION_DRIFT', severity: 'warn' },
       { code: 'INSECURE_RESOLVED', severity: 'warn' },

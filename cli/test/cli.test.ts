@@ -1,8 +1,12 @@
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { main, parseCli, USAGE, UsageError } from '../src/cli.js';
+import { guardProcess, main, parseCli, USAGE, UsageError } from '../src/cli.js';
 import type { CliIo } from '../src/cli.js';
+import { GateError } from '../src/gate.js';
 import { createStyle } from '../src/render/ansi.js';
 import { formatReport } from '../src/render/report.js';
 import type { PatientResult, ScanOptions, ScanResult } from '../src/types.js';
@@ -28,6 +32,7 @@ function capture(opts: { result?: ScanResult; tty?: boolean; env?: NodeJS.Proces
     stderr: { write: (c) => (err.push(c), true) },
     env: opts.env ?? {},
     cwd: opts.cwd ?? '/work',
+    locate: (dir) => ({ dir }),
     scan:
       opts.scan ??
       (async (o) => {
@@ -48,7 +53,7 @@ function patient(name: string, verdict: PatientResult['verdict']): PatientResult
   return { id: `node_modules/${name}`, name, version: '1.0.0', verdict, organs: [{ organ: 'byte-diff', vote, summary: 'summary', findings }] };
 }
 
-function result(patients: PatientResult[], strict = false): ScanResult {
+function result(patients: PatientResult[], strict = false, absent: ScanResult['absent'] = []): ScanResult {
   return {
     tool: { name: 'dependency-guard', version: VERSION },
     root: '/work/app',
@@ -58,9 +63,11 @@ function result(patients: PatientResult[], strict = false): ScanResult {
     verdict: overallVerdict(patients, strict),
     summary: summarize(patients, 1500),
     patients,
-    absent: [],
+    absent,
   };
 }
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 // ───────────────────────────── parseCli ─────────────────────────────
 
@@ -107,6 +114,22 @@ describe('parseCli', () => {
     expect(() => parseCli(['--only', ','])).toThrow(/--only/);
     expect(() => parseCli(['--json=1'])).toThrow(UsageError);
   });
+
+  // UX-13: one short line, without parseArgs' advice about positionals and '--'.
+  it('words parseArgs errors in one short line', () => {
+    expect(() => parseCli(['--bogus'])).toThrow(/^unknown option --bogus$/);
+    expect(() => parseCli(['--only'])).toThrow(/^--only needs a value$/);
+    expect(() => parseCli(['--json=1'])).toThrow(/^--json takes no value$/);
+    expect(() => parseCli(['--concurrency', '-1'])).toThrow(/^--concurrency needs a value \(write --concurrency=<value>/);
+  });
+
+  // UX-14
+  it('treats `help` and `version` as commands, and takes --report', () => {
+    expect(parseCli(['help']).command).toBe('help');
+    expect(parseCli(['version']).command).toBe('version');
+    expect(parseCli(['--report', 'r.json']).report).toBe('r.json');
+    expect(() => parseCli(['--report', ''])).toThrow(/--report needs a file/);
+  });
 });
 
 // ───────────────────────────── main ─────────────────────────────
@@ -129,17 +152,24 @@ describe('main', () => {
     expect(version.out()).toBe(`${VERSION}\n`);
   });
 
-  it('exits 2 with usage on stderr for an unknown flag', async () => {
-    const c = capture();
-    expect(await main(['--frobnicate'], c.io)).toBe(2);
-    expect(c.out()).toBe('');
-    expect(c.err()).toMatch(/^depguard: Unknown option '--frobnicate'/);
-    expect(c.err()).toContain(USAGE);
+  it('exits 2 with one line on stderr for a usage error', async () => {
+    for (const argv of [['--frobnicate'], ['--only'], ['--concurrency', '-1'], ['--json=1'], ['a', 'b']]) {
+      const c = capture();
+      expect(await main(argv, c.io)).toBe(2);
+      expect(c.out()).toBe('');
+      expect(c.err()).toMatch(/^depguard: [^\n]+ \(run depguard --help\)\n$/);
+    }
+  });
+
+  // UX-16
+  it('explains in --help how --verbose and --all combine', () => {
+    expect(USAGE).toMatch(/--verbose +also show info findings of the bodies listed; beyond 40\n +examined, unscarred ALIVE bodies are listed only with --all/);
   });
 
   it('exits 2 with the ledger error when there is no lockfile (real scan)', async () => {
     const c = capture({ cwd: work, scan: undefined });
     delete c.io.scan;
+    delete c.io.locate;
     expect(await main(['--offline'], c.io)).toBe(2);
     expect(c.out()).toBe('');
     expect(c.err()).toContain(`depguard: No package-lock.json or npm-shrinkwrap.json in ${work}`);
@@ -147,17 +177,41 @@ describe('main', () => {
 
   it('forwards options to the scan, resolving paths against the working directory', async () => {
     const c = capture({ result: result([patient('a', 'ALIVE')]) });
-    await main(['scan', 'app', '--offline', '--strict', '--only', 'a', '--concurrency', '3', '--registry', 'https://r.example', '--cache', '../cache'], c.io);
-    expect(c.calls).toEqual([
-      { dir: path.resolve('/work', 'app'), offline: true, strict: true, only: ['a'], concurrency: 3, registry: 'https://r.example', cache: path.resolve('/work', '../cache') },
-    ]);
+    await main(['scan', 'app', '--offline', '--strict', '--only', 'a', '--concurrency', '3', '--registry', 'https://r.example', '--cache', work], c.io);
+    expect(c.calls).toEqual([{ dir: path.resolve('/work', 'app'), offline: true, strict: true, only: ['a'], concurrency: 3, registry: 'https://r.example', cache: work }]);
   });
 
   it('exits 0 when ALIVE, 1 on a MONSTER, 3 when strict and UNKNOWN', async () => {
     expect(await main([], capture({ result: result([patient('a', 'ALIVE')]) }).io)).toBe(0);
     expect(await main([], capture({ result: result([patient('a', 'ALIVE'), patient('m', 'MONSTER')]) }).io)).toBe(1);
-    expect(await main(['--strict'], capture({ result: result([patient('u', 'UNKNOWN')], true) }).io)).toBe(3);
-    expect(await main([], capture({ result: result([patient('u', 'UNKNOWN')]) }).io)).toBe(0);
+    expect(await main(['--strict'], capture({ result: result([patient('a', 'ALIVE'), patient('u', 'UNKNOWN')], true) }).io)).toBe(3);
+    expect(await main([], capture({ result: result([patient('a', 'ALIVE'), patient('u', 'UNKNOWN')]) }).io)).toBe(0);
+  });
+
+  // UX-03
+  it('never shows ALIVE when a body is UNKNOWN, and exits 3 when nothing was verified', async () => {
+    const partial = capture({ result: result([patient('a', 'ALIVE'), patient('u', 'UNKNOWN')]) });
+    expect(await main([], partial.io)).toBe(0);
+    expect(partial.out()).toContain('VERDICT ? UNVERIFIED · 0 monster · 1 alive · 1 unknown');
+    expect(partial.out()).not.toContain('VERDICT ✓ ALIVE');
+
+    const none = capture({ result: result([patient('u', 'UNKNOWN'), patient('v', 'UNKNOWN')]) });
+    expect(await main([], none.io)).toBe(3);
+    expect(none.out()).toContain('VERDICT ? UNKNOWN · 0 monster · 0 alive · 2 unknown');
+    expect(none.out()).toContain('Nothing was verified');
+    const json = capture({ result: result([patient('u', 'UNKNOWN')]) });
+    expect(await main(['--json'], json.io)).toBe(3);
+    expect(JSON.parse(json.out())).toMatchObject({ verdict: 'UNKNOWN', summary: { alive: 0, unknown: 1 } });
+  });
+
+  // UX-05
+  it('refuses a scan that found nothing installed (no node_modules)', async () => {
+    const c = capture({ result: result([], false, [{ id: 'node_modules/a', name: 'a', version: '1.0.0', reason: 'missing' }]) });
+    expect(await main(['--strict'], c.io)).toBe(2);
+    expect(c.out()).toBe('');
+    expect(c.err()).toBe('depguard: node_modules is missing or empty: run npm ci first (1 package in package-lock.json, none installed in /work/app)\n');
+    const empty = capture({ result: result([]) });
+    expect(await main([], empty.io)).toBe(0);
   });
 
   it('prints the plain report when stdout is not a terminal', async () => {
@@ -219,21 +273,203 @@ describe('main', () => {
     expect(readFileSync(summary, 'utf8').match(/## ⚰ Dependency Guard/g)).toHaveLength(2);
   });
 
-  it('warns on stderr when --only matched nothing', async () => {
-    const c = capture({ result: result([]) });
-    expect(await main(['--only', 'ghost'], c.io)).toBe(0);
-    expect(c.err()).toBe('depguard: --only ghost matched no installed package\n');
+  // UX-04
+  it('refuses --only names that match no installed package, with a hint', async () => {
+    // The hint comes from the lockfile's names.
+    writeFileSync(path.join(work, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': {}, 'node_modules/is-number': { version: '6.0.0' }, 'node_modules/gone': { version: '1.0.0' } } }));
+    const known = { ...result([patient('is-number', 'ALIVE')], false, [{ id: 'node_modules/gone', name: 'gone', version: '1.0.0', reason: 'missing' }]), root: work, lockfile: path.join(work, 'package-lock.json') };
+    const typo = capture({ result: { ...known, patients: [] } });
+    expect(await main(['--only', 'is-numbr', '--strict'], typo.io)).toBe(2);
+    expect(typo.out()).toBe('');
+    expect(typo.err()).toBe('depguard: --only is-numbr matched no installed package (did you mean is-number?)\n');
+    const versioned = capture({ result: { ...known, patients: [] } });
+    expect(await main(['--only', 'is-number@6.0.0'], versioned.io)).toBe(2);
+    expect(versioned.err()).toContain('--only takes package names without a version: try is-number');
+    const absent = capture({ result: { ...known, patients: [] } });
+    expect(await main(['--only', 'gone'], absent.io)).toBe(2);
+    expect(absent.err()).toContain('gone is in the lockfile but not installed (missing); run npm ci first');
+    const partly = capture({ result: known });
+    expect(await main(['--only', 'is-number,zzzzzzzz'], partly.io)).toBe(2);
+    expect(partly.err()).toBe('depguard: --only zzzzzzzz matched no installed package\n');
+    expect(await main(['--only', 'is-number'], capture({ result: known }).io)).toBe(0);
   });
 
-  it('reports an unexpected failure with exit 2 (stack only with --verbose)', async () => {
+  it('reports an unexpected failure with exit 2 in one line (stack only with DEPGUARD_DEBUG)', async () => {
     const boom = async (): Promise<ScanResult> => {
-      throw new Error('kaboom');
+      throw new Error('kaboom\nsecond line');
     };
     const quiet = capture({ scan: boom });
-    expect(await main([], quiet.io)).toBe(2);
+    expect(await main(['--verbose'], quiet.io)).toBe(2);
     expect(quiet.err()).toBe('depguard: unexpected error: kaboom\n');
-    const loud = capture({ scan: boom });
-    await main(['--verbose'], loud.io);
+    const loud = capture({ scan: boom, env: { DEPGUARD_DEBUG: '1' } });
+    await main([], loud.io);
     expect(loud.err()).toContain('at ');
+  });
+
+  // UX-19
+  it('annotates an exit-2 failure once in GitHub Actions', async () => {
+    const c = capture({ env: { GITHUB_ACTIONS: 'true' } });
+    c.io.locate = () => {
+      throw new GateError('/x does not exist');
+    };
+    expect(await main([], c.io)).toBe(2);
+    expect(c.err()).toBe('depguard: /x does not exist\n');
+    expect(c.out()).toBe('::error title=Dependency Guard::/x does not exist\n');
+    const usage = capture({ env: { GITHUB_ACTIONS: 'true' } });
+    expect(await main(['--bogus'], usage.io)).toBe(2);
+    expect(usage.out()).toBe('::error title=Dependency Guard::unknown option --bogus (run depguard --help)\n');
+    const json = capture({ env: { GITHUB_ACTIONS: 'true' } });
+    await main(['--json', '--bogus'], json.io);
+    expect(json.out()).toBe('');
+  });
+
+  // UX-15
+  it('refuses a --cache directory that does not exist', async () => {
+    const c = capture({ result: result([patient('a', 'ALIVE')]) });
+    expect(await main(['--cache', path.join(work, 'nope')], c.io)).toBe(2);
+    expect(c.err()).toBe(`depguard: --cache ${path.join(work, 'nope')} does not exist (pass the npm cache root, the folder that holds _cacache)\n`);
+    expect(c.calls).toEqual([]);
+  });
+
+  // UX-20
+  it('writes the JSON report with --report, next to the usual output', async () => {
+    const r = result([patient('u', 'UNKNOWN')]);
+    const c = capture({ result: r });
+    expect(await main(['--report', 'r.json'], { ...c.io, cwd: work })).toBe(3);
+    expect(JSON.parse(readFileSync(path.join(work, 'r.json'), 'utf8'))).toEqual({ ...r, verdict: 'UNKNOWN' });
+    expect(c.out()).toContain('VERDICT ? UNKNOWN');
+    const bad = capture({ result: r });
+    expect(await main(['--report', path.join(work, 'no', 'such', 'r.json')], bad.io)).toBe(2);
+    expect(bad.err()).toMatch(/^depguard: could not write the --report file .*r\.json: ENOENT/);
+  });
+
+  // UX-17
+  it('relativises annotation paths when the workspace is reached through a symlink', async () => {
+    const real = path.join(work, 'real');
+    mkdirSync(path.join(real, 'app'), { recursive: true });
+    const link = path.join(work, 'link');
+    symlinkSync(real, link);
+    const r = { ...result([patient('m', 'MONSTER')]), root: path.join(real, 'app') };
+    const c = capture({ result: r, env: { GITHUB_ACTIONS: 'true', GITHUB_WORKSPACE: link } });
+    expect(await main([], c.io)).toBe(1);
+    expect(c.out()).toContain('::error file=app/node_modules/m/index.js,');
+  });
+});
+
+// ───────────────────────────── finding the project (real files) ─────────────────────────────
+
+describe('main: which project', () => {
+  let work: string;
+  beforeEach(async () => {
+    work = await makeTempDir('depguard-cli-root-');
+    writeFileSync(path.join(work, 'package-lock.json'), JSON.stringify({ name: 'p', lockfileVersion: 3, packages: { '': { name: 'p' } } }));
+    writeFileSync(path.join(work, 'package.json'), '{"name":"p"}');
+  });
+  afterEach(async () => {
+    await removeDir(work);
+  });
+
+  function real(cwd: string): Captured {
+    const c = capture({ cwd });
+    delete c.io.scan;
+    delete c.io.locate;
+    return c;
+  }
+
+  // UX-09
+  it('walks up from a subdirectory to the nearest lockfile and says so', async () => {
+    const deep = path.join(work, 'src', 'deep');
+    mkdirSync(deep, { recursive: true });
+    const c = real(deep);
+    expect(await main(['--offline'], c.io)).toBe(0);
+    expect(c.err()).toBe(`depguard: no lockfile in ${deep}; scanning the project at ${work}\n`);
+    expect(c.out()).toContain(`autopsy of ${work}\n`);
+    expect(c.err() + c.out()).not.toContain('--package-lock-only');
+  });
+
+  // UX-14
+  it('accepts the lockfile itself, and explains a missing path or a file in one line', async () => {
+    const lock = real(work);
+    expect(await main([path.join(work, 'package-lock.json'), '--offline'], lock.io)).toBe(0);
+    expect(lock.out()).toContain(`autopsy of ${work}\n`);
+    const missing = real(work);
+    expect(await main(['nope'], missing.io)).toBe(2);
+    expect(missing.err()).toBe(`depguard: ${path.join(work, 'nope')} does not exist\n`);
+    const file = real(work);
+    expect(await main(['package.json'], file.io)).toBe(2);
+    expect(file.err()).toBe(`depguard: ${path.join(work, 'package.json')} is a file, not a directory: pass the project directory (or its package-lock.json)\n`);
+  });
+});
+
+// ───────────────────────────── the process guard ─────────────────────────────
+
+describe('guardProcess', () => {
+  function fakeProcess(): { proc: EventEmitter & { stdout: EventEmitter; stderr: EventEmitter & { write(c: string): boolean }; exit(code: number): void }; exits: number[]; err: string[] } {
+    const exits: number[] = [];
+    const err: string[] = [];
+    const stderr = Object.assign(new EventEmitter(), { write: (c: string) => (err.push(c), true) });
+    const proc = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr, exit: (code: number) => void exits.push(code) });
+    return { proc, exits, err };
+  }
+
+  // UX-07
+  it('exits quietly with the verdict code when the reader goes away', () => {
+    const early = fakeProcess();
+    const guard = guardProcess(early.proc);
+    early.proc.stdout.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+    early.proc.stdout.emit('error', Object.assign(new Error('destroyed'), { code: 'ERR_STREAM_DESTROYED' }));
+    expect(early.exits).toEqual([]);
+    guard.settle(1);
+    expect(early.exits).toEqual([1]);
+    expect(early.err).toEqual([]);
+
+    const late = fakeProcess();
+    guardProcess(late.proc).settle(0);
+    late.proc.stdout.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+    expect(late.exits).toEqual([0]);
+  });
+
+  it('turns other write failures and crashes into one line and exit 2', () => {
+    const full = fakeProcess();
+    guardProcess(full.proc);
+    full.proc.stdout.emit('error', Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }));
+    expect(full.exits).toEqual([2]);
+    expect(full.err).toEqual(['depguard: cannot write to stdout: ENOSPC: no space left on device, write\n']);
+    const crash = fakeProcess();
+    guardProcess(crash.proc);
+    crash.proc.emit('uncaughtException', new Error('boom'));
+    expect(crash.err).toEqual(['depguard: unexpected error: boom\n']);
+    expect(crash.exits).toEqual([2]);
+  });
+});
+
+// ───────────────────────────── shipping ─────────────────────────────
+
+describe('what ships', () => {
+  // UX-20
+  it('the action declares and writes its outputs', () => {
+    const action = readFileSync(path.join(REPO, 'action.yml'), 'utf8');
+    for (const name of ['verdict', 'monster', 'alive', 'unknown', 'report']) {
+      expect(action).toMatch(new RegExp(`\\n  ${name}:\\n    description: .+\\n    value: \\$\\{\\{ steps\\.autopsy\\.outputs\\.${name} \\}\\}`));
+    }
+    expect(action).toContain('id: autopsy');
+    expect(action).toContain('--report "$report"');
+    expect(action).toContain('process.env.GITHUB_OUTPUT');
+  });
+
+  // UX-08
+  it('packs LICENSE, and the site build refuses a tarball without it', () => {
+    const packed = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: path.join(REPO, 'cli'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })) as { files: { path: string }[] }[];
+    expect(packed[0]?.files.map((f) => f.path)).toContain('LICENSE');
+    expect(readFileSync(path.join(REPO, 'web/scripts/pack-cli.mjs'), 'utf8')).toMatch(/const REQUIRED = \[[^\]]*'package\/LICENSE'/);
+  });
+
+  // UX-26
+  it('loads the organ steering for organ tests', () => {
+    const steering = readFileSync(path.join(REPO, '.kiro/steering/crew-organs.md'), 'utf8');
+    const patterns = JSON.parse(/^fileMatchPattern: (\[.*\])$/m.exec(steering)?.[1] ?? '[]') as string[];
+    for (const file of ['cli/test/crew/byte-diff.test.ts', 'cli/src/crew/byte-diff.ts', 'cli/src/verdict.ts']) {
+      expect(patterns.some((p) => path.matchesGlob(file, p))).toBe(true);
+    }
   });
 });

@@ -28,7 +28,7 @@ const ENTRIES = {
     organ: 'byte-diff',
     severity: 'critical',
     meaning:
-      'A file Node could load as code was stitched in: a script, a native binary, an extension-less file, a package.json at any depth, a FIFO/socket/device, or any file Node would resolve in place of published code (e.g. full.js beside the published full/). A published install script excuses only files in folders the true body lacks, or non-JavaScript files beside no published native binary.',
+      'A file Node could load as code was stitched in: a script, a native binary, an extension-less file, a package.json at any depth, a FIFO/socket/device, or any file Node would resolve in place of published code (e.g. full.js beside the published full/). A published install script excuses only files in folders the true body lacks, and in published folders only inert or build-tool files, verified native copies, or native executables (by content) beside no published native binary. Also a build/Release addon node-gyp-build would load before a published prebuild for this machine.',
     remedy: `Inspect the added file before anything runs it (the detail says how Node would reach it). ${REINSTALL}`,
   },
   FILE_ADDED_DATA: {
@@ -42,7 +42,7 @@ const ENTRIES = {
     organ: 'byte-diff',
     severity: 'info',
     meaning:
-      'Files added by a published install script (aggregated): anything in a folder the true body lacks (build/, prebuilds/<platform>/), or a non-JavaScript file in a published folder that holds no published native binary (Prisma engines), or a copy of one of the package\'s own published binaries. Never a package.json, JavaScript beside published files, or a file that shadows published code.',
+      'Files added by a published install script (aggregated): anything in a folder the true body lacks (build/, prebuilds/<platform>/); in a published folder, an inert or build-tool file (.gypi, .sh, .py), a copy of one of the package\'s own published native binaries, or a native executable (by content: ELF, Mach-O, PE, wasm) beside no published native binary (Prisma engines). Never a package.json, JavaScript or an extension-less script beside published files, or a file that shadows published code.',
     remedy: 'Expected for packages that build or download on install. Review the install script if the package is unfamiliar.',
   },
   FILE_MISSING: {
@@ -73,7 +73,7 @@ const ENTRIES = {
     organ: 'byte-diff',
     severity: 'warn',
     meaning:
-      "A published bin target or native binary was replaced (or a native binary added) by a byte-identical file from the verified published body of a dependency the package's own published manifest declares, at the version the ledger records or the manifest pins, by a package with a published install script (esbuild hard-links or downloads its platform binary this way). Never JavaScript or a package.json; never a stray or the donor's disk copy.",
+      "A published bin target or native binary was replaced (or a native binary added) by a byte-identical native binary from the verified published body of a dependency the package's own published manifest declares, at the version the ledger records or the manifest pins, by a package with a published install script (esbuild hard-links or downloads its platform binary this way). Never JavaScript or a package.json; never a stray or the donor's disk copy.",
     remedy: 'Expected for esbuild-style installers. Nothing to do unless the donor package is unexpected.',
   },
   NPM_BIN_SHEBANG_FIXED: {
@@ -247,7 +247,7 @@ const ENTRIES = {
   SHADOW_MODULE: {
     organ: 'graph-drift',
     severity: 'critical',
-    meaning: 'A node_modules folder inside a package\'s own files (e.g. src/node_modules) holds entries the true body does not. Node searches it first for require() calls made from that folder\'s parent, before every verified package.',
+    meaning: 'A node_modules folder inside a package\'s own files (e.g. src/node_modules) holds entries the true body does not. Node searches it first for require() calls made from that folder\'s parent, before every verified package. Regular files a published install script grew under a folder the true body lacks (node-gyp\'s build/node_modules) are left to byte-diff (FILE_GROWN): no verified code resolves through them.',
     remedy: `Inspect the listed entries, then delete them. ${REINSTALL}`,
   },
   IDENTITY_SWAP: {

@@ -528,6 +528,8 @@ class Autopsy {
       if (isScriptFile(file)) return { kind: 'critical', reason: `JavaScript added to ${where}, a folder the true body already has: install scripts grow files in folders of their own` };
       const inert = isInertFile(file) || isPythonCacheOf(file, this.body.files);
       if (inert && (isLink || !looksExecutable(this.head(file)))) return { kind: 'grown' };
+      // Build-tool code (.gypi, .sh, .py…) is what install scripts write (cpu-features' buildcheck.gypi); Node never resolves it.
+      if (isCodeLike(file) && !isNativeFile(file)) return { kind: 'grown' };
       // Anything else Node could load by exact path, written beside published files: only a copy
       // of one of the package's own published binaries, of a declared dependency's (esbuild's
       // lib/downloaded-*), or, where no published binary sits, a native executable an installer

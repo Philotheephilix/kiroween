@@ -2,8 +2,9 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { FINDING_CODES } from '../../src/catalogue.js';
 import { main } from '../../src/cli.js';
+import { emptyScanError, gateResult } from '../../src/gate.js';
 import { createStyle } from '../../src/render/ansi.js';
-import { githubAnnotations } from '../../src/render/github.js';
+import { githubAnnotations, githubStepSummary } from '../../src/render/github.js';
 import { formatReport } from '../../src/render/report.js';
 import { sortResults } from '../../src/scan.js';
 import { ORGANS } from '../../src/types.js';
@@ -107,6 +108,7 @@ function ioFor(result: ScanResult, env: NodeJS.ProcessEnv = {}): { io: Parameter
       stderr: { write: () => true },
       env,
       cwd: '/',
+      locate: (dir: string) => ({ dir }),
       scan: async () => result,
     },
   };
@@ -115,12 +117,17 @@ function ioFor(result: ScanResult, env: NodeJS.ProcessEnv = {}): { io: Parameter
 describe('Feature: cli-and-ci properties', () => {
   // Feature: cli-and-ci, Property 1: JSON mode is pure JSON
   // Validates: Requirements 2.6
-  it('Property 1: --json prints one document that deep-equals the result', async () => {
+  it('Property 1: --json prints one document that deep-equals the gated result (or nothing, for a refused scan)', async () => {
     await fc.assert(
       fc.asyncProperty(hostileResults, fc.boolean(), async ({ result }, github) => {
         const { io, out } = ioFor(result, github ? { GITHUB_ACTIONS: 'true' } : {});
-        await main(['--json'], io);
-        expect(JSON.parse(out.join(''))).toEqual(result);
+        const exit = await main(['--json'], io);
+        if (emptyScanError(result) !== undefined) {
+          expect(exit).toBe(2);
+          expect(out.join('')).toBe('');
+          return;
+        }
+        expect(JSON.parse(out.join(''))).toEqual(gateResult(result));
       }),
     );
   });
@@ -150,18 +157,40 @@ describe('Feature: cli-and-ci properties', () => {
     );
   });
 
+  // Feature: cli-and-ci, Property 5: UNKNOWN is never shown as ALIVE
+  // Validates: Requirements 2.5, 4.1
+  it('Property 5: the report and the step summary never say ALIVE overall while a body is UNKNOWN', () => {
+    fc.assert(
+      fc.property(realisticResults, ({ result }) => {
+        const shown = gateResult(result);
+        const verdictLine = formatReport(shown, { style: createStyle(false) }).split('\n').find((l) => l.startsWith('VERDICT ')) ?? '';
+        const heading = githubStepSummary(shown).split('\n')[0] ?? '';
+        const unknown = result.patients.some((p) => p.verdict === 'UNKNOWN');
+        expect(verdictLine.includes('ALIVE')).toBe(!unknown && result.verdict === 'ALIVE');
+        expect(heading.includes('✓ ALIVE')).toBe(!unknown && result.verdict === 'ALIVE');
+      }),
+    );
+  });
+
   // Feature: cli-and-ci, Property 4: Exit code agrees with verdict
   // Validates: Requirements 3.1
-  it('Property 4: the exit code is 1 iff some patient is a MONSTER (pure and through main)', async () => {
+  it('Property 4: the exit code is 1 iff some patient is a MONSTER, 3 iff UNKNOWN fails the gate (pure and through main)', async () => {
     await fc.assert(
       fc.asyncProperty(realisticResults, async ({ result, strict }) => {
         const anyMonster = result.patients.some((p) => p.verdict === 'MONSTER');
-        const code = exitCodeFor(overallVerdict(result.patients, strict));
+        const anyUnknown = result.patients.some((p) => p.verdict === 'UNKNOWN');
+        const anyAlive = result.patients.some((p) => p.verdict === 'ALIVE');
+        const code = exitCodeFor(gateResult(result).verdict);
         expect(code === 1).toBe(anyMonster);
+        expect(exitCodeFor(overallVerdict(result.patients, strict)) === 1).toBe(anyMonster);
         const { io } = ioFor(result);
         const exit = await main(strict ? ['--strict'] : [], io);
+        if (emptyScanError(result) !== undefined) {
+          expect(exit).toBe(2);
+          return;
+        }
         expect(exit).toBe(code);
-        expect(exit === 3).toBe(strict && !anyMonster && result.patients.some((p) => p.verdict === 'UNKNOWN'));
+        expect(exit === 3).toBe(!anyMonster && anyUnknown && (strict || !anyAlive));
       }),
     );
   });

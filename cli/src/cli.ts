@@ -1,12 +1,14 @@
 #!/usr/bin/env node
-import { appendFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { checkCacheDir, emptyScanError, GateError, gateResult, locateProject, onlyError } from './gate.js';
+import type { ProjectLocation } from './gate.js';
 import { LedgerError } from './lockfile.js';
 import { startMcpServer } from './mcp.js';
 import { colorEnabled, createStyle } from './render/ansi.js';
-import { githubAnnotations, githubStepSummary } from './render/github.js';
+import { githubAnnotations, githubError, githubStepSummary } from './render/github.js';
 import { createLiveView } from './render/live.js';
 import type { LiveView } from './render/live.js';
 import { formatReport, formatTail, formatVerdict } from './render/report.js';
@@ -38,6 +40,8 @@ export interface CliIo {
   stdin?: NodeJS.ReadableStream;
   /** Replaces the scan (tests). */
   scan?: (opts: ScanOptions) => Promise<ScanResult>;
+  /** Replaces the project lookup (tests whose scan is scripted). */
+  locate?: (dir: string) => ProjectLocation;
 }
 
 export const USAGE = `Usage: depguard [scan] [dir] [options]
@@ -45,15 +49,19 @@ export const USAGE = `Usage: depguard [scan] [dir] [options]
 
 Reanimates every package in node_modules from its published tarball and
 runs an autopsy crew: ALIVE (matches what was published) or MONSTER
-(something was stitched in after publication). dir defaults to ".".
+(something was stitched in after publication). dir defaults to "."; from a
+subdirectory, the nearest parent with a package-lock.json is scanned, as
+npm would. dir may also be the lockfile itself.
 
 Options:
   --offline           use the npm cache only; never touch the network
-  --strict            exit 3 when a body cannot be reanimated (UNKNOWN)
+  --strict            exit 3 when any body cannot be verified (UNKNOWN)
   --only <name>       examine only this package, at every install path (repeatable)
   --json              print the ScanResult as JSON and nothing else
+  --report <file>     also write the ScanResult as JSON to <file>
   --all               list every ALIVE body, however many
-  --verbose           show info findings too
+  --verbose           also show info findings of the bodies listed; beyond 40
+                      examined, unscarred ALIVE bodies are listed only with --all
   --concurrency <n>   patients on the table at once (default ${DEFAULT_CONCURRENCY})
   --registry <url>    registry (default: $npm_config_registry or https://registry.npmjs.org)
   --cache <dir>       npm cache root (default: $npm_config_cache or ~/.npm)
@@ -65,7 +73,8 @@ Commands:
   scan                the autopsy (default)
   mcp                 serve the autopsy as MCP tools over stdio
 
-Exit codes: 0 ALIVE · 1 MONSTER · 2 error · 3 UNKNOWN under --strict
+Exit codes: 0 ALIVE · 1 MONSTER · 2 error · 3 UNKNOWN (under --strict, or
+when not a single body could be verified)
 Behind an HTTPS proxy, set NODE_USE_ENV_PROXY=1 so Node's fetch uses it.
 Registries that need authentication are not supported: their bodies are UNKNOWN.
 `;
@@ -83,6 +92,8 @@ export interface CliArgs {
   all: boolean;
   verbose: boolean;
   only: string[];
+  /** --report: also write the ScanResult JSON here. */
+  report?: string;
   concurrency?: number;
   registry?: string;
   cache?: string;
@@ -91,6 +102,20 @@ export interface CliArgs {
 }
 
 const MAX_CONCURRENCY = 256;
+
+/** parseArgs errors in one short line, without its advice about positionals and '--'. */
+function usageMessage(error: unknown): string {
+  const { code, message } = error as { code?: string; message?: string };
+  const text = message ?? String(error);
+  const option = /'(-{1,2}[^' <]+)/.exec(text)?.[1] ?? 'an option';
+  if (code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') return `unknown option ${option}`;
+  if (code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE') {
+    if (/does not take an argument/.test(text)) return `${option} takes no value`;
+    if (/ambiguous/.test(text)) return `${option} needs a value (write ${option}=<value> for a value that starts with "-")`;
+    return `${option} needs a value`;
+  }
+  return text.split('\n')[0] ?? text;
+}
 
 /** Parses argv (without node and the script). Throws UsageError. */
 export function parseCli(argv: readonly string[]): CliArgs {
@@ -110,6 +135,7 @@ export function parseCli(argv: readonly string[]): CliArgs {
         concurrency: { type: 'string' },
         registry: { type: 'string' },
         cache: { type: 'string' },
+        report: { type: 'string' },
         color: { type: 'boolean' },
         'no-color': { type: 'boolean' },
         version: { type: 'boolean', short: 'v' },
@@ -117,12 +143,13 @@ export function parseCli(argv: readonly string[]): CliArgs {
       },
     });
   } catch (error) {
-    throw new UsageError(error instanceof Error ? error.message : String(error));
+    throw new UsageError(usageMessage(error));
   }
   const { values, positionals } = parsed;
   const rest = [...positionals];
   let command: CliArgs['command'] = 'scan';
   if (rest[0] === 'scan' || rest[0] === 'mcp') command = rest.shift() as 'scan' | 'mcp';
+  else if (rest[0] === 'help' || rest[0] === 'version') return { ...defaults(), command: rest[0] };
   if (command === 'mcp' && (rest.length > 0 || Object.keys(values).some((k) => k !== 'help'))) {
     throw new UsageError('`depguard mcp` takes no arguments; tools receive their options from the client');
   }
@@ -131,6 +158,7 @@ export function parseCli(argv: readonly string[]): CliArgs {
   else if (values.version) command = 'version';
 
   const args: CliArgs = {
+    ...defaults(),
     command,
     dir: rest[0] ?? '.',
     offline: values.offline === true,
@@ -156,9 +184,17 @@ export function parseCli(argv: readonly string[]): CliArgs {
     if (values.cache === '') throw new UsageError('--cache needs a directory');
     args.cache = values.cache;
   }
+  if (values.report !== undefined) {
+    if (values.report === '') throw new UsageError('--report needs a file');
+    args.report = values.report;
+  }
   if (values['no-color']) args.color = false;
   else if (values.color) args.color = true;
   return args;
+}
+
+function defaults(): CliArgs {
+  return { command: 'scan', dir: '.', offline: false, strict: false, json: false, all: false, verbose: false, only: [] };
 }
 
 function defaultIo(): CliIo {
@@ -188,16 +224,27 @@ function guardTerminal(view: LiveView, io: CliIo): () => void {
   };
 }
 
+/** The real path when there is one: a workspace reached through a symlink must still compare equal. */
+function realPath(file: string): string {
+  try {
+    return realpathSync(file);
+  } catch {
+    return file;
+  }
+}
+
 function reportGithub(result: ScanResult, io: CliIo, args: CliArgs): void {
   if (io.env['GITHUB_ACTIONS'] !== 'true') return;
+  const workspace = io.env['GITHUB_WORKSPACE'];
+  const opts = { root: realPath(result.root), ...(workspace ? { workspace: realPath(workspace) } : {}) };
   if (!args.json) {
-    const lines = githubAnnotations(result, { workspace: io.env['GITHUB_WORKSPACE'] });
+    const lines = githubAnnotations(result, opts);
     if (lines.length > 0) io.stdout.write(`${lines.join('\n')}\n`);
   }
   const summaryFile = io.env['GITHUB_STEP_SUMMARY'];
   if (summaryFile) {
     try {
-      appendFileSync(summaryFile, githubStepSummary(result));
+      appendFileSync(summaryFile, githubStepSummary(result, opts));
     } catch (error) {
       io.stderr.write(`depguard: could not write the step summary to ${summaryFile}: ${(error as Error).message}\n`);
     }
@@ -208,34 +255,66 @@ async function runScan(args: CliArgs, io: CliIo): Promise<number> {
   const cwd = io.cwd ?? process.cwd();
   const style = createStyle(args.color ?? colorEnabled(io.stdout, undefined, io.env));
   const report: ReportOptions = { style, all: args.all, verbose: args.verbose };
-  const options: ScanOptions = { dir: path.resolve(cwd, args.dir), offline: args.offline, strict: args.strict };
+  const located = (io.locate ?? locateProject)(path.resolve(cwd, args.dir));
+  if (located.requested !== undefined) io.stderr.write(`depguard: no lockfile in ${located.requested}; scanning the project at ${located.dir}\n`);
+  const options: ScanOptions = { dir: located.dir, offline: args.offline, strict: args.strict };
   if (args.only.length > 0) options.only = args.only;
   if (args.concurrency !== undefined) options.concurrency = args.concurrency;
   if (args.registry !== undefined) options.registry = args.registry;
-  if (args.cache !== undefined) options.cache = path.resolve(cwd, args.cache);
+  if (args.cache !== undefined) {
+    options.cache = path.resolve(cwd, args.cache);
+    checkCacheDir(options.cache);
+  }
   const run = io.scan ?? scan;
+  const live = wantsLiveView(io, args);
 
-  let result: ScanResult;
-  if (wantsLiveView(io, args)) {
+  let scanned: ScanResult;
+  if (live) {
+    const width = io.stdout.columns !== undefined && io.stdout.columns > 0 ? io.stdout.columns : undefined;
+    if (width !== undefined) report.width = width;
     const view = createLiveView(io.stdout, { ...report, version: VERSION, offline: args.offline });
     const unguard = guardTerminal(view, io);
     try {
-      result = await run({ ...options, onEvent: (event) => view.onEvent(event) });
+      scanned = await run({ ...options, onEvent: (event) => view.onEvent(event) });
     } finally {
       view.stop();
       unguard();
     }
+  } else {
+    scanned = await run(options);
+  }
+
+  // Req 1.7–1.9: a scan that examined nothing is refused, never passed.
+  const refusal = (args.only.length > 0 ? onlyError(scanned, args.only) : undefined) ?? emptyScanError(scanned);
+  if (refusal !== undefined) throw new GateError(refusal);
+  const result = gateResult(scanned);
+
+  if (args.report !== undefined) {
+    const file = path.resolve(cwd, args.report);
+    try {
+      writeFileSync(file, `${JSON.stringify(result, null, 2)}\n`);
+    } catch (error) {
+      throw new GateError(`could not write the --report file ${file}: ${(error as Error).message}`);
+    }
+  }
+  if (args.json) {
+    io.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  } else if (live && result.patients.length > 0) {
     const tail = formatTail(result, report);
     io.stdout.write(`${tail === '' ? '' : `${tail}\n\n`}${formatVerdict(result, report)}\n`);
   } else {
-    result = await run(options);
-    io.stdout.write(args.json ? `${JSON.stringify(result, null, 2)}\n` : formatReport(result, report));
-  }
-  if (args.only.length > 0 && result.summary.examined === 0) {
-    io.stderr.write(`depguard: --only ${args.only.join(', ')} matched no installed package\n`);
+    // The live view prints nothing for an empty scan, so it gets the whole report.
+    io.stdout.write(formatReport(result, report));
   }
   reportGithub(result, io, args);
   return exitCodeFor(result.verdict);
+}
+
+/** One line on stderr (and one annotation in GitHub Actions) for an exit-2 failure. */
+function fail(io: CliIo, message: string, json: boolean): number {
+  io.stderr.write(`depguard: ${message}\n`);
+  if (io.env['GITHUB_ACTIONS'] === 'true') (json ? io.stderr : io.stdout).write(`${githubError(message)}\n`);
+  return EXIT.ERROR;
 }
 
 /** Runs the CLI and resolves to the exit code; never calls process.exit itself (except on a signal mid-scan). */
@@ -244,8 +323,7 @@ export async function main(argv: readonly string[], io: CliIo = defaultIo()): Pr
   try {
     args = parseCli(argv);
   } catch (error) {
-    io.stderr.write(`depguard: ${(error as Error).message}\n\n${USAGE}`);
-    return EXIT.ERROR;
+    return fail(io, `${(error as Error).message} (run depguard --help)`, argv.includes('--json'));
   }
   try {
     switch (args.command) {
@@ -268,13 +346,10 @@ export async function main(argv: readonly string[], io: CliIo = defaultIo()): Pr
         return await runScan(args, io);
     }
   } catch (error) {
-    if (error instanceof LedgerError) {
-      io.stderr.write(`depguard: ${error.message}\n`);
-    } else {
-      const err = error instanceof Error ? error : new Error(String(error));
-      io.stderr.write(`depguard: unexpected error: ${err.message}\n${args.verbose && err.stack ? `${err.stack}\n` : ''}`);
-    }
-    return EXIT.ERROR;
+    if (error instanceof LedgerError || error instanceof GateError) return fail(io, error.message, args.json);
+    const err = error instanceof Error ? error : new Error(String(error));
+    if (io.env['DEPGUARD_DEBUG'] && err.stack) io.stderr.write(`${err.stack}\n`);
+    return fail(io, `unexpected error: ${err.message.split('\n')[0] ?? ''}`, args.json);
   }
 }
 
@@ -288,9 +363,59 @@ function isEntryPoint(): boolean {
   }
 }
 
+/** What guardProcess needs of `process` (tests pass a fake). */
+export interface GuardedProcess {
+  stdout: { on(event: 'error', listener: (error: NodeJS.ErrnoException) => void): unknown };
+  stderr: { write(chunk: string): unknown; on(event: 'error', listener: (error: Error) => void): unknown };
+  on(event: 'uncaughtException' | 'unhandledRejection', listener: (error: unknown) => void): unknown;
+  exit(code: number): void;
+}
+
+/**
+ * A reader that goes away (`depguard --json | head`) is not an error: exit
+ * quietly with the verdict's code once it is known. Any other write failure
+ * (a full disk) is one line and exit 2. Nothing ever prints a stack trace.
+ */
+export function guardProcess(proc: GuardedProcess = process): { settle(code: number): void } {
+  let settled: number | undefined;
+  let readerGone = false;
+  const say = (line: string): void => {
+    try {
+      proc.stderr.write(`depguard: ${line}\n`);
+    } catch {
+      // stderr is gone too: the exit code has to speak.
+    }
+  };
+  proc.stdout.on('error', (error) => {
+    if (readerGone) return;
+    if (error.code === 'EPIPE' || error.code === 'ERR_STREAM_DESTROYED') {
+      readerGone = true;
+      if (settled !== undefined) proc.exit(settled);
+      return;
+    }
+    say(`cannot write to stdout: ${error.message}`);
+    proc.exit(EXIT.ERROR);
+  });
+  proc.stderr.on('error', () => undefined);
+  const crash = (error: unknown): void => {
+    say(`unexpected error: ${error instanceof Error ? error.message : String(error)}`);
+    proc.exit(EXIT.ERROR);
+  };
+  proc.on('uncaughtException', crash);
+  proc.on('unhandledRejection', crash);
+  return {
+    settle(code) {
+      settled = code;
+      if (readerGone) proc.exit(code);
+    },
+  };
+}
+
 if (isEntryPoint()) {
+  const guard = guardProcess();
   void main(process.argv.slice(2)).then((code) => {
     process.exitCode = code;
+    guard.settle(code);
     // Idle keep-alive sockets must not hold the verdict hostage.
     setTimeout(() => process.exit(code), 1000).unref();
   });
