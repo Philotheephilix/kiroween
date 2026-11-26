@@ -98,10 +98,45 @@ describe('provenance: registry signatures (Req 3.3)', () => {
     ]);
   });
 
-  it('accepts a retired key cryptographically and says so', async () => {
+  it('accepts a retired key for a version published before it expired, and says so', async () => {
     const retired = makeSigningKey('SHA256:old-key', '2025-01-29T00:00:00.000Z');
-    const report = await examine(registryWith(signedManifest(NAME, VERSION, INTEGRITY, retired), { keys: [retired.registryKey] }));
-    expect(report.findings[0]).toMatchObject({ code: 'SIGNATURE_VERIFIED', message: 'registry signature verified for pkg@1.0.0 (signed with retired registry key SHA256:old-key, expires 2025-01-29)' });
+    const registry = registryWith(signedManifest(NAME, VERSION, INTEGRITY, retired), { keys: [retired.registryKey], publishTimes: { [`${NAME}@${VERSION}`]: '2018-03-01T12:00:00.000Z' } });
+    const report = await examine(registry);
+    expect(report.findings).toMatchObject([{ code: 'SIGNATURE_VERIFIED', message: 'registry signature verified for pkg@1.0.0 (signed with retired registry key SHA256:old-key, expires 2025-01-29)' }]);
+    expect(registry.calls).toContain('time pkg@1.0.0');
+  });
+
+  it('SIGNATURE_KEY_EXPIRED, not verified, for a key that expired before the version was published (DG-SEC-12)', async () => {
+    const retired = makeSigningKey('SHA256:old-key', '2020-01-01T00:00:00.000Z');
+    const report = await examine(registryWith(signedManifest(NAME, VERSION, INTEGRITY, retired), { keys: [retired.registryKey], publishTimes: { [`${NAME}@${VERSION}`]: '2024-06-01T00:00:00.000Z' } }));
+    expect(report.vote).toBe('alive');
+    expect(report.findings).toMatchObject([
+      { code: 'SIGNATURE_KEY_EXPIRED', severity: 'warn', message: 'pkg@1.0.0 is signed with registry key SHA256:old-key, which expired 2020-01-01, before it was published' },
+    ]);
+    expect(report.summary).not.toMatch(/verified/);
+  });
+
+  it('SIGNATURE_KEY_EXPIRED when an expiring key signed it and the publish time is unknown (no method, none recorded, or an error)', async () => {
+    const retired = makeSigningKey('SHA256:old-key', '2020-01-01T00:00:00.000Z');
+    const manifest = signedManifest(NAME, VERSION, INTEGRITY, retired);
+    for (const extra of [{}, { publishTimes: {} }, { failPublishTime: true }]) {
+      const report = await examine(registryWith(manifest, { keys: [retired.registryKey], ...extra }));
+      expect(report.findings.map((f) => f.code), JSON.stringify(extra)).toEqual(['SIGNATURE_KEY_EXPIRED']);
+      expect(report.findings[0]?.message).toBe('pkg@1.0.0 is signed only with registry key SHA256:old-key, which expires 2020-01-01, and its publish time is unknown');
+    }
+  });
+
+  it('a key without an expiry never asks for the publish time', async () => {
+    const registry = registryWith(signedManifest(NAME, VERSION, INTEGRITY, registryKey), { publishTimes: {} });
+    expect((await examine(registry)).findings.map((f) => f.code)).toEqual(['SIGNATURE_VERIFIED']);
+    expect(registry.calls.some((c) => c.startsWith('time '))).toBe(false);
+  });
+
+  it('an expired key never weakens LEDGER_FORGED', async () => {
+    const retired = makeSigningKey('SHA256:old-key', '2020-01-01T00:00:00.000Z');
+    const report = await examine(registryWith(signedManifest(NAME, VERSION, INTEGRITY, retired), { keys: [retired.registryKey] }), { ledger: { integrity: sriOf('an attacker tarball') } });
+    expect(report.vote).toBe('monster');
+    expect(report.findings.map((f) => f.code)).toContain('LEDGER_FORGED');
   });
 
   it('SIGNATURE_INVALID when the signed integrity was swapped', async () => {

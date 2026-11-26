@@ -41,6 +41,11 @@ export class RegistryRefusal extends Error {
 
 /** Default cap on a JSON response (manifests, keys, attestations). */
 export const MAX_JSON_BYTES = 64 * 1024 ** 2;
+/**
+ * Default cap on a full packument (GET {registry}/{name}, read only for its
+ * `time` map). The largest are ~30 MB today (next: 32 MB, typescript: 16 MB).
+ */
+export const MAX_PACKUMENT_BYTES = 128 * 1024 ** 2;
 /** Default cap on a downloaded (compressed) tarball. The largest real ones are under 100 MB. */
 export const MAX_TARBALL_BYTES = 512 * 1024 ** 2;
 const MAX_REDIRECTS = 10;
@@ -94,6 +99,8 @@ export interface RegistryClientOptions {
   maxJsonBytes?: number;
   /** Largest tarball response read (default MAX_TARBALL_BYTES, 512 MiB). */
   maxTarballBytes?: number;
+  /** Largest full packument read by publishTime (default MAX_PACKUMENT_BYTES, 128 MiB). */
+  maxPackumentBytes?: number;
 }
 
 interface Answer {
@@ -222,6 +229,7 @@ export function createRegistryClient(opts: RegistryClientOptions = {}): Registry
   const retryDelayMs = opts.retryDelayMs ?? 500;
   const maxJsonBytes = opts.maxJsonBytes ?? MAX_JSON_BYTES;
   const maxTarballBytes = opts.maxTarballBytes ?? MAX_TARBALL_BYTES;
+  const maxPackumentBytes = opts.maxPackumentBytes ?? MAX_PACKUMENT_BYTES;
   const limit = createLimiter(Math.max(1, opts.maxConcurrent ?? 12));
 
   /** A local registry (tests, Verdaccio on localhost) may redirect to internal hosts; a public one may not. */
@@ -294,8 +302,8 @@ export function createRegistryClient(opts: RegistryClientOptions = {}): Registry
   };
 
   /** JSON GET; undefined on 404; throws on other non-2xx and on invalid JSON. */
-  const getJson = async (url: string): Promise<unknown> => {
-    const answer = await get(url, 'application/json', maxJsonBytes);
+  const getJson = async (url: string, maxBytes = maxJsonBytes): Promise<unknown> => {
+    const answer = await get(url, 'application/json', maxBytes);
     if (answer.status === 404) return undefined;
     if (answer.status < 200 || answer.status > 299) throw new RegistryHttpError(answer.status, url);
     try {
@@ -357,6 +365,20 @@ export function createRegistryClient(opts: RegistryClientOptions = {}): Registry
         }
         return keys;
       });
+    },
+
+    publishTime(name, version) {
+      // The full packument: the abbreviated one (application/vnd.npm.install-v1+json) has no `time`.
+      const url = `${registryUrl}/${encodeName(name)}`;
+      const times = memoised(`time ${url}`, async () => {
+        const json = await getJson(url, maxPackumentBytes);
+        const time = isRecord(json) && isRecord(json.time) ? json.time : {};
+        // Keep only the time map, never the (possibly 30 MB) packument.
+        const map = new Map<string, string>();
+        for (const [key, value] of Object.entries(time)) if (typeof value === 'string') map.set(key, value);
+        return map;
+      });
+      return times.then((map) => map.get(version));
     },
 
     attestations(url) {

@@ -2,7 +2,7 @@ import { readFromCache } from './cache.js';
 import { parseManifest } from './disk.js';
 import { NPM_REGISTRY, tarballUrl } from './registry.js';
 import { parseSri, shasumToSri, sriOf, strongest, verifySri } from './sri.js';
-import { extractFile, indexTarball, inflateTarball } from './tarball.js';
+import { extractFile, indexTarball, inflateTarball, inflateTarballSync } from './tarball.js';
 import type { InflatedTar, TarballIndex, TarOptions } from './tarball.js';
 import type { Body, FileFingerprint, LedgerEntry, ReanimationReason, RegistryClient, VersionManifest } from './types.js';
 
@@ -195,7 +195,7 @@ export async function reanimate(target: ReanimateTarget, deps: ReanimateDeps): P
   let index: TarballIndex;
   let manifestBytes: Buffer | undefined;
   try {
-    tar = inflateTarball(tgz, options);
+    tar = await inflateTarball(tgz, options);
     index = indexTarball(tar, options);
     manifestBytes = index.files.has('package.json') ? extractFile(tar, 'package.json', options) : undefined;
   } catch (error) {
@@ -231,7 +231,7 @@ function inflatedReader(tgz: Buffer, inflated: InflatedTar, options: TarOptions)
   return (file) => {
     let tar = cache.deref();
     if (!tar) {
-      tar = inflateTarball(tgz, { ...options, inflatedSize });
+      tar = inflateTarballSync(tgz, { ...options, inflatedSize });
       cache = new WeakRef(tar);
     }
     return extractFile(tar, file, options);

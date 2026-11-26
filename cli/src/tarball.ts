@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
-import { gunzipSync } from 'node:zlib';
+import { createGunzip, gunzipSync } from 'node:zlib';
 import type { FileFingerprint } from './types.js';
 
 /**
@@ -114,41 +114,91 @@ function isBufferTooLarge(error: unknown): boolean {
 }
 
 /**
+ * Inflates gzip bytes into one buffer of exactly `size` bytes, with zlib
+ * stopping there. Returns undefined when the stream inflates to more.
+ */
+function inflateExactly(tgz: Buffer, size: number): Buffer | undefined {
+  try {
+    return gunzipSync(tgz, { chunkSize: Math.max(64 * 1024, size + 1), maxOutputLength: Math.max(1, size) });
+  } catch (error) {
+    if (isBufferTooLarge(error)) return undefined;
+    throw new TarballError(`not a valid gzip stream: ${(error as Error).message}`);
+  }
+}
+
+/** The gzip size checks shared by both inflaters; undefined for input that is not gzip. */
+function declaredSize(tgz: Buffer, options: InflateOptions): { cap: number; declared?: number } {
+  const cap = options.maxInflatedBytes ?? MAX_INFLATED_BYTES;
+  if (!isGzip(tgz)) {
+    if (tgz.length > cap) throw tooLarge(cap, `is ${tgz.length} bytes of uncompressed tar`);
+    return { cap };
+  }
+  // Every member ends with its inflated size (mod 2^32). The last member alone
+  // inflates to at least that much, so a declared size above the cap is final.
+  const declared = options.inflatedSize ?? (tgz.length >= 18 ? tgz.readUInt32LE(tgz.length - 4) : 0);
+  if (declared > cap) throw tooLarge(cap, `declares ${declared} inflated bytes in its gzip trailer`);
+  return { cap, declared };
+}
+
+/**
  * Returns the raw tar bytes: gzip input is inflated exactly once (whatever it
  * inflates to), anything else is returned as is. Throws TarballError on bad
  * gzip and when the archive is, or inflates to, more than `maxInflatedBytes`.
  *
- * Memory: a gzip member ends with its inflated size (mod 2^32). npm writes a
- * single member, so that size is exact, and the archive is inflated into one
- * buffer of that size with zlib stopping at it. Only a stream that inflates
- * past its trailer (several members, trailing data) takes the slower path,
- * capped at `maxInflatedBytes` (that path may briefly hold twice the output).
+ * Memory: npm writes a single gzip member, whose trailer declares the exact
+ * inflated size, so the archive is inflated into one buffer of that size.
+ * A stream that inflates past its trailer (several members, trailing data)
+ * is read in chunks up to the cap and joined, which may briefly hold twice
+ * the output; `inflateTarball` avoids that by counting first.
  */
 export function gunzipTarball(tgz: Buffer, options: InflateOptions = {}): Buffer {
-  const cap = options.maxInflatedBytes ?? MAX_INFLATED_BYTES;
-  if (!isGzip(tgz)) {
-    if (tgz.length > cap) throw tooLarge(cap, `is ${tgz.length} bytes of uncompressed tar`);
-    return tgz;
-  }
-  // The last member alone inflates to at least its declared size, so a declared size above the cap is final.
-  const declared = options.inflatedSize ?? (tgz.length >= 18 ? tgz.readUInt32LE(tgz.length - 4) : 0);
-  if (declared > cap) throw tooLarge(cap, `declares ${declared} inflated bytes in its gzip trailer`);
-  const fail = (error: unknown) => new TarballError(`not a valid gzip stream: ${(error as Error).message}`);
-  try {
-    return gunzipSync(tgz, { chunkSize: Math.max(64 * 1024, declared + 1), maxOutputLength: Math.max(1, declared) });
-  } catch (error) {
-    if (!isBufferTooLarge(error)) throw fail(error);
-  }
+  const { cap, declared } = declaredSize(tgz, options);
+  if (declared === undefined) return tgz;
+  const exact = inflateExactly(tgz, declared);
+  if (exact) return exact;
   try {
     return gunzipSync(tgz, { chunkSize: FALLBACK_CHUNK, maxOutputLength: cap });
   } catch (error) {
     if (isBufferTooLarge(error)) throw tooLarge(cap, `inflates to more than ${cap} bytes`);
-    throw fail(error);
+    throw new TarballError(`not a valid gzip stream: ${(error as Error).message}`);
   }
 }
 
-/** Inflates once (see gunzipTarball); pass the result to indexTarball / extractFile. */
-export function inflateTarball(tgz: Buffer, options: InflateOptions = {}): InflatedTar {
+/** Streams the gzip bytes through zlib, keeping only a count: the inflated size, refused past `cap`. */
+function countInflated(tgz: Buffer, cap: number): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const gunzip = createGunzip({ chunkSize: 1024 * 1024 });
+    let total = 0;
+    gunzip.on('data', (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > cap) {
+        gunzip.destroy();
+        reject(tooLarge(cap, `inflates to more than ${cap} bytes`));
+      }
+    });
+    gunzip.on('end', () => resolve(total));
+    gunzip.on('error', (error) => reject(new TarballError(`not a valid gzip stream: ${error.message}`)));
+    gunzip.end(tgz);
+  });
+}
+
+/**
+ * Inflates once, into one buffer of the exact inflated size: the size the gzip
+ * trailer declares, or, for a stream that inflates past it, the size counted
+ * by a streaming pass that holds nothing. Peak memory stays near one copy of
+ * the archive, and never more than `maxInflatedBytes` is inflated.
+ * Pass the result to indexTarball / extractFile, which never inflate it again.
+ */
+export async function inflateTarball(tgz: Buffer, options: InflateOptions = {}): Promise<InflatedTar> {
+  const { cap, declared } = declaredSize(tgz, options);
+  if (declared === undefined) return new InflatedTar(tgz);
+  const exact = inflateExactly(tgz, declared) ?? inflateExactly(tgz, await countInflated(tgz, cap));
+  if (!exact) throw new TarballError('the gzip stream inflated differently twice');
+  return new InflatedTar(exact);
+}
+
+/** Synchronous `inflateTarball` for bytes inflated before (`inflatedSize` known) or small archives. */
+export function inflateTarballSync(tgz: Buffer, options: InflateOptions = {}): InflatedTar {
   return new InflatedTar(gunzipTarball(tgz, options));
 }
 

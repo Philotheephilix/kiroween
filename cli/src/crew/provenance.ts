@@ -342,6 +342,24 @@ async function checkSignatures(registry: RegistryClient, manifest: VersionManife
   if (unknown.length > 0) {
     findings.push(finding(ORGAN, 'SIGNATURE_UNKNOWN_KEY', `${subject} is signed with ${plural(unknown.length, 'key')} the registry does not publish (or that cannot be used)`, { detail: unknown.map((k) => `key: ${printable(k)}`).join('\n') }));
   }
+  // DG-SEC-12, as `npm audit signatures`: a key with an `expires` vouches only for versions
+  // published before it expired. Without a publish time such a signature cannot be dated.
+  const dated = await datedKeys(registry, signedName, signedVersion, verified);
+  verified.splice(0, verified.length, ...dated.valid);
+  if (dated.expired.length > 0) {
+    findings.push(
+      finding(ORGAN, 'SIGNATURE_KEY_EXPIRED', `${subject} is signed with registry key ${printable(dated.expired[0]?.keyid ?? '')}, which expired ${printable((dated.expired[0]?.expires ?? '').slice(0, 10))}, before it was published`, {
+        detail: [signed, `published: ${printable(dated.published ?? '')}`, ...uniqueKeys(dated.expired).map((k) => `key: ${printable(k.keyid)} (expires ${printable(k.expires ?? '')})`)].join('\n'),
+      }),
+    );
+  }
+  if (dated.undated.length > 0 && verified.length === 0) {
+    findings.push(
+      finding(ORGAN, 'SIGNATURE_KEY_EXPIRED', `${subject} is signed only with registry key ${printable(dated.undated[0]?.keyid ?? '')}, which expires ${printable((dated.undated[0]?.expires ?? '').slice(0, 10))}, and its publish time is unknown`, {
+        detail: [signed, `the registry did not say when ${subject} was published, so the signature cannot be dated against the key's expiry${dated.timeError ? ` (${printable(dated.timeError)})` : ''}`, ...uniqueKeys(dated.undated).map((k) => `key: ${printable(k.keyid)} (expires ${printable(k.expires ?? '')})`)].join('\n'),
+      }),
+    );
+  }
   if (verified.length > 0) {
     const retired = verified.filter((k) => k.expires);
     const retiredText = retired.length > 0 ? ` (signed with retired registry key ${printable(retired[0]?.keyid ?? '')}, expires ${printable((retired[0]?.expires ?? '').slice(0, 10))})` : '';
@@ -352,6 +370,43 @@ async function checkSignatures(registry: RegistryClient, manifest: VersionManife
     );
   }
   return findings;
+}
+
+interface DatedKeys {
+  /** Keys that vouch for this version: no expiry, or published before it. */
+  valid: RegistryKey[];
+  /** Keys that had expired when this version was published. */
+  expired: RegistryKey[];
+  /** Keys with an expiry, where the publish time is unknown. */
+  undated: RegistryKey[];
+  published?: string;
+  timeError?: string;
+}
+
+/** Splits cryptographically verified keys by their expiry against the version's publish time. */
+async function datedKeys(registry: RegistryClient, name: string, version: string, verified: RegistryKey[]): Promise<DatedKeys> {
+  const out: DatedKeys = { valid: [], expired: [], undated: [] };
+  const expiring = verified.filter((k) => k.expires);
+  let publishedAt = Number.NaN;
+  if (expiring.length > 0 && registry.publishTime) {
+    try {
+      const time = await registry.publishTime(name, version);
+      if (typeof time === 'string') {
+        out.published = time.slice(0, 64);
+        publishedAt = Date.parse(out.published);
+      }
+    } catch (err) {
+      out.timeError = (err instanceof Error ? err.message : String(err)).slice(0, 200);
+    }
+  }
+  for (const key of verified) {
+    const expiresAt = key.expires ? Date.parse(key.expires) : Number.NaN;
+    if (!key.expires) out.valid.push(key);
+    else if (Number.isNaN(publishedAt) || Number.isNaN(expiresAt)) out.undated.push(key);
+    else if (publishedAt < expiresAt) out.valid.push(key);
+    else out.expired.push(key);
+  }
+  return out;
 }
 
 function uniqueKeys(keys: RegistryKey[]): RegistryKey[] {

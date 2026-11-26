@@ -1,8 +1,8 @@
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { assertNpmInstall, findLockfile, foreignInstall, LedgerError, nameFromPath, parseLedger, readLedger } from '../src/lockfile.js';
+import { assertNpmInstall, findLockfile, foreignInstall, insideRoot, isSafeLockKey, LedgerError, nameFromPath, parseLedger, readLedger } from '../src/lockfile.js';
 import { makeTempDir, removeDir } from './helpers/tarballs.js';
 
 const v3 = {
@@ -93,6 +93,23 @@ describe('parseLedger', () => {
   });
 });
 
+describe('lockfile keys that are no path npm writes (DG-SEC-10)', () => {
+  it('ignores keys with a backslash, a colon or a NUL', () => {
+    for (const key of ['node_modules/..\\..\\outside\\x', 'C:/x/node_modules/a', 'node_modules/a:stream', 'node_modules/a\0b']) expect(isSafeLockKey(key), key).toBe(false);
+    expect(isSafeLockKey('node_modules/@s/a/node_modules/b')).toBe(true);
+    const ledger = parseLedger({ lockfileVersion: 3, packages: { 'node_modules/..\\..\\outside\\x': { version: '1.0.0' }, 'node_modules/ok': { version: '1.0.0' } } }, '/p/package-lock.json', '/p');
+    expect(ledger.entries.map((e) => e.path)).toEqual(['node_modules/ok']);
+  });
+
+  it('insideRoot checks containment with path.relative', () => {
+    expect(insideRoot('/p', '/p/node_modules/a')).toBe(true);
+    expect(insideRoot('/p', '/p')).toBe(true);
+    expect(insideRoot('/p', '/outside')).toBe(false);
+    expect(insideRoot('/p', '/p/../outside')).toBe(false);
+    expect(insideRoot('/p', '/p/..x')).toBe(true);
+  });
+});
+
 describe('nameFromPath', () => {
   it('takes the last node_modules segment, scope-aware', () => {
     expect(nameFromPath('node_modules/a')).toBe('a');
@@ -133,6 +150,33 @@ describe('readLedger / findLockfile', () => {
     expect(() => readLedger(dir)).toThrow(/npm install --package-lock-only/);
     await writeFile(path.join(dir, 'package-lock.json'), '{"lockfileVersion": 3, <<<<<<< HEAD');
     expect(() => readLedger(dir)).toThrow(LedgerError);
+  });
+
+  it('refuses a lockfile that is a symbolic link, without reading or quoting its target (DG-SEC-16)', async () => {
+    const outside = path.join(dir, 'outside.env');
+    await writeFile(outside, 'SECRET_TOKEN=npm_abcdefghijklmnop\n');
+    const project = path.join(dir, 'proj');
+    await mkdir(project);
+    await symlink(outside, path.join(project, 'package-lock.json'));
+    expect(findLockfile(project)).toBe(path.join(project, 'package-lock.json'));
+    expect(() => readLedger(project)).toThrow(LedgerError);
+    expect(() => readLedger(project)).toThrow('package-lock.json is a symbolic link; Dependency Guard reads only a real lockfile in the project. Replace the link with the file itself.');
+  });
+
+  it('never quotes the lockfile in a JSON parse error, only where it failed', async () => {
+    await writeFile(path.join(dir, 'package-lock.json'), 'SECRET_TOKEN=npm_abcdefghijklmnop\n');
+    let message = '';
+    try {
+      readLedger(dir);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toMatch(/^package-lock\.json is not valid JSON \(invalid JSON/);
+    expect(message).not.toMatch(/SECRET/);
+    await writeFile(path.join(dir, 'package-lock.json'), '{"lockfileVersion": 3,');
+    expect(() => readLedger(dir)).toThrow('package-lock.json is not valid JSON (invalid JSON at line 1, column 23)');
+    await writeFile(path.join(dir, 'package-lock.json'), '');
+    expect(() => readLedger(dir)).toThrow('package-lock.json is not valid JSON (it ends early)');
   });
 
   it('tolerates a UTF-8 BOM like npm does', async () => {

@@ -245,6 +245,28 @@ describe('createRegistryClient', () => {
     }
   });
 
+  it('reads publish times from the full packument, memoised per name, within its own cap', async () => {
+    const packument = { name: '@s/b', time: { created: '2020-01-01T00:00:00.000Z', '1.0.0': '2021-02-03T04:05:06.789Z', '2.0.0': 42 }, versions: {} };
+    const fake = fakeFetch({
+      [`${REG}/@s%2fb`]: [{ status: 200, body: packument }],
+      [`${REG}/gone`]: [{ status: 404 }],
+      [`${REG}/huge`]: [{ status: 200, body: { time: { '1.0.0': 'x' }, pad: 'p'.repeat(2048) } }],
+      [`${REG}/broken`]: [{ status: 500 }],
+    });
+    const client = createRegistryClient({ registry: REG, fetch: fake.fetch, maxPackumentBytes: 1024, retries: 0 });
+    expect(client.publishTime).toBeDefined();
+    const [a, b, missing] = await Promise.all([client.publishTime?.('@s/b', '1.0.0'), client.publishTime?.('@s/b', '1.0.0'), client.publishTime?.('@s/b', '9.9.9')]);
+    expect(a).toBe('2021-02-03T04:05:06.789Z');
+    expect(b).toBe(a);
+    expect(missing).toBeUndefined();
+    expect(await client.publishTime?.('@s/b', '2.0.0')).toBeUndefined();
+    expect(await client.publishTime?.('gone', '1.0.0')).toBeUndefined();
+    await expect(client.publishTime?.('huge', '1.0.0')).rejects.toThrow(/sent more than 1024 bytes/);
+    await expect(client.publishTime?.('broken', '1.0.0')).rejects.toBeInstanceOf(RegistryHttpError);
+    expect(fake.calls.filter((c) => c.url === `${REG}/@s%2fb`)).toHaveLength(1);
+    expect(fake.calls[0]?.headers.accept).toBe('application/json');
+  });
+
   it('returns no keys from a registry without a keys endpoint', async () => {
     const client = createRegistryClient({ registry: REG, fetch: fakeFetch({}).fetch });
     expect(await client.keys()).toEqual([]);
@@ -267,6 +289,7 @@ live('registry.npmjs.org (live)', () => {
     expect(m?.dist.shasum).toBe('65101baf3727d728b66fa62f50cda7f2d3989601');
     expect(m?.dist.signatures?.[0]?.keyid).toMatch(/^SHA256:/);
     expect(await client.versionManifest('is-odd', '0.0.0-does-not-exist')).toBeUndefined();
+    expect(await client.publishTime?.('is-odd', '3.0.1')).toMatch(/^20\d\d-\d\d-\d\dT/);
   });
 
   it('serves a scoped manifest and the signing keys', async () => {

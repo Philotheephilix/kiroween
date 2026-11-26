@@ -64,6 +64,7 @@ export function lineDiffExcerpt(before: string, after: string, maxLines?: number
 | `SIGNATURE_VERIFIED` | provenance | info | Registry ECDSA signature valid |
 | `SIGNATURE_INVALID` | provenance | critical | Registry signature does not verify |
 | `SIGNATURE_UNKNOWN_KEY` | provenance | warn | Signature keyid not in registry keys |
+| `SIGNATURE_KEY_EXPIRED` | provenance | warn | Signature verifies, but the key had expired when the version was published (packument `time`), or the publish time is unknown; not counted as verified |
 | `UNSIGNED` | provenance | info | No registry signatures |
 | `LEDGER_FORGED` | provenance | critical | Ledger integrity ≠ registry integrity |
 | `VERSION_UNPUBLISHED` | provenance | warn | Registry 404 for this version |

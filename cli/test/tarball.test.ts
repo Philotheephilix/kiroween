@@ -6,7 +6,7 @@ import { x as untar } from 'tar';
 import { describe, expect, it } from 'vitest';
 import { cachePathFor, defaultCacheDir } from '../src/cache.js';
 import { parseSri } from '../src/sri.js';
-import { extractFile, gunzipTarball, indexTarball, InflatedTar, inflateTarball, normalizeEntryPath, TarballError } from '../src/tarball.js';
+import { extractFile, gunzipTarball, indexTarball, InflatedTar, inflateTarball, inflateTarballSync, normalizeEntryPath, TarballError } from '../src/tarball.js';
 import type { FileFingerprint } from '../src/types.js';
 import { buildTgz, fingerprintsOf, makeTempDir, nodeTarIndex, paxRecords, rawTar, removeDir, sha512Hex } from './helpers/tarballs.js';
 import type { FileTree, RawTarEntry } from './helpers/tarballs.js';
@@ -384,14 +384,15 @@ describe('inflation: once, and within hard caps (DG-SEC-07)', () => {
   it('never inflates twice: gzip(gzip(tar)) is not a tar archive npm can extract', () => {
     const nested = gzipSync(gzipSync(zeros(1024)));
     expect(() => indexTarball(nested)).toThrow(/itself gzip data/);
-    const once = inflateTarball(nested);
+    const once = inflateTarballSync(nested);
     expect(() => indexTarball(once)).toThrow(TarballError);
     expect(() => extractFile(once, 'zeros.bin')).toThrow(TarballError);
   });
 
-  it('reads an InflatedTar as is and agrees with reading the raw bytes', () => {
+  it('reads an InflatedTar as is and agrees with reading the raw bytes', async () => {
     const tgz = gzipSync(zeros(5000));
-    const inflated = inflateTarball(tgz);
+    const inflated = await inflateTarball(tgz);
+    expect(inflateTarballSync(tgz).bytes).toEqual(inflated.bytes);
     expect(inflated).toBeInstanceOf(InflatedTar);
     expect(inflated.bytes).toEqual(gunzipTarball(tgz));
     expect(indexTarball(inflated).files).toEqual(indexTarball(tgz).files);
@@ -413,7 +414,7 @@ describe('inflation: once, and within hard caps (DG-SEC-07)', () => {
     expect(() => indexTarball(bomb, { maxInflatedBytes: 16 * 1024 * 1024 })).toThrow(TarballError);
   });
 
-  it('caps streams whose trailer understates them (several gzip members), and still reads them as npm does', () => {
+  it('caps streams whose trailer understates them (several gzip members), and still reads them as npm does', async () => {
     const tar = zeros(4 * 1024 * 1024);
     const head = tar.subarray(0, tar.length - 1024);
     const multi = Buffer.concat([gzipSync(head), gzipSync(tar.subarray(head.length))]);
@@ -421,6 +422,12 @@ describe('inflation: once, and within hard caps (DG-SEC-07)', () => {
     expect(gunzipTarball(multi)).toEqual(tar);
     expect(indexTarball(multi).files).toEqual(indexTarball(tar).files);
     expect(() => gunzipTarball(multi, { maxInflatedBytes: 1024 * 1024 })).toThrow(/inflates to more than 1048576 bytes/);
+    // The async reader counts first, then inflates into one exact-size buffer.
+    const counted = await inflateTarball(multi);
+    expect(counted.bytes).toEqual(tar);
+    expect(counted.bytes.buffer.byteLength).toBeLessThanOrEqual(tar.length + 1);
+    await expect(inflateTarball(multi, { maxInflatedBytes: 1024 * 1024 })).rejects.toThrow(/inflates to more than 1048576 bytes/);
+    await expect(inflateTarball(Buffer.concat([multi.subarray(0, 100), Buffer.alloc(30)]))).rejects.toThrow(TarballError);
   });
 
   it('caps uncompressed input and single entries', () => {

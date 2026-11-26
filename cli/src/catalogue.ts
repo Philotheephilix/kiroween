@@ -160,6 +160,12 @@ const ENTRIES = {
     meaning: 'The signature names a key id that is not among the registry keys (or the key cannot be used).',
     remedy: 'Run `npm audit signatures`. Private registries and mirrors may sign with their own keys.',
   },
+  SIGNATURE_KEY_EXPIRED: {
+    organ: 'provenance',
+    severity: 'warn',
+    meaning: 'The registry signature verifies, but with a key that has an expiry date and either had expired when this version was published, or the registry does not say when the version was published. `npm audit signatures` accepts a key only for versions published before it expired.',
+    remedy: 'Run `npm audit signatures`. If the version was published after the key expired, do not trust the signature: check your registry configuration (a proxy may be rewriting metadata).',
+  },
   UNSIGNED: {
     organ: 'provenance',
     severity: 'info',

@@ -85,6 +85,24 @@ describe('graph-drift', () => {
     expect(report.findings[0]?.message).toBe('node_modules/pkg is a real folder, but the ledger records a link to packages/a');
   });
 
+  it('LINK_FORGED: the census unmasked a link flag on a registry entry (A2-01)', async () => {
+    const { ctx } = scenario({ published: smallPackage() });
+    ctx.patient.forgedLink = true;
+    const report = await graphDrift.examine(ctx);
+    expect(report.vote).toBe('monster');
+    expect(report.summary).toBe('forged link flag in the ledger');
+    expect(report.findings.map((f) => `${f.code}:${f.severity}`)).toEqual(['LINK_FORGED:critical']);
+    expect(report.findings[0]?.message).toBe('the ledger marks pkg@1.0.0 as a link, but records a registry tarball and an integrity for node_modules/pkg');
+  });
+
+  it('VERSION_DRIFT says when the body is the ledger-pinned stand-in for an unreanimable claim (A2-02)', async () => {
+    const { ctx } = scenario({ published: smallPackage(), installed: smallPackage({ name: 'pkg', version: '1.0.99' }) });
+    ctx.claimFailure = { reason: 'NOT_FOUND', message: 'The registry has no pkg@1.0.99.' };
+    const report = await graphDrift.examine(ctx);
+    expect(report.findings.map((f) => `${f.code}:${f.severity}`)).toEqual(['VERSION_DRIFT:warn']);
+    expect(report.findings[0]?.detail).toBe("1.0.99 cannot be reanimated (NOT_FOUND: The registry has no pkg@1.0.99.), so the body is examined against the ledger's 1.0.0; run npm ci to restore it");
+  });
+
   it('BUNDLE_FORGED: the orchestrator unmasked a forged inBundle flag', async () => {
     const { ctx } = scenario({ published: smallPackage(), ledger: { integrity: undefined } });
     ctx.patient.forgedBundle = true;

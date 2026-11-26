@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { anomalyName, declaredBins, declaresBin, planCensus, storeKeyOf, workspaceFolders } from '../src/census.js';
+import { anomalyName, declaredBins, declaresBin, isForgedLink, planCensus, storeKeyOf, workspaceFolders } from '../src/census.js';
 import type { CensusEntry } from '../src/disk.js';
 import type { Ledger, LedgerEntry, PackageManifest } from '../src/types.js';
 import { makeTempDir, removeDir, writeTree } from './helpers/tarballs.js';
@@ -87,8 +87,31 @@ describe('anomalyName / workspaceFolders', () => {
       { path: 'node_modules/a', link: true, resolved: 'packages/a' },
       { path: 'node_modules/x' },
       { path: '../escape', name: 'e' },
+      { path: 'packages\\..\\..\\outside', name: 'w' },
+      { path: 'C:/outside', name: 'd' },
+      { path: 'packages/a/..', name: 'dots' },
     ]);
     expect(workspaceFolders(ledger)).toEqual(['packages/a', 'packages/b']);
+  });
+});
+
+describe('forged link entries (A2-01)', () => {
+  it('a link entry is forged when it records a registry tarball or an integrity', () => {
+    expect(isForgedLink({ path: 'node_modules/a', name: 'a', version: '', link: true, resolved: 'packages/a' })).toBe(false);
+    expect(isForgedLink({ path: 'node_modules/a', name: 'a', version: '1.0.0', link: true, resolved: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz' })).toBe(true);
+    expect(isForgedLink({ path: 'node_modules/a', name: 'a', version: '1.0.0', link: true, resolved: 'packages/a', integrity: 'sha512-AAAA' })).toBe(true);
+    expect(isForgedLink({ path: 'node_modules/a', name: 'a', version: '1.0.0', resolved: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz' })).toBe(false);
+  });
+
+  it('a real folder at a forged link entry becomes a registry patient; a link there stays an anomaly', () => {
+    const forged = { path: 'node_modules/a', version: '1.0.0', link: true, resolved: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz', integrity: 'sha512-AAAA' };
+    const folder = planCensus(ledgerOf([forged]), [{ id: 'node_modules/a', kind: 'package' }]);
+    expect(folder.patients).toEqual([
+      { id: 'node_modules/a', name: 'a', version: '1.0.0', forgedLink: true, ledger: { path: 'node_modules/a', name: 'a', version: '1.0.0', resolved: forged.resolved, integrity: 'sha512-AAAA' } },
+    ]);
+    expect(folder.present.has('node_modules/a')).toBe(true);
+    const link = planCensus(ledgerOf([forged]), [{ id: 'node_modules/a', kind: 'symlink', link: '../elsewhere' }]);
+    expect(link.patients[0]?.anomaly?.kind).toBe('retargeted-link');
   });
 });
 

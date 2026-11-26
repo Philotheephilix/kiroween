@@ -247,6 +247,16 @@ describe('summaries, text and the examiner wrapper', () => {
     expect(long).toHaveLength(60);
     expect(long.endsWith('…')).toBe(true);
     expect(fitSummary('a\n b')).toBe('a b');
+    expect(fitSummary('wait...')).toBe('wait');
+    expect(fitSummary('...')).toBe('');
+  });
+
+  it('fitSummary stays linear on 300 KB of dots (DG-SEC-09)', () => {
+    for (const input of ['.'.repeat(300_000) + 'x', 'x' + '.'.repeat(300_000), ' .'.repeat(150_000)]) {
+      const started = performance.now();
+      fitSummary(input);
+      expect(performance.now() - started).toBeLessThan(50);
+    }
   });
   it('summaryOf shortens a long path before cutting the message', () => {
     const f = finding('byte-diff', 'FILE_MODIFIED', 'very/deep/directory/structure/inside/the/package/index.js altered after publication (+1 −0)', {

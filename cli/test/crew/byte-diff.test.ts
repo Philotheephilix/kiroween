@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { byteDiff } from '../../src/crew/byte-diff.js';
+import { byteDiff, pinnedVersion } from '../../src/crew/byte-diff.js';
 import { prebuildHost } from '../../src/crew/shared.js';
 import type { Body, Patient } from '../../src/types.js';
 import { makeBody, makeContext, makeInstalled, makeLedgerEntry, makePatch, manifestText, scenario, smallPackage } from '../helpers/bodies.js';
@@ -725,6 +725,23 @@ describe('byte-diff: FIFOs, sockets and devices (field test 41)', () => {
       const published = { ...smallPackage(), 'package.json': manifestText({ name: 'pkg', version: '1.0.0', scripts }) };
       const report = await byteDiff.examine(scenario({ published, special: ['lib/feed'] }).ctx);
       expect(report.findings).toMatchObject([{ code: 'FILE_ADDED', severity: 'critical', file: 'lib/feed', message: 'lib/feed stitched in as a FIFO, socket or device' }]);
+    }
+  });
+});
+
+describe('pinnedVersion (DG-SEC-09)', () => {
+  it('reads the one version an exact spec allows', () => {
+    expect(pinnedVersion('1.2.3')).toBe('1.2.3');
+    expect(pinnedVersion(' = v1.2.3-rc.1+build.5 ')).toBe('1.2.3-rc.1+build.5');
+    expect(pinnedVersion('^1.2.3')).toBeUndefined();
+    expect(pinnedVersion('1.2.3 || 2')).toBeUndefined();
+  });
+
+  it('stays fast on 100 KB near-miss inputs', () => {
+    for (const input of ['\r\n'.repeat(50_000) + '!', ' '.repeat(100_000) + 'x', '='.repeat(100_000), '1.2.3-' + 'a'.repeat(100_000) + '!', ' '.repeat(50_000) + '1.2.3' + ' '.repeat(50_000) + '!']) {
+      const started = performance.now();
+      expect(pinnedVersion(input)).toBeUndefined();
+      expect(performance.now() - started).toBeLessThan(50);
     }
   });
 });

@@ -52,7 +52,7 @@ export interface HandlerDeps extends McpDeps {
 }
 
 /** Longest JSON-RPC line read from stdin (characters); a longer one is refused with -32700 and skipped. */
-export const MAX_LINE_CHARS = 1024 * 1024;
+export const MAX_LINE_CHARS = 4 * 1024 * 1024;
 /** Tool calls running at once; the rest wait their turn. */
 export const MAX_CONCURRENT_TOOLS = 4;
 /** Characters of report text in one tool result; structuredContent carries the rest. */

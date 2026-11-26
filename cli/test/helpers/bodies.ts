@@ -246,6 +246,9 @@ export interface FakeRegistryOptions {
   failManifests?: boolean;
   failKeys?: boolean;
   failAttestations?: boolean;
+  /** Keyed by "name@version": the packument time. When the option is absent, the client has no publishTime method. */
+  publishTimes?: Record<string, string>;
+  failPublishTime?: boolean;
 }
 
 export type FakeRegistry = RegistryClient & { calls: string[] };
@@ -274,6 +277,15 @@ export function fakeRegistry(opts: FakeRegistryOptions = {}): FakeRegistry {
       calls.push(`tarball ${url}`);
       throw new Error('fake registry serves no tarballs');
     },
+    ...(opts.publishTimes || opts.failPublishTime
+      ? {
+          async publishTime(name: string, version: string) {
+            calls.push(`time ${name}@${version}`);
+            if (opts.failPublishTime) throw new Error('ETIMEDOUT');
+            return opts.publishTimes?.[`${name}@${version}`];
+          },
+        }
+      : {}),
   };
 }
 

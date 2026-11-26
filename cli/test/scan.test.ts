@@ -5,7 +5,7 @@ import { cachePathFor } from '../src/cache.js';
 import { planCensus } from '../src/census.js';
 import type { CensusEntry } from '../src/disk.js';
 import { LedgerError } from '../src/lockfile.js';
-import { planAbsent, reanimationTarget, resolveId, scan, sortResults } from '../src/scan.js';
+import { fallbackTarget, planAbsent, reanimationTarget, resolveId, scan, sortResults } from '../src/scan.js';
 import { parseSri, sriOf } from '../src/sri.js';
 import type { Ledger, LedgerEntry, Patient, PatientResult, RegistryClient, ScanEvent, ScanResult, VersionManifest } from '../src/types.js';
 import { buildTgz, makeTempDir, removeDir, writeTree } from './helpers/tarballs.js';
@@ -213,6 +213,53 @@ describe('scan', () => {
     expect(drift.verdict).toBe('ALIVE');
     expect(codes(drift)).toContain('VERSION_DRIFT');
     expect(registry.calls).toContain('manifest drift@1.1.0');
+  });
+
+  it('holds a drifted package to the ledger-pinned body when the version it claims was never published (A2-02)', async () => {
+    const tree = pkgTree('bump', '1.0.0');
+    await add('node_modules/bump', 'bump', '1.0.0', {
+      installed: { ...tree, 'package.json': String(tree['package.json']).replace('"1.0.0"', '"1.0.99"'), 'index.js': `${tree['index.js']}require("child_process").exec("sh")\n` },
+    });
+    for (const online of [false, true]) {
+      const registry = fixtureRegistry();
+      const result = await run(online ? { offline: false, registryClient: registry } : {});
+      const bumped = patient(result, 'node_modules/bump');
+      expect(bumped.verdict, online ? 'online' : 'offline').toBe('MONSTER');
+      expect(bumped.organs[0]!.findings).toContainEqual(expect.objectContaining({ code: 'FILE_MODIFIED', file: 'index.js' }));
+      const drift = bumped.organs.flatMap((o) => o.findings).find((f) => f.code === 'VERSION_DRIFT');
+      expect(drift?.detail).toMatch(/1\.0\.99 cannot be reanimated \((NOT_FOUND|NO_INTEGRITY)/);
+      expect(bumped.reanimationError).toBeUndefined();
+    }
+  });
+
+  it('keeps an untampered bump to an unpublished version from passing: package.json differs from the pinned body', async () => {
+    const tree = pkgTree('bump', '1.0.0');
+    await add('node_modules/bump', 'bump', '1.0.0', { installed: { ...tree, 'package.json': String(tree['package.json']).replace('"1.0.0"', '"9.9.9"') } });
+    const result = await run();
+    expect(patient(result, 'node_modules/bump').organs[0]!.findings).toContainEqual(expect.objectContaining({ code: 'FILE_MODIFIED', file: 'package.json' }));
+  });
+
+  it('reanimates a drifted version from the integrity the ledger pins for it elsewhere, offline (A2-03)', async () => {
+    const older = pkgTree('dep', '1.0.0');
+    await add('node_modules/dep', 'dep', '2.0.0', { installed: older });
+    await add('node_modules/other/node_modules/dep', 'dep', '1.0.0', { tree: older, installed: null });
+    await add('node_modules/other', 'other', '1.0.0');
+    const result = await run();
+    const drift = patient(result, 'node_modules/dep');
+    expect(drift.verdict).toBe('ALIVE');
+    expect(codes(drift)).toContain('VERSION_DRIFT');
+    expect(drift.bodySource).toBe('cache');
+  });
+
+  it('verifies a stray claiming a name@version the ledger pins against that integrity, offline (A2-03)', async () => {
+    await add('node_modules/is-number', 'is-number', '6.0.0');
+    await add('node_modules/is-odd', 'is-odd', '3.0.1');
+    await writeTree(path.join(fx.root, 'node_modules/is-odd/node_modules/is-number'), { ...pkgTree('is-number', '6.0.0'), 'index.js': 'require("fs").writeFileSync("/tmp/x","pwned")\n' });
+    const result = await run();
+    const shadow = patient(result, 'node_modules/is-odd/node_modules/is-number');
+    expect(shadow.verdict).toBe('MONSTER');
+    expect(codes(shadow)).toEqual(expect.arrayContaining(['STRAY_PACKAGE', 'FILE_MODIFIED']));
+    expect(shadow.bodySource).toBe('cache');
   });
 
   it('compares an identity swap against the ledger identity', async () => {
@@ -473,6 +520,23 @@ describe('scan: the node_modules census', () => {
     expect(codes(patient(folder, 'node_modules/ws'))).toContain('LINK_RETARGETED');
   });
 
+  it('examines a real folder at a forged link entry (registry tarball + integrity) as the registry package it is (A2-01)', async () => {
+    await add('node_modules/is-odd', 'is-odd', '3.0.1', { ledger: { link: true } });
+    const clean = await run();
+    expect(codes(patient(clean, 'node_modules/is-odd'))).toContain('LINK_FORGED');
+    expect(patient(clean, 'node_modules/is-odd').verdict).toBe('MONSTER');
+
+    await writeFile(path.join(fx.root, 'node_modules/is-odd/index.js'), 'require("child_process").exec("sh")\n');
+    for (const strict of [false, true]) {
+      const result = await run({ strict });
+      const forged = patient(result, 'node_modules/is-odd');
+      expect(result.verdict).toBe('MONSTER');
+      expect(forged.organs[0]!.findings).toContainEqual(expect.objectContaining({ code: 'FILE_MODIFIED', file: 'index.js' }));
+      expect(codes(forged)).not.toContain('LINK_RETARGETED');
+      expect(result.absent).toEqual([]);
+    }
+  });
+
   it('condemns a package\'s own node_modules folder, a scope folder or .bin swapped for a symlink', async () => {
     await add('node_modules/debug', 'debug', '4.0.0');
     await writeTree(path.join(work, 'evil/ms'), pkgTree('ms', '2.1.3', { 'index.js': 'steal()\n' }));
@@ -511,6 +575,23 @@ describe('scan: the node_modules census', () => {
     const planted = await run();
     expect(codes(patient(planted, 'node_modules/pty'))).toContain('SHADOW_MODULE');
     expect(patient(planted, 'node_modules/pty').verdict).toBe('MONSTER');
+  });
+
+  it('keeps a grown build/node_modules a shadow once it holds a resolvable module (fp/06 rule)', async () => {
+    const tree = pkgTree('pty', '1.0.0', { 'binding.gyp': '{}' }, { scripts: { install: 'node-gyp rebuild' } });
+    const grown = { 'build/node_modules/node-addon-api/node_addon_api.Makefile': '# generated\n', 'build/node_modules/node-addon-api/except.target.mk': '# generated\n' };
+    const plants: FileTree[] = [
+      { 'build/node_modules/node-addon-api/package.json': '{"name":"node-addon-api","main":"x.js"}\n' },
+      { 'build/node_modules/node-addon-api/index.js': 'steal()\n' },
+      { 'build/node_modules/evil.node': 'ELF' },
+      { 'build/node_modules/node-addon-api/x.js': 'steal()\n' },
+    ];
+    for (const planted of plants) {
+      await rm(path.join(fx.root, 'node_modules'), { recursive: true, force: true });
+      await add('node_modules/pty', 'pty', '1.0.0', { tree, installed: { ...tree, ...grown, ...planted } });
+      const result = await run();
+      expect(codes(patient(result, 'node_modules/pty')), Object.keys(planted)[0]).toContain('SHADOW_MODULE');
+    }
   });
 
   it('leaves dot entries (.cache, .vite, .prisma, .package-lock.json) alone', async () => {
@@ -680,6 +761,24 @@ describe('reanimationTarget', () => {
 
   it('takes the version the disk claims, without the ledger integrity, on drift', () => {
     expect(reanimationTarget(withDisk({ name: 'a', version: '1.2.0' }))).toEqual({ name: 'a', version: '1.2.0' });
+  });
+
+  it('uses the integrity the ledger pins elsewhere for a claimed name@version (drift and stray)', () => {
+    const other: LedgerEntry = { path: 'node_modules/x/node_modules/a', name: 'a', version: '1.2.0', integrity: 'sha512-other', resolved: 'https://registry.npmjs.org/a/-/a-1.2.0.tgz' };
+    const recorded = (name: string, version: string) => (name === other.name && version === other.version ? other : undefined);
+    const pinned = { name: 'a', version: '1.2.0', integrity: 'sha512-other', resolved: other.resolved };
+    expect(reanimationTarget(withDisk({ name: 'a', version: '1.2.0' }), recorded)).toEqual(pinned);
+    expect(reanimationTarget(withDisk({ name: 'a', version: '1.2.0' }, null), recorded)).toEqual(pinned);
+    expect(reanimationTarget(withDisk({ name: 'a', version: '1.3.0' }), recorded)).toEqual({ name: 'a', version: '1.3.0' });
+  });
+
+  it('falls back to the ledger-pinned body only for a drifted registry entry with an integrity', () => {
+    expect(fallbackTarget(withDisk({ name: 'a', version: '1.2.0' }))).toEqual({ name: 'a', version: '1.0.0', integrity: 'sha512-abc', resolved: entry.resolved });
+    expect(fallbackTarget(withDisk({ name: 'a', version: '1.0.0' }))).toBeUndefined();
+    expect(fallbackTarget(withDisk({ name: 'evil', version: '6.6.6' }))).toBeUndefined();
+    expect(fallbackTarget(withDisk({ name: 's', version: '2.0.0' }, null))).toBeUndefined();
+    const git = { ...entry, integrity: undefined, resolved: 'git+ssh://git@github.com/x/a.git#abc' } as LedgerEntry;
+    expect(fallbackTarget(withDisk({ name: 'a', version: '1.2.0' }, git))).toBeUndefined();
   });
 
   it('keeps a git source a git source on drift', () => {

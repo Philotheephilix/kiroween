@@ -222,6 +222,12 @@ export interface RegistryClient {
   versionManifest(name: string, version: string): Promise<VersionManifest | undefined>;
   /** GET {registry}/-/npm/v1/keys */
   keys(): Promise<RegistryKey[]>;
+  /**
+   * When name@version was published: the packument's `time[version]` (ISO 8601);
+   * undefined when the registry records none (or 404). Throws on network failure.
+   * Optional: without it a signature by a key with an `expires` cannot be dated.
+   */
+  publishTime?(name: string, version: string): Promise<string | undefined>;
   /** GET an attestations URL (JSON); undefined on 404. */
   attestations(url: string): Promise<unknown | undefined>;
   /** GET a tarball; throws on failure. */
