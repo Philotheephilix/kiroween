@@ -1,14 +1,16 @@
 'use client';
 
 /**
- * WAI-ARIA tabs: arrow keys move between tabs, Home/End jump, the panel
- * follows focus. Panels are server-rendered children; hidden ones keep their
- * markup (the `hidden` attribute), so nothing is fetched on switch.
+ * WAI-ARIA tabs as a pill switcher: arrow keys move between tabs, Home/End
+ * jump, the panel follows focus. Each panel's id is also an in-page anchor:
+ * a link to #install-action opens that tab and scrolls to it. Panels are
+ * server-rendered; without scripts every panel shows (globals.css).
  */
-import { useId, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 
 export interface TabItem {
+  /** The panel's id, and the anchor that opens it. */
   id: string;
   title: ReactNode;
   content: ReactNode;
@@ -16,8 +18,25 @@ export interface TabItem {
 
 export function Tabs({ label, items }: { label: string; items: TabItem[] }) {
   const [active, setActive] = useState(0);
-  const prefix = useId();
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+  const root = useRef<HTMLDivElement>(null);
+
+  // Open the tab a link points at (#install-mcp), on load and on every hash change.
+  useEffect(() => {
+    const open = (scroll: boolean) => {
+      const index = items.findIndex((item) => `#${item.id}` === window.location.hash);
+      if (index < 0) return;
+      setActive(index);
+      if (scroll) {
+        const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        requestAnimationFrame(() => root.current?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' }));
+      }
+    };
+    open(true);
+    const onHash = () => open(true);
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, [items]);
 
   const select = (index: number) => {
     const next = (index + items.length) % items.length;
@@ -34,7 +53,7 @@ export function Tabs({ label, items }: { label: string; items: TabItem[] }) {
   };
 
   return (
-    <div className="tabs">
+    <div className="tabs" ref={root}>
       <div className="tab-list" role="tablist" aria-label={label}>
         {items.map((item, i) => (
           <button
@@ -44,8 +63,8 @@ export function Tabs({ label, items }: { label: string; items: TabItem[] }) {
             }}
             type="button"
             role="tab"
-            id={`${prefix}-tab-${item.id}`}
-            aria-controls={`${prefix}-panel-${item.id}`}
+            id={`tab-${item.id}`}
+            aria-controls={item.id}
             aria-selected={i === active}
             tabIndex={i === active ? 0 : -1}
             className="tab"
@@ -57,15 +76,8 @@ export function Tabs({ label, items }: { label: string; items: TabItem[] }) {
         ))}
       </div>
       {items.map((item, i) => (
-        <div
-          key={item.id}
-          role="tabpanel"
-          id={`${prefix}-panel-${item.id}`}
-          aria-labelledby={`${prefix}-tab-${item.id}`}
-          hidden={i !== active}
-          tabIndex={0}
-          className="tab-panel"
-        >
+        <div key={item.id} role="tabpanel" id={item.id} aria-labelledby={`tab-${item.id}`} hidden={i !== active} className="tab-panel">
+          <h3 className="tab-heading">{item.title}</h3>
           {item.content}
         </div>
       ))}
