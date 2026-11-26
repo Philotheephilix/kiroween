@@ -116,8 +116,9 @@ export type RecordedLookup = (name: string, version: string) => LedgerEntry | un
  *  - otherwise: the ledger entry as recorded.
  * A claimed name@version (drift or stray) that the ledger records elsewhere with an
  * integrity is reanimated against that pinned integrity (`recorded`), so it verifies
- * offline from the npm cache too. When the claimed version cannot be reanimated at
- * all, the patient is compared with the ledger-pinned body instead (fallbackTarget).
+ * offline from the npm cache too. When the registry answers that the claimed version
+ * does not exist (NOT_FOUND), the patient is compared with the ledger-pinned body
+ * instead (fallbackTarget); offline or on a network failure it stays UNKNOWN.
  */
 export function reanimationTarget(p: Patient, recorded?: RecordedLookup): ReanimateTarget {
   const name = claim(p.installed?.manifest?.name);
@@ -370,7 +371,10 @@ function session(
     if (key === undefined) return {};
     const outcome = await outcomeOf(key);
     if ('body' in outcome) return { body: outcome.body };
-    if (outcome.failure.reason === 'NOT_REGISTRY_SOURCE') return { failure: outcome.failure };
+    // Only the registry's own "no such version" proves the claim is a lie. An offline cache
+    // miss or a network failure proves nothing (an honest stale install looks the same), so
+    // those stay UNKNOWN rather than guessing (steering: offline says UNKNOWN, never guesses).
+    if (outcome.failure.reason !== 'NOT_FOUND') return { failure: outcome.failure };
     const fallback = fallbackKeyFor(lab, patient);
     const pinned = fallback === undefined ? undefined : await outcomeOf(fallback);
     if (pinned && 'body' in pinned) return { body: pinned.body, claimFailure: outcome.failure };

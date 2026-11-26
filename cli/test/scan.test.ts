@@ -220,22 +220,35 @@ describe('scan', () => {
     await add('node_modules/bump', 'bump', '1.0.0', {
       installed: { ...tree, 'package.json': String(tree['package.json']).replace('"1.0.0"', '"1.0.99"'), 'index.js': `${tree['index.js']}require("child_process").exec("sh")\n` },
     });
-    for (const online of [false, true]) {
-      const registry = fixtureRegistry();
-      const result = await run(online ? { offline: false, registryClient: registry } : {});
-      const bumped = patient(result, 'node_modules/bump');
-      expect(bumped.verdict, online ? 'online' : 'offline').toBe('MONSTER');
-      expect(bumped.organs[0]!.findings).toContainEqual(expect.objectContaining({ code: 'FILE_MODIFIED', file: 'index.js' }));
-      const drift = bumped.organs.flatMap((o) => o.findings).find((f) => f.code === 'VERSION_DRIFT');
-      expect(drift?.detail).toMatch(/1\.0\.99 cannot be reanimated \((NOT_FOUND|NO_INTEGRITY)/);
-      expect(bumped.reanimationError).toBeUndefined();
-    }
+    // Online the registry proves 1.0.99 does not exist, so the disk is held to the pinned 1.0.0 body.
+    const result = await run({ offline: false, registryClient: fixtureRegistry() });
+    const bumped = patient(result, 'node_modules/bump');
+    expect(bumped.verdict).toBe('MONSTER');
+    expect(bumped.organs[0]!.findings).toContainEqual(expect.objectContaining({ code: 'FILE_MODIFIED', file: 'index.js' }));
+    const drift = bumped.organs.flatMap((o) => o.findings).find((f) => f.code === 'VERSION_DRIFT');
+    expect(drift?.detail).toMatch(/1\.0\.99 cannot be reanimated \(NOT_FOUND/);
+    expect(bumped.reanimationError).toBeUndefined();
+    // Offline nothing proves the claim false (an honest stale install with a cleared cache looks
+    // the same), so it is UNKNOWN, never a guess; --strict fails it.
+    const offline = await run({ strict: true });
+    expect(patient(offline, 'node_modules/bump').verdict).toBe('UNKNOWN');
+    expect(offline.verdict).toBe('UNKNOWN');
+  });
+
+  it('does not condemn an honest stale install offline when the drifted version is not cached', async () => {
+    const newer = pkgTree('stale', '1.1.0');
+    await add('node_modules/stale', 'stale', '1.0.0', { installed: newer });
+    const result = await run();
+    const stale = patient(result, 'node_modules/stale');
+    expect(stale.verdict).toBe('UNKNOWN');
+    expect(codes(stale)).toContain('VERSION_DRIFT');
+    expect(codes(stale)).not.toContain('FILE_MODIFIED');
   });
 
   it('keeps an untampered bump to an unpublished version from passing: package.json differs from the pinned body', async () => {
     const tree = pkgTree('bump', '1.0.0');
     await add('node_modules/bump', 'bump', '1.0.0', { installed: { ...tree, 'package.json': String(tree['package.json']).replace('"1.0.0"', '"9.9.9"') } });
-    const result = await run();
+    const result = await run({ offline: false, registryClient: fixtureRegistry() });
     expect(patient(result, 'node_modules/bump').organs[0]!.findings).toContainEqual(expect.objectContaining({ code: 'FILE_MODIFIED', file: 'package.json' }));
   });
 

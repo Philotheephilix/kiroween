@@ -82,7 +82,7 @@ export function lineDiffExcerpt(before: string, after: string, maxLines?: number
 | `BIN_LINK_HIJACKED` | graph-drift | critical | node_modules/.bin entry is not a link to the file its package declares as that bin (POSIX) |
 | `SHADOW_MODULE` | graph-drift | critical | node_modules folder inside a package's own files holds entries the true body does not |
 | `IDENTITY_SWAP` | graph-drift | critical | Installed name ≠ ledger name |
-| `VERSION_DRIFT` | graph-drift | warn | Installed version ≠ ledger version (body: the claimed version, else the ledger-pinned one) |
+| `VERSION_DRIFT` | graph-drift | warn | Installed version ≠ ledger version (body: the claimed version, else the ledger-pinned one when the registry says the claimed version does not exist) |
 | `INTEGRITY_AMBIGUOUS` | graph-drift | critical | Ledger integrity lists several digests of one algorithm (decoy hash) |
 | `NO_INTEGRITY_RECORDED` | graph-drift | warn | Ledger entry lacks integrity |
 | `NON_REGISTRY_SOURCE` | graph-drift | info | git/file/link dependency |

@@ -32,7 +32,7 @@
   - _Requirements: 4.5–4.13_
 - [x] 10. Hardening (field tests, round 2): forged link flags, version-bump cover, build-tool-only shadows
   - LINK_FORGED: a real folder at a `link: true` entry that records an http(s) `resolved` or an integrity is examined as a registry package (`census.ts isForgedLink`, `patient.forgedLink`) (attacker2/06)
-  - A drifted patient whose claimed version cannot be reanimated is held to the ledger-pinned body (`scan.ts fallbackTarget`, `ctx.claimFailure`); a claimed name@version the ledger pins elsewhere uses that integrity, offline too (attacker2/22, 24)
+  - A drifted patient whose claimed version the registry says does not exist is held to the ledger-pinned body (`scan.ts fallbackTarget`, `ctx.claimFailure`); a claimed name@version the ledger pins elsewhere uses that integrity, offline too (attacker2/22, 24)
   - SHADOW_MODULE exempts a grown `build/node_modules` only when it holds nothing but build-tool files in subfolders (fp/06)
   - Unit tests in `test/crew/graph-drift.test.ts`, `test/census.test.ts`, `test/scan.test.ts`
   - _Requirements: 4.3, 4.12, 4.14_

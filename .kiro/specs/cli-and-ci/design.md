@@ -6,7 +6,7 @@
 export async function scan(opts: ScanOptions): Promise<ScanResult>;
 export function planCensus(ledger: Ledger, census: CensusEntry[]): CensusPlan; // census.ts: patients (packages + anomalies), present ledger paths, store links; installed populated later
 export function reanimationTarget(p: Patient, recorded?: RecordedLookup): ReanimateTarget; // Req 1.3: identity swap → ledger identity; same name + drift → disk version; stray → disk claim; a claim the ledger pins elsewhere → that integrity
-export function fallbackTarget(p: Patient, recorded?: RecordedLookup): ReanimateTarget | undefined; // Req 1.3: drift whose claimed version cannot be reanimated → the ledger-pinned body (ctx.claimFailure says why)
+export function fallbackTarget(p: Patient, recorded?: RecordedLookup): ReanimateTarget | undefined; // Req 1.3: drift whose claimed version the registry says does not exist (NOT_FOUND) → the ledger-pinned body (ctx.claimFailure says why)
 
 // cli/src/index.ts: public API
 export { scan } from './scan.js'; export * from './types.js';
