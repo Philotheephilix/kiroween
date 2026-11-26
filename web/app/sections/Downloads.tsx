@@ -4,7 +4,7 @@ import { SiteOrigin } from '../components/SiteOrigin.tsx';
 import { Snippet } from '../components/Snippet.tsx';
 import type { Release } from '../release.ts';
 import { formatSize } from '../release.ts';
-import { REPO_URL, SITE_ORIGIN, repoTree, sitePath } from '../site.ts';
+import { REPO_URL, SITE_ORIGIN, packageSpec, repoTree, sitePath } from '../site.ts';
 
 /** The site's own URL for a file in /downloads, origin swapped in on load. */
 function DownloadUrl({ file }: { file: string }) {
@@ -16,10 +16,15 @@ function DownloadUrl({ file }: { file: string }) {
   );
 }
 
-const NPM = `# install the depguard command
-npm i -g dependency-guard
-# or run it once, without installing
-npx dependency-guard scan`;
+/** Never npx from inside the project under examination: its node_modules/.bin comes first on PATH. */
+function npmCommands(version?: string): string {
+  const spec = packageSpec(version);
+  return `# install the depguard command, then scan a project
+npm i -g ${spec}
+depguard scan /path/to/project
+# or once, without installing, from outside the project
+cd ~ && npx --yes ${spec} scan /abs/path/to/project`;
+}
 
 const SOURCE = `git clone ${REPO_URL}.git
 cd kiroween/cli && npm ci && npm run build
@@ -121,7 +126,7 @@ export function Downloads({ release }: { release: Release | null }) {
           <section className="dl-card" aria-labelledby="dl-npm">
             <p className="fig">From npm</p>
             <h3 id="dl-npm">dependency-guard</h3>
-            <Snippet label="the npm commands" lang="sh" code={NPM} />
+            <Snippet label="the npm commands" lang="sh" code={npmCommands(release?.version)} />
             {unpublished ? (
               <p className="note">
                 The name was not yet on the npm registry when this page was built. Until it is, install the tarball: it is the same{' '}

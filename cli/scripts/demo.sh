@@ -20,7 +20,7 @@ else
     exit 2
   fi
   depguard=(node "$cli_dir/dist/cli.js")
-  shown="npx dependency-guard"
+  shown="depguard"   # the globally installed command; never npx inside the project under examination
 fi
 
 pause() {

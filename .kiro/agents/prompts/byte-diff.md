@@ -17,13 +17,14 @@ Only `cli/src/crew/byte-diff.ts` and `cli/test/crew/byte-diff*.test.ts`. Everyth
 | Code | Severity | When |
 |---|---|---|
 | `FILE_MODIFIED` | critical | Installed bytes differ from the true body and nothing below explains it |
-| `FILE_ADDED` | critical | A code-like file was added, and the package has no install script |
-| `FILE_ADDED_DATA` | warn | Non-code files added, and the package has no install script (aggregated) |
-| `FILE_GROWN` | info | Files added by a published install script (aggregated) |
+| `FILE_ADDED` | critical | A file Node could load as code was added (judged by how Node resolves it, `shared.ts resolutionShadow`): any `package.json`, extension-less or special file, or file that shadows published code, whatever the install script; other code-like files when no published install script explains them |
+| `FILE_ADDED_DATA` | warn | Inert files added (docs, images, type declarations, plain data that shadows no module), and the package has no install script (aggregated) |
+| `FILE_GROWN` | info | Files added by a published install script (aggregated): in folders the true body lacks, or inert, build-tool and native-by-content files in published ones. Shown only with `--verbose` |
 | `FILE_MISSING` | warn | Published files absent from disk (aggregated) |
 | `FILE_REPLACED_BY_SYMLINK` | critical | A published file is now a symlink |
+| `FILE_REPLACED_BY_SPECIAL` | critical | A published file (or folder of published files) is now a FIFO, socket or device; never opened |
 | `PATCHED` | warn | The difference is exactly a patch-package patch applied to the true body |
-| `TRANSPLANT` | warn | A byte-identical file of a verified dependency's true body, in a package with an install script |
+| `TRANSPLANT` | warn | A byte-identical native binary from the verified published body of a dependency the package declares, in a package with an install script (never JavaScript or a `package.json`) |
 | `NPM_BIN_SHEBANG_FIXED` | info | npm's bin-links CRLF→LF shebang rewrite of a published bin target |
 | `LEDGER_BODY_MISMATCH` | critical | The registry tarball contradicts the ledger integrity |
 | `NO_BODY` | info | No true body (reason given). The organ abstains and the patient is UNKNOWN |

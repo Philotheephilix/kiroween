@@ -457,6 +457,12 @@ export function liveRegistry(registryUrl = 'https://registry.npmjs.org'): Regist
     versionManifest: async (name, version) => (await getJson(`${registryUrl}/${name.replace('/', '%2f')}/${version}`)) as VersionManifest | undefined,
     keys: async () => ((await getJson(`${registryUrl}/-/npm/v1/keys`)) as { keys?: RegistryKey[] } | undefined)?.keys ?? [],
     attestations: (url) => getJson(url),
+    // The full packument's `time` map, as the real client reads it, so a retired key can be dated.
+    publishTime: async (name, version) => {
+      const doc = (await getJson(`${registryUrl}/${name.replace('/', '%2f')}`)) as { time?: Record<string, unknown> } | undefined;
+      const time = doc?.time?.[version];
+      return typeof time === 'string' ? time : undefined;
+    },
     tarball: async (url) => {
       const res = await fetch(url, { headers: { 'user-agent': 'dependency-guard-tests' } });
       if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);

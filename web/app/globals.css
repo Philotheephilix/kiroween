@@ -525,6 +525,11 @@ figure[id] {
   overflow-wrap: anywhere;
 }
 
+/* The package spec moves to its own line as a whole rather than breaking at its hyphen. */
+.hero-cmd .cmd-token {
+  display: inline-block;
+}
+
 .hero-actions {
   display: flex;
   flex-wrap: wrap;

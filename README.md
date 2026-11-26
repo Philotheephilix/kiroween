@@ -142,38 +142,52 @@ The action builds the CLI from its own source, fails the job on a MONSTER, write
 
 ## Finding codes
 
-Every finding has a stable code, an organ and a severity. The catalogue is the table in [`.kiro/specs/autopsy-crew/design.md`](.kiro/specs/autopsy-crew/design.md), mirrored with remedies in [`cli/src/catalogue.ts`](cli/src/catalogue.ts), and the MCP tool `explain_finding` answers from it. A test fails if the two disagree.
+Every finding has a stable code, an organ and a severity. One `critical` finding makes a MONSTER; `warn` is a scar (suspicious but explainable); `info` is context. The full catalogue, with meaning and remedy, is the table in [`.kiro/specs/autopsy-crew/design.md`](.kiro/specs/autopsy-crew/design.md), mirrored in [`cli/src/catalogue.ts`](cli/src/catalogue.ts); a test fails if the two disagree, and the MCP tool `explain_finding` answers from it.
 
-Besides comparing each package with its true body, the scan takes a census of every `node_modules` folder, at every depth, so nothing Node can `require()` goes unexamined:
+| Organ | critical | warn | info |
+|---|---|---|---|
+| `byte-diff` | `FILE_MODIFIED`, `FILE_ADDED`, `FILE_REPLACED_BY_SYMLINK`, `FILE_REPLACED_BY_SPECIAL`, `LEDGER_BODY_MISMATCH` | `FILE_ADDED_DATA`, `FILE_MISSING`, `PATCHED`, `TRANSPLANT`, `CACHE_POISONED` | `FILE_GROWN`, `NPM_BIN_SHEBANG_FIXED`, `NO_BODY` |
+| `script-sniffer` | `INSTALL_SCRIPT_ADDED`, `INSTALL_SCRIPT_CHANGED` (both warn for `prepare` scripts), `IMPLICIT_INSTALL_SCRIPT` | `INSTALL_SCRIPT_REMOVED`, `SUSPICIOUS_CAPABILITY`, `MANIFEST_UNREADABLE` | `INSTALL_SCRIPT_PUBLISHED` |
+| `provenance` | `SIGNATURE_INVALID`, `LEDGER_FORGED`, `PROVENANCE_MISMATCH`, `PROVENANCE_SIGNATURE_INVALID` | `SIGNATURE_UNKNOWN_KEY`, `SIGNATURE_KEY_EXPIRED`, `VERSION_UNPUBLISHED`, `ATTESTATION_UNAVAILABLE`, `REGISTRY_UNREACHABLE` | `SIGNATURE_VERIFIED`, `UNSIGNED`, `PROVENANCE_VERIFIED` |
+| `graph-drift` | `IDENTITY_SWAP`, `INTEGRITY_AMBIGUOUS`, `BUNDLE_FORGED`, `LINK_FORGED`, `LOOSE_FILE`, `UNLISTED_DIRECTORY`, `BIN_LINK_HIJACKED`, `LINK_RETARGETED`, `PACKAGE_DIR_SYMLINK`, `SHADOW_MODULE` | `STRAY_PACKAGE`, `VERSION_DRIFT`, `NO_INTEGRITY_RECORDED`, `INSECURE_RESOLVED` | `NON_REGISTRY_SOURCE` |
+| any organ | | `ORGAN_ERROR` (the organ abstains) | |
 
-| Code | Severity | What lies there |
-|---|---|---|
-| `LOOSE_FILE` | critical | A file, FIFO, socket or device among the packages (`node_modules/is-number.js` answers `require('is-number')`), or a package folder swapped for a file |
-| `UNLISTED_DIRECTORY` | critical | A folder with no `package.json` that the lockfile does not record |
-| `BIN_LINK_HIJACKED` | critical | A `.bin` entry that is not a link to the bin an installed package declares (POSIX only) |
-| `LINK_RETARGETED` | critical | A workspace or linked-strategy link pointing anywhere but where the lockfile says |
-| `PACKAGE_DIR_SYMLINK` | critical | A package, scope, own `node_modules` or `.bin` folder that is an unrecorded symlink |
-| `SHADOW_MODULE` | critical | A `node_modules` folder inside a package's own files holding entries the true body lacks |
-| `BUNDLE_FORGED` | critical | An `inBundle` lockfile flag no bundling package vouches for |
+Besides comparing each package with its true body, graph-drift takes a census of every `node_modules` folder, at every depth, so nothing Node can `require()` goes unexamined, and it unmasks lockfile flags forged to hide a package from verification:
+
+| Code | What lies there |
+|---|---|
+| `LOOSE_FILE` | A file, FIFO, socket or device among the packages (`node_modules/is-number.js` answers `require('is-number')`), or a package folder swapped for a file |
+| `UNLISTED_DIRECTORY` | A folder with no `package.json` that the lockfile does not record |
+| `BIN_LINK_HIJACKED` | A `.bin` entry that is not a link to the bin an installed package declares (POSIX only) |
+| `LINK_RETARGETED` | A workspace, `file:` or linked-strategy link pointing anywhere but where the lockfile says |
+| `PACKAGE_DIR_SYMLINK` | A package, scope, own `node_modules` or `.bin` folder that is an unrecorded symlink |
+| `SHADOW_MODULE` | A `node_modules` folder inside a package's own files holding entries the true body lacks |
+| `BUNDLE_FORGED` | An `inBundle` lockfile flag no bundling package vouches for |
+| `LINK_FORGED` | A `link: true` lockfile entry that records a registry tarball or an integrity, over a real folder |
+| `INTEGRITY_AMBIGUOUS` | A lockfile entry pinned to several different hashes of one algorithm (a decoy hash) |
 
 ## Honest limits
 
-- A package that is malicious **as published** (typosquat, hijacked maintainer) matches its own hash. Dependency Guard catches post-publication tampering, not upstream evil.
-- A scan triggered by `postinstall` is a convenience: a malicious package can run first. CI is the trustworthy gate.
-- npm only (lockfile v2/v3), with npm's hoisted or linked (`--install-strategy=linked`, `node_modules/.store`) layout. A `node_modules` laid out by pnpm, yarn berry or bun is refused with exit 2 rather than misjudged.
-- Dot entries of `node_modules` other than `.bin` and `.store` (`.package-lock.json`, `.cache`, `.vite`, generated `.prisma`) are not examined. Node can still `require('.prisma/client')`: that is generated code, not a published body, so it is out of scope.
-- `.bin` entries are checked on POSIX only: on Windows npm writes cmd-shims (regular files), which are not verified.
-- The provenance organ checks the registry signature, the SLSA subject digest and the DSSE signature. It does not check the Fulcio certificate chain or Rekor inclusion. `npm audit signatures` does.
-- Install scripts may legitimately grow files (native builds). These are recorded as `FILE_GROWN` (info): never condemned, and listed only with `--verbose`.
+- **Malicious as published.** A typosquat or a hijacked maintainer's release matches its own hash. Dependency Guard catches post-publication tampering, not upstream evil.
+- **Code that runs first.** A scan triggered by `postinstall` is a convenience: a malicious package can run before it. CI is the trustworthy gate, and only when nothing ran before it: run `npm ci --ignore-scripts` before the gate and `npm rebuild` after it. Once an install script has run on a runner, no later step on that runner can be fully trusted, the gate included.
+- **npm only.** Lockfile v2/v3, with npm's hoisted or linked (`--install-strategy=linked`, `node_modules/.store`) layout. A pnpm, yarn or bun project (its lockfile and no `package-lock.json`), or a `node_modules` laid out by pnpm, yarn berry or bun, is refused with exit 2 rather than misjudged.
+- **Dot entries.** Dot entries of `node_modules` other than `.bin` and `.store` (`.package-lock.json`, `.cache`, `.vite`, generated `node_modules/.prisma`) are not verified, though Node can still `require('.prisma/client')`.
+- **Windows shims.** `.bin` entries are checked on POSIX only: the cmd-shims npm writes on Windows are not verified.
+- **Only the project's `node_modules`.** Packages Node would resolve from outside it (a parent directory's `node_modules`, `NODE_PATH`, global folders) are out of scope.
+- **Bytes, not modes.** Files are compared by content (sha512 and size). File modes, such as the executable bit, are not checked.
+- **Offline is not a guess.** With `--offline`, a body missing from the npm cache is UNKNOWN. That includes a package whose installed version drifted from the lockfile to a version the cache does not hold.
+- **Registries that need a login** are not supported: their bodies are UNKNOWN.
+- **Part of the provenance chain.** The provenance organ checks the registry signature, the SLSA subject digest and the DSSE signature. It does not check the Fulcio certificate chain or Rekor inclusion. `npm audit signatures` does.
+- **Files grown by native builds.** Install scripts may legitimately grow files. These are recorded as `FILE_GROWN` (info): never condemned, and listed only with `--verbose`.
 
 ## Repository layout
 
 ```
 .kiro/               specs, steering, hooks, custom agents, MCP settings
 cli/                 the npm package dependency-guard (binary: depguard)
-  src/               engine (sri, tarball, lockfile, disk, census, cache, registry, reanimate, patches),
-                     crew/ (the four organs), verdict, scan, render/, mcp, cli
-  test/              unit tests; test/properties/ holds the property-based tests
+  src/               types; engine (sri, tarball, lockfile, disk, census, cache, registry, reanimate, patches);
+                     crew/ (the four organs), catalogue, verdict, scan, gate, render/, mcp, cli, index (API)
+  test/              unit tests; test/crew/ per organ, test/properties/ the property-based tests
   scripts/demo.sh    the live tamper demo
 web/                 landing site and downloads (Next.js static export)
 kiro-power/          Kiro power: MCP server + autopsy skill
@@ -200,7 +214,7 @@ Built spec-first: the five specs and the steering were committed before the engi
 
 | Artifact | What it is | How to use it |
 |---|---|---|
-| **5 specs** in [`.kiro/specs/`](.kiro/specs) | `reanimation-engine`, `autopsy-crew`, `cli-and-ci`, `mcp-server`, `landing-site`. Each is `requirements.md` (user stories with EARS criteria: *WHEN … THE engine SHALL …*) → `design.md` → `tasks.md` (each task cites its requirements). Four designs define 22 numbered correctness properties, e.g. *Property 1: SRI round-trip … Validates: Requirements 2.1, 2.2*. | Read a design before changing its module; continue or re-run work from `tasks.md`. Each property-based test in [`cli/test/properties/`](cli/test/properties) names the property it checks (`// Feature: cli-and-ci, Property 1: JSON mode is pure JSON`), and [`catalogue.test.ts`](cli/test/crew/catalogue.test.ts) fails if the finding table in the autopsy-crew design and [`catalogue.ts`](cli/src/catalogue.ts) disagree. |
+| **5 specs** in [`.kiro/specs/`](.kiro/specs) | `reanimation-engine`, `autopsy-crew`, `cli-and-ci`, `mcp-server`, `landing-site`. Each is `requirements.md` (user stories with EARS criteria: *WHEN … THE engine SHALL …*) → `design.md` → `tasks.md` (each task cites its requirements). Four designs define 24 numbered correctness properties, e.g. *Property 1: SRI round-trip … Validates: Requirements 2.1, 2.2*. | Read a design before changing its module; continue or re-run work from `tasks.md`. Each property-based test in [`cli/test/properties/`](cli/test/properties) names the property it checks (`// Feature: cli-and-ci, Property 1: JSON mode is pure JSON`), and [`catalogue.test.ts`](cli/test/crew/catalogue.test.ts) fails if the finding table in the autopsy-crew design and [`catalogue.ts`](cli/src/catalogue.ts) disagree. |
 | **4 steering files** in [`.kiro/steering/`](.kiro/steering) | `product.md` (vocabulary, verdict rules, honest limits), `tech.md`, `structure.md` (always included) and `crew-organs.md` (included only for files under `cli/src/crew/`, the crew's tests and `cli/src/verdict.ts`). | Nothing to do: Kiro adds them to the agent's context. Edit them when a rule changes. |
 | **3 hooks** in [`.kiro/hooks/`](.kiro/hooks) | [`cli-checks-on-save`](.kiro/hooks/cli-checks-on-save.json): typecheck and offline tests when a `.ts` file under `cli/src` or `cli/test` is saved. [`autopsy-on-lockfile-save`](.kiro/hooks/autopsy-on-lockfile-save.json): an agent prompt that runs `autopsy_project` over MCP when a lockfile is saved and lists every MONSTER and UNKNOWN with its evidence. [`spec-drift-on-stop`](.kiro/hooks/spec-drift-on-stop.json): when the agent stops after editing `cli/src`, compares task checkboxes and the finding table with the code. | Each fires on its trigger once Kiro loads `.kiro/hooks/`; set `"enabled": false` to turn one off. The lockfile hook needs the MCP server below (build the CLI first). |
 | **5 custom agents** in [`.kiro/agents/`](.kiro/agents) | [`coroner`](.kiro/agents/coroner.json): runs autopsies over MCP and explains verdicts; file writes and shell are denied. One maintainer per organ ([`byte-diff`](.kiro/agents/byte-diff.json), `script-sniffer`, `provenance`, `graph-drift`): each may write only its organ source and its tests, and runs those tests at session start. Prompts are in [`prompts/`](.kiro/agents/prompts). | Start a Kiro session with one of them: ask the coroner whether `node_modules` in a path was tampered with, or ask an organ's maintainer to change what that organ flags. |

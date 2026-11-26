@@ -104,8 +104,8 @@ Each property is implemented as a fast-check test in `cli/test/properties/` and 
 - **Property 5: Path safety.** *For any* string `p`, `normalizeEntryPath(p)` is either `null` or a relative POSIX path with no `..` segment, no leading `/`, no empty segment. **Validates: Requirement 4.3**
 - **Property 6: Extraction agrees with the index.** *For any* generated tree, `sha512Hex(extractFile(tgz, f)) === index.files.get(f).sha512` for every `f`. **Validates: Requirements 4.4, 5.4**
 - **Property 7: Disk fingerprint determinism.** *For any* generated tree written to a temp dir, two `readInstalled` calls give identical maps, and changing one byte of one file changes exactly that file's fingerprint. **Validates: Requirement 5.1**
-- **Property 9: Entry paths as node-tar extracts them.** *For any* string `p` without NUL, `normalizeEntryPath(p)` equals the path node-tar 7's Unpack (`strip: 1`, `stripAbsolutePath`, `..` refusal, maxDepth 1024, `path.resolve`) writes on POSIX, or null when it writes nothing. **Validates: Requirements 4.2, 4.3**
 - **Property 8: Ledger name derivation.** *For any* chain of (possibly scoped) package names, `nameFromPath(chain.map(n => 'node_modules/' + n).join('/'))` equals the last name. **Validates: Requirement 1.3**
+- **Property 9: Entry paths as node-tar extracts them.** *For any* string `p` without NUL, `normalizeEntryPath(p)` equals the path node-tar 7's Unpack (`strip: 1`, `stripAbsolutePath`, `..` refusal, maxDepth 1024, `path.resolve`) writes on POSIX, or null when it writes nothing. **Validates: Requirements 4.2, 4.3**
 
 ## Error handling
 - `LedgerError` → CLI exit 2 with a hint.

@@ -84,7 +84,8 @@ export const CREW: OrganSpec[] = [
         Compares what lies at each install path with what the ledger says belongs there: strays the ledger never mentions, versions
         that drifted, one package wearing another’s name. It also takes a census of every <code>node_modules</code> folder: a loose
         file Node would load, a folder with no <code>package.json</code>, a <code>.bin</code> link to an undeclared file, a retargeted
-        workspace link.
+        workspace link. Lockfile flags forged to hide a package from verification (<code>inBundle</code>, <code>link</code>, a decoy
+        hash) are unmasked.
       </>
     ),
     finding: {

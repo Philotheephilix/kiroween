@@ -19,6 +19,7 @@ Only `cli/src/crew/provenance.ts` and `cli/test/crew/provenance*.test.ts` (the u
 | `SIGNATURE_VERIFIED` | info | The registry's ECDSA P-256 signature over `name@version:integrity` is valid |
 | `SIGNATURE_INVALID` | critical | The signature does not verify against the registry key |
 | `SIGNATURE_UNKNOWN_KEY` | warn | The signature's keyid is not among `/-/npm/v1/keys`, or the key cannot be used |
+| `SIGNATURE_KEY_EXPIRED` | warn | The signature verifies, but with a key that had expired when the version was published (or the registry gives no publish time) |
 | `UNSIGNED` | info | The registry serves no signatures |
 | `LEDGER_FORGED` | critical | The ledger integrity contradicts the registry's `dist.integrity` (strongest common algorithm) |
 | `VERSION_UNPUBLISHED` | warn | Registry 404 for this version |

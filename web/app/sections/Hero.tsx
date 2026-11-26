@@ -1,7 +1,7 @@
 import type { DemoLine } from '../replay.ts';
 import type { Release } from '../release.ts';
 import { formatSize } from '../release.ts';
-import { REPO_URL, repoFile, sitePath } from '../site.ts';
+import { BINARY, REPO_URL, packageSpec, repoFile, sitePath } from '../site.ts';
 import { CopyButton } from '../components/CopyButton.tsx';
 import { ReplayButton } from '../components/ReplayButton.tsx';
 import { Terminal } from '../components/Terminal.tsx';
@@ -30,7 +30,10 @@ export function Hero({ release, demo }: { release: Release | null; demo: DemoLin
           <span className="hero-ps1" aria-hidden="true">
             $
           </span>
-          <code data-copy-source="">npx dependency-guard scan</code>
+          <code data-copy-source="">
+            npm i -g <span className="cmd-token">{packageSpec(release?.version)}</span>
+            {` && ${BINARY} scan`}
+          </code>
           <CopyButton label="the scan command" />
         </div>
 

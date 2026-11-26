@@ -153,7 +153,7 @@ function recordedTarget(e: LedgerEntry): ReanimateTarget {
 
 /**
  * A2-02: the ledger-pinned body a drifted patient falls back to when the version its
- * package.json claims cannot be reanimated (never published, or not verifiable here).
+ * package.json claims does not exist according to the registry (NOT_FOUND).
  * A version that cannot be shown to exist explains nothing, so the disk is held to
  * the body the ledger pins: a tamper hidden behind a version bump surfaces as
  * FILE_MODIFIED. Only for registry entries that pin an integrity; undefined otherwise.

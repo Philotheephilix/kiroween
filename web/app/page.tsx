@@ -53,7 +53,7 @@ export default function Page() {
         <DeadSources />
         <Crew catalogue={catalogue} />
         <Vote />
-        <WhereItRuns />
+        <WhereItRuns version={release?.version} />
         <Downloads release={release} />
         <Limits />
       </main>

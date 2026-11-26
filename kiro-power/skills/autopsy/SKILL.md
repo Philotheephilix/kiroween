@@ -84,19 +84,23 @@ A file, folder, link or `.bin` entry that `require()`, `npm run` or `npx` would 
 **The ledger or the registry disagrees** (byte-diff and provenance, critical: `LEDGER_BODY_MISMATCH`, `LEDGER_FORGED`, `SIGNATURE_INVALID`, `PROVENANCE_MISMATCH`, `PROVENANCE_SIGNATURE_INVALID`; graph-drift, critical: `INTEGRITY_AMBIGUOUS`, `BUNDLE_FORGED`, `LINK_FORGED`)
 The problem is upstream of `node_modules`: in the lockfile, the registry configuration or a proxy. Reinstalling would fetch the same thing. Check `git log -p package-lock.json` and `npm config get registry`, restore or regenerate the affected lockfile entries from a trusted commit or the public registry, and run `npm audit signatures`.
 
-**Scars: suspicious but explainable** (warn, e.g. `STRAY_PACKAGE`, `VERSION_DRIFT`, `FILE_MISSING`, `FILE_ADDED_DATA`, `NO_INTEGRITY_RECORDED`, `INSECURE_RESOLVED`, `SUSPICIOUS_CAPABILITY`)
+**Scars: suspicious but explainable** (warn, e.g. `STRAY_PACKAGE`, `VERSION_DRIFT`, `FILE_MISSING`, `FILE_ADDED_DATA`, `INSTALL_SCRIPT_REMOVED`, `MANIFEST_UNREADABLE`, `NO_INTEGRITY_RECORDED`, `INSECURE_RESOLVED`, `SUSPICIOUS_CAPABILITY`)
 Usually a stale install or tool output written into `node_modules`; `npm ci` fixes most of them. Missing integrity or plain-http `resolved` URLs mean the lockfile itself should be regenerated. Never present a warn finding as proof of tampering.
 
 **Differences that are already explained** (`PATCHED`, `TRANSPLANT`, `NPM_BIN_SHEBANG_FIXED`, `FILE_GROWN`, `INSTALL_SCRIPT_PUBLISHED`)
 These are not tampering: a patch-package patch, an esbuild-style install, npm's own shebang fix, a native build, a published install script. Review `patches/` like any other code.
 
-**Could not be checked** (`NO_BODY`, `NON_REGISTRY_SOURCE`, `REGISTRY_UNREACHABLE`, `ATTESTATION_UNAVAILABLE`, `CACHE_POISONED`, `VERSION_UNPUBLISHED`)
-Run online, or warm the npm cache with `npm ci`, and retry. Git, file and link dependencies have no published body to compare with. `CACHE_POISONED`: run `npm cache verify`. `VERSION_UNPUBLISHED`: npm removes malware versions this way, so check the package's advisories and upgrade or remove it.
+**Could not be checked** (`NO_BODY`, `NON_REGISTRY_SOURCE`, `REGISTRY_UNREACHABLE`, `ATTESTATION_UNAVAILABLE`, `CACHE_POISONED`, `VERSION_UNPUBLISHED`, `SIGNATURE_UNKNOWN_KEY`, `SIGNATURE_KEY_EXPIRED`, `ORGAN_ERROR`)
+Run online, or warm the npm cache with `npm ci`, and retry. Git, file and link dependencies have no published body to compare with. `CACHE_POISONED`: run `npm cache verify`. `VERSION_UNPUBLISHED`: npm removes malware versions this way, so check the package's advisories and upgrade or remove it. `SIGNATURE_UNKNOWN_KEY`, `SIGNATURE_KEY_EXPIRED`: run `npm audit signatures`; a private registry or mirror may sign with its own keys. `ORGAN_ERROR`: an examiner failed and abstained; report it with its detail.
+
+**Context** (info: `SIGNATURE_VERIFIED`, `UNSIGNED`, `PROVENANCE_VERIFIED`) needs no action.
 
 ## Honest limits
 
 - A package that is malicious **as published** (typosquat, hijacked maintainer) matches its own hash and comes back ALIVE. Dependency Guard catches tampering **after** publication, not upstream evil.
-- A scan triggered by `postinstall` is a convenience: a malicious package can run before it. CI (the GitHub Action) is the trustworthy gate.
-- npm only (lockfile v2/v3). Yarn and pnpm layouts are out of scope.
+- A scan triggered by `postinstall` is a convenience: a malicious package can run before it. CI (the GitHub Action) is the trustworthy gate, with `npm ci --ignore-scripts` before it and `npm rebuild` after it: once an install script has run on a machine, no later step there can be fully trusted.
+- npm only (lockfile v2/v3, hoisted or linked layout). A project laid out by pnpm, yarn or bun is refused (`isError`, exit `2`), never misjudged.
+- Not verified: dot entries of `node_modules` other than `.bin` and `.store` (`.cache`, generated `node_modules/.prisma`), Windows `.bin` cmd-shims, file modes (only content is compared), and packages Node resolves from outside the project's `node_modules` (parent directories, `NODE_PATH`).
+- Offline, a body missing from the npm cache is UNKNOWN, including a package that drifted to a version the cache does not hold. Registries that need a login are not supported: their bodies are UNKNOWN.
 - The provenance organ verifies the registry signature, the provenance subject and the DSSE signature. It does not check the Fulcio certificate chain or Rekor inclusion. `npm audit signatures` does.
 - Native builds legitimately grow files. These are recorded as `FILE_GROWN`, an info finding: it never condemns, and the CLI shows it with `--verbose` (add `--all` on projects with more than 40 packages). `autopsy_package` always shows it.

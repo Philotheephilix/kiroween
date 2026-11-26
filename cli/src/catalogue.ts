@@ -271,7 +271,7 @@ const ENTRIES = {
   VERSION_DRIFT: {
     organ: 'graph-drift',
     severity: 'warn',
-    meaning: 'The installed version differs from the lockfile version. The body is checked against the version it claims; when that version cannot be reanimated (never published, or not verifiable offline), against the body the lockfile pins, so a tamper hidden behind a version bump still shows as FILE_MODIFIED.',
+    meaning: 'The installed version differs from the lockfile version. The body is checked against the version it claims; when the registry answers that the claimed version does not exist, against the body the lockfile pins, so a tamper hidden behind a version bump still shows as FILE_MODIFIED. Offline, an uncached claimed version leaves the body UNKNOWN.',
     remedy: 'Run `npm ci` to install exactly what the lockfile records.',
   },
   INTEGRITY_AMBIGUOUS: {

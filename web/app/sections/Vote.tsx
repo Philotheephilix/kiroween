@@ -16,7 +16,7 @@ const TAGS: Tag[] = [
     verdict: 'ALIVE',
     rule: 'byte-diff compared every file with the true body, and no organ raised a critical finding.',
     exit: 'exit 0',
-    exitNote: 'when no body is a monster',
+    exitNote: 'when no body is a monster; the verdict reads ? UNVERIFIED if some are UNKNOWN',
   },
   {
     verdict: 'MONSTER',
@@ -28,7 +28,7 @@ const TAGS: Tag[] = [
     verdict: 'UNKNOWN',
     rule: 'The true body could not be reanimated: offline cache miss, git or file dependency, registry unreachable. Reported, never a silent pass.',
     exit: 'exit 3',
-    exitNote: 'with --strict',
+    exitNote: 'with --strict, or when no body could be verified',
   },
 ];
 
@@ -79,6 +79,7 @@ export function Vote() {
               <span className="tok-comment"># the whole scan</span>
               {'\n'}any patient MONSTER{'     '}→ exit 1
               {'\n'}--strict and UNKNOWN{'    '}→ exit 3
+              {'\n'}nothing verified{'        '}→ exit 3
               {'\n'}usage or ledger error{'   '}→ exit 2
               {'\n'}otherwise{'               '}→ exit 0
             </code>

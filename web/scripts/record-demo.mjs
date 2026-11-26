@@ -59,7 +59,7 @@ const recording = lines.map((line) => (line.startsWith('$ ') ? { kind: 'cmd', te
 
 // The recording must tell the story the page promises.
 const plain = recording.map((entry) => entry.text.replace(SGR_OR_CSI, ''));
-const scans = recording.filter((entry) => entry.kind === 'cmd' && /dependency-guard scan$/.test(entry.text)).length;
+const scans = recording.filter((entry) => entry.kind === 'cmd' && /\b(?:dependency-guard|depguard) scan$/.test(entry.text)).length;
 const verdicts = plain.filter((text) => text.startsWith('VERDICT '));
 if (scans !== 2) fail(`expected two scan commands, found ${scans}`);
 if (verdicts.length !== 2 || !verdicts[0]?.includes('ALIVE') || !verdicts[1]?.includes('MONSTER')) {

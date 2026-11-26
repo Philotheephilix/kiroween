@@ -16,3 +16,5 @@
   - _Requirements: 1.1, 1.3, 1.4_
 - [x] 8. Field-test fixes: H1 sizes at 360–1440 px, snippets scroll instead of breaking tokens, 12 px text floor, nav labels match headings, sticky one-row bar from 720 px and back-to-top below, Kiro MCP snippet labelled for the reader's project, `FILE_GROWN` described as info, no Replay control without scripts (audited at 360/390/768/1440 px with base path `/kiroween`)
   - _Requirements: 3.2, 3.3, 4.1, 5.2, 5.4_
+- [x] 9. Docs consistency after the hardening round: hero, Downloads and Plate IV install commands pinned to the packed version and never `npx` inside the scanned project (global `depguard`, `depguard mcp` for MCP and the power), action snippet with `npm ci --ignore-scripts` and `npm rebuild`, exit 3 when nothing was verified, limits as README.md states them; demo re-recorded with `depguard scan` (audited at 360/390/1440 px with base path `/kiroween`)
+  - _Requirements: 1.1, 3.1, 3.2, 4.1_

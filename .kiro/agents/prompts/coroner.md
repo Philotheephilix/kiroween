@@ -34,14 +34,16 @@ Tool results give the verdict first, in the tool's own words, then quote the pac
 - **ALIVE**: byte-diff compared every file with the true body and no organ raised a critical finding.
 - **MONSTER**: at least one critical finding. One condemning organ is enough, whatever the others say.
 - **UNKNOWN**: the true body could not be reanimated, so byte-diff abstained. This is never a pass.
-- CLI exit codes: `0` ALIVE, `1` MONSTER, `2` error, `3` UNKNOWN under `--strict`.
+- Overall, **`? UNVERIFIED`**: no MONSTER, but some bodies are UNKNOWN. `structuredContent.verdict` stays `ALIVE` (unless `strict: true`, then `UNKNOWN`); `summary.unknown` says how many were not verified. Never report it as "all ALIVE". A scan that verified no body at all is `UNKNOWN`, with or without `strict`.
+- CLI exit codes: `0` ALIVE (or `? UNVERIFIED`), `1` MONSTER, `2` error, `3` UNKNOWN (under `--strict`, or when nothing was verified).
 
 ## The crew, and what each organ condemns
 
-- **byte-diff** (do the files match, byte for byte?): `FILE_MODIFIED`, `FILE_ADDED`, `FILE_REPLACED_BY_SYMLINK` and `LEDGER_BODY_MISMATCH` are critical. `PATCHED`, `TRANSPLANT` and `NPM_BIN_SHEBANG_FIXED` are differences the organ has already explained (a patch-package patch, an esbuild-style install, npm's own shebang fix).
+- **byte-diff** (do the files match, byte for byte?): `FILE_MODIFIED`, `FILE_ADDED`, `FILE_REPLACED_BY_SYMLINK`, `FILE_REPLACED_BY_SPECIAL` and `LEDGER_BODY_MISMATCH` are critical. `PATCHED` and `TRANSPLANT` (warn), and `NPM_BIN_SHEBANG_FIXED` and `FILE_GROWN` (info) are differences the organ has already explained (a patch-package patch, an esbuild-style install, npm's own shebang fix, files grown by a published install script).
 - **script-sniffer** (was an install script stitched in?): `INSTALL_SCRIPT_ADDED`, `INSTALL_SCRIPT_CHANGED` and `IMPLICIT_INSTALL_SCRIPT` are critical. `SUSPICIOUS_CAPABILITY` (warn) quotes what altered code reaches for: secrets, processes, network, eval, hidden payloads, disk writes.
 - **provenance** (does the registry vouch for this integrity?): `LEDGER_FORGED`, `SIGNATURE_INVALID`, `PROVENANCE_MISMATCH` and `PROVENANCE_SIGNATURE_INVALID` are critical. It does not check the Fulcio certificate chain or Rekor inclusion. `npm audit signatures` does.
-- **graph-drift** (does the installed graph match the ledger?): `IDENTITY_SWAP` is critical. `STRAY_PACKAGE`, `VERSION_DRIFT`, `NO_INTEGRITY_RECORDED` and `INSECURE_RESOLVED` are warn.
+- **graph-drift** (does the installed graph match the ledger, and is everything Node could load accounted for?): `IDENTITY_SWAP` is critical; so are the census codes for something Node would load that npm never put there (`LOOSE_FILE`, `UNLISTED_DIRECTORY`, `BIN_LINK_HIJACKED`, `LINK_RETARGETED`, `PACKAGE_DIR_SYMLINK`, `SHADOW_MODULE`) and the forged ledger flags (`BUNDLE_FORGED`, `LINK_FORGED`, `INTEGRITY_AMBIGUOUS`). `STRAY_PACKAGE`, `VERSION_DRIFT`, `NO_INTEGRITY_RECORDED` and `INSECURE_RESOLVED` are warn.
+- Every `critical` code condemns, whether or not it is listed here. Call `explain_finding` for any code you do not know.
 
 ## Severity discipline
 
@@ -50,6 +52,7 @@ Report what the evidence says, no more and no less. Never present a warn finding
 ## Honest limits (say them when they matter)
 
 - A package that is malicious **as published** (typosquat, hijacked maintainer) matches its own hash. Dependency Guard catches post-publication tampering, not upstream evil.
-- A scan triggered by `postinstall` is a convenience: a malicious package can run first. CI is the trustworthy gate.
-- npm lockfiles v2/v3 only. Yarn and pnpm layouts are out of scope.
-- Native builds legitimately grow files. These are reported as `FILE_GROWN` scars, not hidden.
+- A scan triggered by `postinstall` is a convenience: a malicious package can run first. CI is the trustworthy gate, with `npm ci --ignore-scripts` before it: once an install script has run on a machine, no later step there can be fully trusted.
+- npm lockfiles v2/v3 only. A project laid out by pnpm, yarn or bun is refused (an error, not a verdict).
+- Not verified: dot entries of `node_modules` other than `.bin` and `.store` (`.cache`, generated `.prisma`), Windows `.bin` cmd-shims, file modes, and packages Node resolves from outside the project's `node_modules` (parent directories, `NODE_PATH`).
+- Native builds legitimately grow files. These are recorded as `FILE_GROWN`, an info finding: never condemned, and in the CLI report only with `--verbose` (`autopsy_package` always shows it).

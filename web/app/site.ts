@@ -23,3 +23,8 @@ export function repoFile(path: string): string {
 export function repoTree(path: string): string {
   return `${REPO_URL}/tree/main/${path}`;
 }
+
+/** The package as documentation names it: pinned to the packed version when one is known. */
+export function packageSpec(version?: string | null): string {
+  return version ? `${PACKAGE_NAME}@${version}` : PACKAGE_NAME;
+}

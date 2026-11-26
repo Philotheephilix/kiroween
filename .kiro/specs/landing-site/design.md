@@ -7,7 +7,7 @@ An 1818 laboratory notebook meets a green-phosphor terminal.
 - Ornament: thin brass hairlines, numbered plate captions ("Plate I: The Dead Sources"), stitched dashed seams between sections. Motion: terminal replay and organ lights only. All of it is disabled under `prefers-reduced-motion`.
 
 ## Page structure (`web/app/page.tsx`, single page)
-1. **Hero**: headline, sub-line, `npx dependency-guard scan` copy pill, buttons [Watch it catch a tamper] (primary: scrolls to the terminal and replays it) [Download .tgz] [GitHub], and the replay terminal.
+1. **Hero**: headline, sub-line, `npm i -g dependency-guard@<version> && depguard scan` copy pill (never `npx` inside the scanned project), buttons [Watch it catch a tamper] (primary: scrolls to the terminal and replays it) [Download .tgz] [GitHub], and the replay terminal.
 2. **Plate I: The Dead Sources**: three source cards stitched (SVG seam) into "the true body".
 3. **Plate II: The Autopsy Crew**: four organ cards (byte-diff, script-sniffer, provenance, graph-drift), each with its question and a sample finding code.
 4. **Plate III: The Vote**: ALIVE / MONSTER / UNKNOWN rules and exit codes.

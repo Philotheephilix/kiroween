@@ -21,6 +21,6 @@ inclusion: always
 - Never mutate user state: no writes to `node_modules`, the npm cache, or the lockfile.
 - Never follow symlinks inside package directories. Report them.
 - Network is optional: `--offline` must work from the npm cache alone and must say **UNKNOWN** rather than guess.
-- Every finding has a stable `code` (catalogue in `.kiro/specs/autopsy-crew/design.md`). Renderers and the MCP server only ever read `ScanResult`.
-- Exit codes: `0` ALIVE, `1` MONSTER, `2` error, `3` UNKNOWN under `--strict`.
+- Every finding has a stable `code` (catalogue in `.kiro/specs/autopsy-crew/design.md`, as data in `cli/src/catalogue.ts`). Renderers and the MCP server only ever read `ScanResult`.
+- Exit codes: `0` ALIVE (also `? UNVERIFIED`: no MONSTER, some UNKNOWN), `1` MONSTER, `2` error, `3` UNKNOWN (under `--strict`, or when not a single body could be verified).
 - Keep files small and named after what they do. No `utils/` junk drawer.
