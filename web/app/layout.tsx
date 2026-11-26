@@ -1,14 +1,13 @@
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
-import '@fontsource/im-fell-english/400.css';
-import '@fontsource/im-fell-english/400-italic.css';
-import '@fontsource-variable/jetbrains-mono/wght.css';
+import '@fontsource-variable/plus-jakarta-sans/wght.css';
+import '@fontsource-variable/fira-code/wght.css';
 import './globals.css';
 import { BASE_PATH, SITE_ORIGIN } from './site.ts';
 
-const TITLE = 'Dependency Guard · an autopsy for node_modules';
+const TITLE = 'Dependency Guard: verify what’s installed, before it runs';
 const DESCRIPTION =
-  "Your lockfile verifies the download. Nothing verifies what's on your disk now. Dependency Guard rebuilds every npm package from its published sources, and an autopsy crew rules each copy in node_modules ALIVE or a MONSTER.";
+  'Dependency Guard rebuilds every npm package’s published body from your lockfile, npm cache and registry. Then an autopsy crew rules each copy in node_modules: ALIVE or MONSTER.';
 
 export const metadata: Metadata = {
   // Origin only: Next prefixes file-based images (opengraph-image.png) with the base path itself.
@@ -31,7 +30,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: '#0b0c0a',
+  themeColor: '#14281d',
   colorScheme: 'dark',
 };
 

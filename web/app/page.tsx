@@ -1,25 +1,23 @@
 import demoRun from './demo-run.json';
-import { HeartMark } from './components/drawings.tsx';
+import { SiteHeader } from './components/SiteHeader.tsx';
 import type { DemoLine } from './replay.ts';
 import { loadCatalogue, loadRelease } from './release.ts';
 import { Crew } from './sections/Crew.tsx';
-import { DeadSources } from './sections/DeadSources.tsx';
-import { Downloads } from './sections/Downloads.tsx';
+import { Demo } from './sections/Demo.tsx';
 import { Footer } from './sections/Footer.tsx';
 import { Hero } from './sections/Hero.tsx';
+import { Install } from './sections/Install.tsx';
+import { Kiro } from './sections/Kiro.tsx';
 import { Limits } from './sections/Limits.tsx';
-import { Vote } from './sections/Vote.tsx';
-import { WhereItRuns } from './sections/WhereItRuns.tsx';
-import { REPO_URL } from './site.ts';
+import { Steps } from './sections/Steps.tsx';
 
+/** Nav labels repeat (or shorten) the headings they lead to. */
 const NAV = [
-  ['#sources', 'Sources'],
-  ['#crew', 'Crew'],
-  ['#vote', 'Vote'],
-  ['#install', 'Where it runs'],
-  ['#downloads', 'Install'],
-  ['#limits', 'Limits'],
-] as const;
+  { id: 'how', label: 'How it works' },
+  { id: 'crew', label: 'Crew' },
+  { id: 'install', label: 'Install' },
+  { id: 'kiro', label: 'Kiro' },
+];
 
 export default function Page() {
   const release = loadRelease();
@@ -30,32 +28,16 @@ export default function Page() {
       <a className="skip-link" href="#main">
         Skip to content
       </a>
-      <header className="topbar" id="top">
-        <a className="brand" href="#top" aria-label="Dependency Guard, top of page">
-          <HeartMark className="brand-mark" />
-          <span className="brand-name">Dependency Guard</span>
-        </a>
-        <nav aria-label="Sections">
-          <ul className="nav-links">
-            {NAV.map(([href, label]) => (
-              <li key={href}>
-                <a href={href}>{label}</a>
-              </li>
-            ))}
-          </ul>
-        </nav>
-        <a className="nav-repo" href={REPO_URL}>
-          GitHub
-        </a>
-      </header>
+      <div id="top" />
+      <SiteHeader items={NAV} />
       <main id="main">
-        <Hero release={release} demo={demo} />
-        <DeadSources />
+        <Hero release={release} />
+        <Demo lines={demo} />
+        <Steps />
         <Crew catalogue={catalogue} />
-        <Vote />
-        <WhereItRuns version={release?.version} />
-        <Downloads release={release} />
         <Limits />
+        <Install release={release} />
+        <Kiro />
       </main>
       <Footer />
     </>

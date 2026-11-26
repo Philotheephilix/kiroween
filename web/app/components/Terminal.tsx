@@ -29,7 +29,7 @@ interface TerminalProps {
   title: string;
   /** Accessible name of the screen. */
   label: string;
-  caption: ReactNode;
+  caption?: ReactNode;
 }
 
 const LAMP_MARK: Partial<Record<Lamp, string>> = { alive: '✓', monster: '✗' };
@@ -126,7 +126,6 @@ export function Terminal({ id, lines, title, label, caption }: TerminalProps) {
       <div className="term-frame">
         <div className="term-bar">
           <p className="term-title">
-            <span className="term-fig">Fig. 1</span>
             <span className="term-path">{title}</span>
           </p>
           <div className="term-controls">
@@ -189,7 +188,7 @@ export function Terminal({ id, lines, title, label, caption }: TerminalProps) {
           </p>
         </div>
       </div>
-      <figcaption className="term-caption">{caption}</figcaption>
+      {caption ? <figcaption className="term-caption">{caption}</figcaption> : null}
     </figure>
   );
 }

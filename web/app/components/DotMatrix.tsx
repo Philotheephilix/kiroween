@@ -185,6 +185,11 @@ export function DotMatrix({ focus }: { focus?: string }) {
 
     resize();
     canvas.dataset.ready = 'true';
+    // The text box moves once the web fonts arrive; dim behind where it ends up.
+    void document.fonts?.ready.then(() => {
+      measureFocus();
+      if (reduce.matches) draw(STILL_TIME);
+    });
 
     const resizer = new ResizeObserver(() => resize());
     resizer.observe(host);
