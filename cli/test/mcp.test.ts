@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { cachePathFor } from '../src/cache.js';
 import { CATALOGUE } from '../src/catalogue.js';
 import { LedgerError } from '../src/lockfile.js';
-import { createLimiter, handleMessage, leadingId, MAX_CONCURRENT_TOOLS, MAX_LINE_CHARS, startMcpServer, SUPPORTED_PROTOCOL_VERSIONS } from '../src/mcp.js';
+import { createLimiter, handleMessage, leadingId, MAX_CONCURRENT_TOOLS, MAX_LINE_CHARS, startMcpServer, SUPPORTED_PROTOCOL_VERSIONS, trimTrailingNewlines } from '../src/mcp.js';
 import type { HandlerDeps } from '../src/mcp.js';
 import { parseSri, sriOf } from '../src/sri.js';
 import type { PatientResult, ScanOptions, ScanResult } from '../src/types.js';
@@ -214,6 +214,18 @@ describe('handleMessage: tools', () => {
     const res = (await call(d, 'autopsy_project', { path: 'app/src' }))['result'] as { content: { text: string }[] };
     expect(d.calls[0]?.dir).toBe('/work');
     expect(res.content[0]!.text).toMatch(/^VERDICT [^\n]+\n[^\n]+\nNo lockfile in \/work\/app\/src; this is the autopsy of the project at \/work\.\n\nThe block below quotes/);
+  });
+
+  it('trims trailing newlines in linear time, even after a long run of newlines mid-text', () => {
+    expect(trimTrailingNewlines('a\nb\n\n\n')).toBe('a\nb');
+    expect(trimTrailingNewlines('\n\n')).toBe('');
+    expect(trimTrailingNewlines('no newline')).toBe('no newline');
+    // /\n+$/ is quadratic here (about 16 s for 100k newlines); the loop is instant.
+    const nearMiss = '\n'.repeat(200_000) + '!';
+    const start = performance.now();
+    expect(trimTrailingNewlines(nearMiss)).toBe(nearMiss);
+    expect(trimTrailingNewlines(nearMiss + '\n\n')).toBe(nearMiss);
+    expect(performance.now() - start).toBeLessThan(100);
   });
 
   // DG-SEC-04: the tool's own words first; package text fenced as untrusted data, capped, and optional.
