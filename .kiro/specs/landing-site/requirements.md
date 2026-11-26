@@ -4,26 +4,28 @@
 `web/` is the public face and the "working app URL": a fast, static Next.js site that explains the problem in one screen, shows a **real** recorded autopsy, and hands people every way to get Dependency Guard (npm, direct tarball download with its integrity, GitHub Action, MCP for Kiro and other clients, Kiro power).
 
 ## Requirement 1: Explain in one screen
-1. THE hero SHALL state the problem ("Your lockfile verifies the download. Nothing verifies what's on your disk now."), the product in one line, a copyable install-and-scan command (`npm i -g dependency-guard@<version> && depguard scan`, never `npx` inside the project being scanned, per cli-and-ci Requirement 1.11), a primary action that plays the recorded tamper demo, and the `.tgz` download as a secondary action.
-2. THE hero SHALL include a terminal that replays a real recorded run: clean install → ALIVE, tamper, rescan → MONSTER.
+1. THE hero SHALL state what the tool does in one headline ("Verify what's installed, before it runs.") and one sentence, a copyable install-and-scan command (`npm i -g dependency-guard@<version> && depguard scan`, never `npx` inside the project being scanned, per cli-and-ci Requirement 1.11), and an action that plays the recorded tamper demo. WHILE the package name is not on the npm registry, THE hero SHALL point to the tarball.
+2. THE page SHALL show, right after the hero, a terminal that replays a real recorded run: clean install → ALIVE, tamper, rescan → MONSTER.
 3. THE replay's first frame SHALL already show the clean scan (ALIVE), and the replay SHALL reach the MONSTER verdict in about 10 seconds or less. Only presentation and pacing may change; the recorded lines are shown as recorded.
 4. WHEN the replay ends, THE organ lights SHALL show the patient that decided the scan verdict (the MONSTER), never a clean patient beside a MONSTER verdict.
 
 ## Requirement 2: Show the Frankenstein architecture
-1. THE site SHALL show the dead sources (ledger integrity, npm cache / registry tarball, registry signature + SLSA provenance) being stitched into a true body.
-2. THE site SHALL present the four organs of the autopsy crew, the question each asks, and an example finding code each can raise.
-3. THE site SHALL state the vote rule (one condemning organ ⇒ MONSTER; unreanimatable ⇒ UNKNOWN).
+1. THE site SHALL show how a scan runs, in order: the ledger (lockfile integrity), reanimation of the true body from the npm cache or registry (accepted only if it matches that integrity), the census of `node_modules`, the autopsy, the verdict.
+2. THE site SHALL present the four organs of the autopsy crew, what each compares, and an example finding code each can raise, checked against the CLI's catalogue at build time.
+3. THE site SHALL state the vote rule (one critical finding ⇒ MONSTER) and every verdict with its exit code: ALIVE 0, `? UNVERIFIED` 0, MONSTER 1, error 2, UNKNOWN 3 (under `--strict`, or when nothing was verified).
 
 ## Requirement 3: Downloads and integrations
-1. THE downloads section SHALL offer: `npm i -g dependency-guard@<version>` then `depguard scan`, `npx --yes dependency-guard@<version> scan <absolute path>` run from outside the project, and a direct `.tgz` download built from `cli/` at site build time, showing its version, size and sha512 SRI, plus a one-liner to install it.
-2. THE site SHALL show copy-paste snippets for the GitHub Action, the Kiro MCP config for the reader's project (`.kiro/settings/mcp.json` running the globally installed `depguard mcp`, never `npx` in the workspace, labelled as distinct from this repository's development config), other MCP clients, and the Kiro power.
-3. Every code snippet SHALL have a copy button, and SHALL keep each command on its lines (scrolling inside the snippet, never breaking a token).
+1. THE install section SHALL offer: `npm i -g dependency-guard@<version>` then `depguard scan`, `cd ~ && npx --yes dependency-guard@<version> scan <absolute path>` run from outside the project, and a direct `.tgz` download built from `cli/` at site build time, showing its file name, size and sha512 SRI, plus commands to install it directly or after checking the SRI. THE site SHALL never show `npx depguard` (an unrelated package).
+2. THE site SHALL show copy-paste snippets for the GitHub Action (the README's steps, with `npm ci --ignore-scripts` before the gate) and the Kiro MCP config for the reader's project (`.kiro/settings/mcp.json` running the globally installed `depguard mcp`, never `npx` in the workspace), and link the Kiro power.
+3. Every code snippet SHALL have a copy button and a Download that saves a real file (the tarball, a complete workflow, or `mcp.json`), and SHALL keep each command on its lines (scrolling inside the snippet, never breaking a token).
+4. THE site SHALL list what `.kiro/` and `kiro-power/` hold, as the repository has them.
 
 ## Requirement 4: Honesty
-1. THE site SHALL list what Dependency Guard does not catch, as README.md's honest limits state them (malicious-as-published packages, the postinstall and CI install-script caveat, npm-only, unverified dot entries and Windows shims, file modes, packages resolved from outside the project, offline misses), and SHALL describe severities as the CLI applies them (for example `FILE_GROWN` is info, shown only with `--verbose`).
+1. THE site SHALL list, in at most seven short items, what Dependency Guard does not catch, as README.md's honest limits state them (malicious-as-published packages, the install-script and CI caveat, npm-only, unverified dot entries, Windows shims, file modes and packages resolved from outside the project, the partial provenance chain, UNKNOWN for bodies it cannot fetch), and SHALL link to the full list. THE site SHALL describe the tool's method truthfully (one runtime dependency; nothing is re-packed).
 
 ## Requirement 5: Quality
 1. THE site SHALL build with `output: 'export'` and support a `PAGES_BASE_PATH` for GitHub Pages.
 2. THE layout SHALL work at 360 px width without horizontal scroll, respect `prefers-reduced-motion`, and meet WCAG AA contrast, with no text smaller than 12 px.
 3. THE site SHALL use no client-side analytics, trackers, or third-party requests at runtime.
-4. THE navigation labels SHALL match the section headings they lead to, and on narrow screens the reader SHALL have a way back to the navigation (a back-to-top link).
+4. THE navigation labels SHALL match (or shorten) the section headings they lead to, and the header with its link back to the top SHALL stay in view at every width.
+5. THE hero's animated background SHALL pause off screen and in hidden tabs, show a still frame under reduced motion, cap its device-pixel cost, be hidden from assistive technology, and cause no layout shift.

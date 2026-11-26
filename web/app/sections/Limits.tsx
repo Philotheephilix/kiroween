@@ -1,4 +1,10 @@
+import type { ReactNode } from 'react';
 import { LIMITS } from '../content.ts';
+
+/** `code` spans in otherwise plain text. */
+function withCode(text: string): ReactNode[] {
+  return text.split(/`([^`]+)`/).map((part, i) => (i % 2 === 1 ? <code key={i}>{part}</code> : part));
+}
 import { repoFile } from '../site.ts';
 
 export function Limits() {
@@ -11,7 +17,7 @@ export function Limits() {
       <ul className="limits">
         {LIMITS.map((limit) => (
           <li key={limit.lead}>
-            <strong>{limit.lead}</strong> {limit.text}
+            <strong>{limit.lead}</strong> {withCode(limit.text)}
           </li>
         ))}
       </ul>

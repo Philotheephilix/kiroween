@@ -1,1 +1,1 @@
-Dependency Guard: "Your lockfile verifies the download. Nothing verifies what's on your disk now." Two toe tags read ALIVE (matches what was published) and MONSTER (altered after publication), above the command npx dependency-guard scan.
+Dependency Guard: "Verify what's installed, before it runs." Over a green dot-matrix field, the command npm i -g dependency-guard@0.1.0 && depguard scan, and the verdicts ALIVE (exit 0), MONSTER (exit 1) and UNKNOWN (exit 3).

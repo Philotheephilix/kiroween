@@ -67,7 +67,7 @@ export const VERDICTS: { outcome: Outcome; label: string; exit: number }[] = [
   { outcome: 'unknown', label: 'UNKNOWN', exit: 3 },
 ];
 
-/** README.md "Honest limits", shortened. */
+/** README.md "Honest limits", shortened. `Backticks` mark code. */
 export const LIMITS: { lead: string; text: string }[] = [
   {
     lead: 'Malicious as published.',
@@ -75,7 +75,7 @@ export const LIMITS: { lead: string; text: string }[] = [
   },
   {
     lead: 'Code that runs first.',
-    text: 'A malicious install script can run before any scan. Gate in CI after npm ci --ignore-scripts, and rebuild only once it passes.',
+    text: 'A malicious install script can run before any scan. Gate in CI after `npm ci --ignore-scripts`, and `npm rebuild` only once it passes.',
   },
   {
     lead: 'npm only.',
@@ -83,11 +83,11 @@ export const LIMITS: { lead: string; text: string }[] = [
   },
   {
     lead: 'Some corners of node_modules.',
-    text: 'Dot entries other than .bin and .store, Windows cmd-shims, file modes, and packages resolved from outside the project are not verified.',
+    text: 'Dot entries other than `.bin` and `.store`, Windows cmd-shims, file modes, and packages resolved from outside the project are not verified.',
   },
   {
     lead: 'Part of the provenance chain.',
-    text: 'It checks registry signatures, SLSA subjects and DSSE signatures, not the Fulcio chain or Rekor inclusion. npm audit signatures does.',
+    text: 'It checks registry signatures, SLSA subjects and DSSE signatures, not the Fulcio chain or Rekor inclusion. `npm audit signatures` does.',
   },
   {
     lead: 'No guessing.',
@@ -128,8 +128,11 @@ export function heroCommand(version?: string | null): string {
 export function cliCommands(version?: string | null): string {
   const spec = packageSpec(version);
   return `npm i -g ${spec}
-${BINARY} scan                     # in a project with a package-lock.json
-${BINARY} scan --strict app/       # UNKNOWN fails the run too
+
+# in a project with a package-lock.json
+${BINARY} scan
+# --strict: UNKNOWN fails the run too
+${BINARY} scan --strict path/to/app
 
 # once, without installing: from outside the project
 cd ~ && npx --yes ${spec} scan /abs/path/to/project`;

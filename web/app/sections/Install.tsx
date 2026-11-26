@@ -93,8 +93,13 @@ function DownloadPanel({ release }: { release: Release | null }) {
   }
   return (
     <>
-      <CodeBlock title="verify, then install" label="the verify-then-install commands" lang="sh" download={tarball(release)}>
-        {'curl -fsSLo dependency-guard.tgz \\\n  '}
+      <CodeBlock title="shell" label="the tarball install commands" lang="sh" download={tarball(release)}>
+        <span className="tok-comment"># install it from this site</span>
+        {'\nnpm i -g '}
+        <DownloadUrl file={release.file} />
+        {'\n\n'}
+        <span className="tok-comment"># or check its sha512 first</span>
+        {'\ncurl -fsSLo dependency-guard.tgz '}
         <DownloadUrl file={release.file} />
         {'\nsri="sha512-$(openssl dgst -sha512 -binary dependency-guard.tgz | openssl base64 -A)"'}
         {`\n[ "$sri" = "${release.integrity}" ] && npm i -g ./dependency-guard.tgz`}

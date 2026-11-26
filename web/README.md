@@ -6,7 +6,7 @@ A static Next.js site (App Router, `output: 'export'`, plain CSS, self-hosted fo
 npm ci
 npm run dev       # predev packs ../cli first
 npm run build     # prebuild packs ../cli; the site lands in out/
-npm test          # node:test: SGR parsing, replay timeline, the recording itself
+npm test          # node:test: SGR parsing, replay timeline, the recording itself, the page's facts (app/content.ts)
 npm run typecheck
 ```
 
@@ -18,7 +18,7 @@ Set `PAGES_BASE_PATH=/kiroween` to build for GitHub Pages (`.github/workflows/pa
 
 - `public/downloads/dependency-guard-<version>.tgz` and a byte-identical `dependency-guard-latest.tgz`
 - `app/release.json`: version, file names, size, the sha512 SRI, build time, and whether the npm registry already serves the package name
-- `app/catalogue.json`: the finding catalogue, read from the built CLI. The crew plate checks its codes and severities against it, and the build fails on a mismatch.
+- `app/catalogue.json`: the finding catalogue, read from the built CLI. The example finding code on each crew card (`app/content.ts`) is checked against it (organ and severity), and the build fails on a mismatch.
 
 With `CI` set, any failure fails the build. Locally, a failure writes `{"placeholder":true}` and the page renders without the tarball card.
 
