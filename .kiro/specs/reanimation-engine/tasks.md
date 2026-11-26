@@ -27,3 +27,6 @@
 - [x] 10. Census survey (`disk.ts surveyNodeModules`): loose files, special files, unlisted folders, links with lexical targets, folder links, `.bin` entries, nested trees at any depth and the linked-strategy `.store`
   - Unit tests in `test/disk.test.ts` (FIFO, store survey); field tests attacker/39, 40, 16, 20, 47 and fp/24
   - _Requirements: 5.5_
+- [x] 11. Engine security hardening (DG-SEC-07, 08, 09 part, 11, 13): inflate once within caps (`inflateTarball`, `InflatedTar`, 1 GiB / 512 MiB per entry), node-tar path normalisation (absolute roots, drive letters), registry origin policy with checked manual redirects, streamed capped bodies, linear trailing-slash trim, `publishTime` from the full packument
+  - Tests: `test/tarball.test.ts` (Unpack differential, inflation caps, nested gzip), `test/registry.test.ts` (origin, redirects, caps, `isInternalHost`, `publishTime`), `test/reanimate.test.ts` (canonical URL notes, CORRUPT_TARBALL, heavy cached packages), `test/cache.test.ts`, Property 9; security repros 04, 06, 25, 27
+  - _Requirements: 3.3, 3.9, 3.10, 4.2, 4.3, 4.5, 4.6_

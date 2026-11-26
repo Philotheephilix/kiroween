@@ -25,21 +25,24 @@ The reanimation engine reconstructs each installed package's **true body**, mean
 
 1. WHEN an integrity is known, THE engine SHALL first look up the npm cache content store (`_cacache/content-v2/<algo>/<hex[0..2]>/<hex[2..4]>/<hex[4..]>`) and accept the bytes only if they verify.
 2. IF a cache entry exists but fails verification, THEN THE engine SHALL record a note (possible cache poisoning), ignore it, and fall back to the registry.
-3. WHEN online and the cache misses, THE engine SHALL download the tarball from the ledger's `resolved` https URL (or the registry's canonical tarball URL) and verify it against the ledger integrity.
+3. WHEN online and the cache misses, THE engine SHALL download the tarball from the ledger's `resolved` URL when it is on the configured registry's origin (scheme, host, port), else from the registry's canonical tarball URL (recording a note), and verify it against the ledger integrity.
 4. IF the downloaded tarball does not verify, THEN THE engine SHALL fail with reason `INTEGRITY_MISMATCH` and SHALL NOT produce a body.
 5. IF no integrity is recorded, THEN WHEN online THE engine SHALL use the registry's `dist.integrity` (or `dist.shasum` as sha1) for that exact name@version; offline it SHALL fail with `NO_INTEGRITY`.
 6. IF the source is not a registry tarball (git, file, link), THEN THE engine SHALL fail with `NOT_REGISTRY_SOURCE`.
 7. WHILE `--offline`, THE engine SHALL make zero network requests.
 8. THE engine SHALL never write to the npm cache, `node_modules`, or the lockfile.
+9. THE registry client SHALL fetch tarballs and attestations only from the configured registry's origin, follow redirects by hand (at most 10), re-check every hop, and refuse loopback, link-local and private addresses unless the configured registry itself is one.
+10. THE registry client SHALL stream response bodies with a byte cap (JSON 64 MiB, full packuments 128 MiB, tarballs 512 MiB), refuse early on `Content-Length`, never retry an oversized answer, and fail as `FETCH_FAILED`.
 
 ## Requirement 4: Read tarballs safely
 **User story:** As a security tool, I must parse untrusted archives without being tricked.
 
 1. THE engine SHALL support ustar headers (including the 155-byte prefix), pax extended headers (`path`, `size`), and GNU long names (`L`).
 2. THE engine SHALL strip the first path component, as npm does, whatever its name (`package/`, `node/`, …).
-3. IF an entry path is absolute, contains `..` after normalisation, or is empty after stripping, THEN THE engine SHALL skip it and record it.
+3. THE engine SHALL then strip absolute roots and drive letters from the rest (node-tar's `stripAbsolutePath`), as npm does. IF an entry path contains a `..` segment (either separator), is deeper than 1024 segments, or is empty after stripping, THEN THE engine SHALL skip it and record it.
 4. THE engine SHALL include only regular files; directories, symlinks and hardlinks SHALL be skipped. When a path repeats, the last entry wins.
-5. THE engine SHALL accept both gzip-compressed and uncompressed tar input.
+5. THE engine SHALL accept both gzip-compressed and uncompressed tar input, and SHALL inflate exactly once, only when the bytes start with the gzip magic (gzip inside gzip is `CORRUPT_TARBALL`).
+6. THE engine SHALL refuse, as `CORRUPT_TARBALL` with a message naming the limit, an archive that is or inflates to more than 1 GiB (configurable) or holds an entry over 512 MiB, without inflating more than the cap, in about one copy of the archive's memory.
 
 ## Requirement 5: Read the installed body
 **User story:** As a developer, I want the exact bytes on disk fingerprinted, without following anything an attacker could plant.
