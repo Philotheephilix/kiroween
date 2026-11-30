@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util';
 import { checkCacheDir, checkLauncher, currentLauncher, emptyScanError, GateError, gateResult, levenshtein, locateProject, onlyError } from './gate.js';
 import type { Launcher, ProjectLocation } from './gate.js';
 import { advisoryExaminer, AdvisoryError, advisoryScope, createAdvisoryClient, emptyTally, ledgerPairs, publicRegistryHosts } from './consult/advisories.js';
-import { buildSeal, DEFAULT_SEAL_FILE, readSeal, sealExaminer, sealRecorder, sealReference, writeAtomic, writeSeal } from './consult/seal.js';
+import { buildSeal, DEFAULT_SEAL_FILE, readSeal, sealExaminer, sealRecorder, sealReference, isDescriptorPath, writeAtomic, writeSeal } from './consult/seal.js';
 import type { SealFile } from './consult/seal.js';
 import { assertNpmInstall, LedgerError, readLedger } from './lockfile.js';
 import { startMcpServer } from './mcp.js';
@@ -378,9 +378,9 @@ async function prepareConsults(args: CliArgs, io: CliIo, dir: string, cwd: strin
         throw new GateError(`--advisories: could not look up ${tally.failures[0]}${more}; retry, or drop --advisories`);
       }
       // A gate that was asked for must not pass having checked nothing (a lockfile that resolves through a mirror).
-      if (tally.lookedUp.size === 0 && tally.skipped.size > 0) {
+      if (tally.lookedUp.size === 0 && tally.ledgerSkipped.size > 0) {
         throw new GateError(
-          `--advisories looked nothing up: none of the ${tally.skipped.size} installed packages of the lockfile resolves from the public npm registry, and names from other registries are never sent. If your registry mirrors registry.npmjs.org, name it in DEPGUARD_ADVISORY_REGISTRIES (its host, or on a server that also hosts private packages the proxy repository's URL prefix); otherwise drop --advisories`,
+          `--advisories looked nothing up: none of the ${tally.ledgerSkipped.size} installed packages of the lockfile resolves from the public npm registry, and names from other registries are never sent. If your registry mirrors registry.npmjs.org, name it in DEPGUARD_ADVISORY_REGISTRIES (its host, or on a server that also hosts private packages the proxy repository's URL prefix); otherwise drop --advisories`,
         );
       }
       const releases = new Set(result.patients.filter((p) => tally.flagged.has(p.id)).map((p) => `${p.name}@${p.version}`));
@@ -455,6 +455,7 @@ function writeReport(result: ScanResult, args: CliArgs, cwd: string): void {
 function removeStaleReport(file: string): void {
   try {
     // A symlink goes too (never its target): writeAtomic replaces it anyway, and it must not keep pointing at a verdict.
+    if (isDescriptorPath(file)) return;
     const stat = lstatSync(file);
     if (stat.isFile() || stat.isSymbolicLink()) rmSync(file);
   } catch {

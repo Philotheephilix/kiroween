@@ -224,7 +224,7 @@ function prefixForm(url: URL): string {
 
 /**
  * The public registries, plus the mirrors of it that DEPGUARD_ADVISORY_REGISTRIES names (comma-separated).
- * An entry is a host (`npm.example`, on any port, or `nexus.example:8443`), which counts every https URL on it, or a URL
+ * An entry is a host (`npm.example` for the default port, `nexus.example:8443` for another), which counts every https URL on it, or a URL
  * prefix (`https://nexus.example/repository/npm-proxy/`), which counts only the URLs under it: on a server
  * that also hosts private repositories, name the proxy repository's prefix, never the bare host.
  */
@@ -264,7 +264,7 @@ export function isPublicRegistry(resolved: string | undefined, hosts: ReadonlySe
   }
   const form = prefixForm(url);
   for (const entry of hosts) {
-    if (entry.includes('://') ? form.startsWith(entry) : url.protocol === 'https:' && (entry.includes(':') ? url.host === entry : url.hostname === entry)) return true;
+    if (entry.includes('://') ? form.startsWith(entry) : url.protocol === 'https:' && url.host === entry) return true;
   }
   return false;
 }
@@ -288,7 +288,7 @@ export function publicLedgerPaths(ledger: Ledger, hosts: ReadonlySet<string> = p
     if (known !== undefined) return known;
     memo.set(e.path, false);
     let answer = false;
-    if (!e.link && e.version !== '' && (e.path.startsWith('node_modules/') || e.path.includes('/node_modules/'))) {
+    if (!e.link && e.version !== '' && isInstalledPath(e.path)) {
       if (e.resolved !== undefined) answer = isPublicRegistry(e.resolved, hosts);
       else if (!e.inBundle) answer = true;
       else {
@@ -314,17 +314,21 @@ export function advisoryScope(ledger: Ledger, hosts: ReadonlySet<string> = publi
 }
 
 /**
- * Whether a stray (on disk, not in the lockfile) may be looked up by the identity it claims: not when the
- * nearest package above it in the ledger is private (its folder is a private package's), nor when its own
- * package.json says it was resolved from a private registry. Otherwise yes: a package dropped beside the
- * lockfile is exactly what the lookup is for.
+ * Whether a stray (on disk, not in the lockfile) may be looked up by the identity it claims: not when it sits in
+ * the folder of an installed package that is private. Otherwise yes, top-level or in a workspace's node_modules:
+ * a package dropped beside the lockfile is exactly what the lookup is for. (Its own package.json is never asked:
+ * whoever wrote it chose what it says.)
  */
 function straySendable(patient: Patient, scope: AdvisoryScope): boolean {
-  for (let parent = parentPath(patient.id); parent !== undefined; parent = parentPath(parent)) {
+  for (let parent = parentPath(patient.id); parent !== undefined && isInstalledPath(parent); parent = parentPath(parent)) {
     if (scope.ledgerPaths.has(parent)) return scope.publicPaths.has(parent);
   }
-  const resolved = patient.installed?.manifest?.['_resolved'];
-  return typeof resolved !== 'string' || isPublicRegistry(resolved, scope.hosts);
+  return true;
+}
+
+/** A path under a node_modules folder (an installed package), not one of the project's own workspace folders. */
+function isInstalledPath(key: string): boolean {
+  return key.startsWith('node_modules/') || key.includes('/node_modules/');
 }
 
 /** Public-registry packages of a ledger, as name@version pairs worth looking up. */
@@ -348,12 +352,13 @@ export interface AdvisoryTally {
   failures: string[];
   /** Patients not looked up because they do not come from the public registry. */
   skipped: Set<string>;
-  /** Ledger patients that were looked up (strays aside): none, with some skipped, is a gate that checked nothing. */
+  /** Ledger patients that were looked up, and those skipped (strays aside): none looked up, some skipped, is a gate that checked nothing. */
   lookedUp: Set<string>;
+  ledgerSkipped: Set<string>;
 }
 
 export function emptyTally(): AdvisoryTally {
-  return { flagged: new Set(), failures: [], skipped: new Set(), lookedUp: new Set() };
+  return { flagged: new Set(), failures: [], skipped: new Set(), lookedUp: new Set(), ledgerSkipped: new Set() };
 }
 
 /**
@@ -361,11 +366,12 @@ export function emptyTally(): AdvisoryTally {
  * by the identity it claims, unless it sits in a private package's folder or says it came from a private registry.
  */
 export function advisoryExaminer(client: AdvisoryClient, scope: AdvisoryScope, tally: AdvisoryTally = emptyTally()): Examiner {
-  const { flagged, failures, skipped, lookedUp } = tally;
+  const { flagged, failures, skipped, lookedUp, ledgerSkipped } = tally;
   return defineExaminer('advisories', 'Advisories', async ({ patient }) => {
     if (patient.anomaly) return { examined: false, summary: 'not a package; nothing to look up', findings: [] };
     if (patient.ledger ? !scope.publicPaths.has(patient.ledger.path) : !straySendable(patient, scope)) {
       skipped.add(patient.id);
+      if (patient.ledger) ledgerSkipped.add(patient.id);
       return { examined: false, summary: 'not from the public npm registry; not looked up', findings: [] };
     }
     const pairs = identities(patient);
