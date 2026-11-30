@@ -80,10 +80,10 @@ function readLockText(lockfilePath: string): string {
 function parseErrorPosition(error: unknown): string {
   const text = (error instanceof Error ? error.message : String(error)).slice(0, 400);
   const at = /at position (\d+)(?: \(line (\d+) column (\d+)\))?/.exec(text);
-  if (at?.[2] !== undefined && at[3] !== undefined) return `invalid JSON at line ${at[2]}, column ${at[3]}`;
-  if (at?.[1] !== undefined) return `invalid JSON at character ${at[1]}`;
-  if (/end of JSON input/i.test(text)) return 'it ends early';
-  return 'invalid JSON';
+  if (at?.[2] !== undefined && at[3] !== undefined) return ` (at line ${at[2]}, column ${at[3]})`;
+  if (at?.[1] !== undefined) return ` (at character ${at[1]})`;
+  if (/end of JSON input/i.test(text)) return ' (it ends early)';
+  return '';
 }
 
 /**
@@ -241,7 +241,7 @@ export function readLedger(dir: string): Ledger {
     json = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
   } catch (error) {
     throw new LedgerError(
-      `${path.basename(lockfilePath)} is not valid JSON (${parseErrorPosition(error)}). Resolve merge conflicts or regenerate it with \`npm install --package-lock-only\`.`,
+      `${path.basename(lockfilePath)} is not valid JSON${parseErrorPosition(error)}. Resolve merge conflicts or regenerate it with \`npm install --package-lock-only\`.`,
     );
   }
   return parseLedger(json, lockfilePath, root);

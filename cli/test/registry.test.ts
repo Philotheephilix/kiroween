@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createRegistryClient, defaultRegistry, encodeName, isInternalHost, RegistryHttpError, RegistryRefusal, tarballUrl } from '../src/registry.js';
+import { createRegistryClient, defaultRegistry, encodeName, isInternalHost, proxyHint, RegistryHttpError, RegistryRefusal, tarballUrl } from '../src/registry.js';
 import { USER_AGENT } from '../src/version.js';
 
 const live = process.env.DEPGUARD_OFFLINE_TESTS === '1' ? describe.skip : describe;
@@ -298,5 +298,14 @@ live('registry.npmjs.org (live)', () => {
     const keys = await client.keys();
     expect(keys.length).toBeGreaterThan(0);
     expect(keys[0]?.keyid).toMatch(/^SHA256:/);
+  });
+});
+
+describe('proxyHint', () => {
+  it('names NODE_USE_ENV_PROXY only when a proxy is set and Node would ignore it', () => {
+    expect(proxyHint({})).toBe('');
+    expect(proxyHint({ HTTPS_PROXY: 'http://proxy:3128' })).toContain('NODE_USE_ENV_PROXY=1');
+    expect(proxyHint({ https_proxy: 'http://proxy:3128' })).toContain('NODE_USE_ENV_PROXY=1');
+    expect(proxyHint({ HTTPS_PROXY: 'http://proxy:3128', NODE_USE_ENV_PROXY: '1' })).toBe('');
   });
 });

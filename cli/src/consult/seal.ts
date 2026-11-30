@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { defineExaminer, finding, printable } from '../crew/shared.js';
 import { GateError } from '../gate.js';
@@ -180,6 +180,10 @@ export function writeAtomic(file: string, text: string): void {
     renameSync(temp, file);
   } catch (error) {
     rmSync(temp, { force: true });
+    // Say what the user can fix, about the file they named, never the temp file's name.
+    const folder = path.dirname(file);
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !existsSync(folder)) throw new Error(`the folder ${folder} does not exist`);
+    if (error instanceof Error) error.message = error.message.replaceAll(temp, file);
     throw error;
   }
 }

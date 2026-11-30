@@ -58,6 +58,15 @@ function stripTrailingSlashes(url: string): string {
 }
 
 /** `npm_config_registry`, else https://registry.npmjs.org; never a trailing slash. */
+/**
+ * A hint for a request that never got an answer: Node's fetch ignores HTTPS_PROXY unless
+ * NODE_USE_ENV_PROXY=1, so behind a proxy every lookup fails with a DNS or connect error.
+ */
+export function proxyHint(env: NodeJS.ProcessEnv = process.env): string {
+  const proxy = env['HTTPS_PROXY'] || env['https_proxy'] || env['HTTP_PROXY'] || env['http_proxy'];
+  return proxy && env['NODE_USE_ENV_PROXY'] !== '1' ? ' (a proxy is set in HTTPS_PROXY, but Node.js only uses it with NODE_USE_ENV_PROXY=1)' : '';
+}
+
 export function defaultRegistry(env: NodeJS.ProcessEnv = process.env): string {
   const configured = env.npm_config_registry || env.NPM_CONFIG_REGISTRY;
   return stripTrailingSlashes(configured || NPM_REGISTRY);

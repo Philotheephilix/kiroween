@@ -1,5 +1,6 @@
 import { defineExaminer, finding, printable } from '../crew/shared.js';
 import type { Examiner, Finding, Ledger, Patient } from '../types.js';
+import { proxyHint } from '../registry.js';
 import { VERSION } from '../version.js';
 
 /**
@@ -129,7 +130,7 @@ export function createAdvisoryClient(opts: AdvisoryClientOptions = {}): Advisory
       }
     }
     const reason = last instanceof Error ? (last.cause instanceof Error ? last.cause.message : last.message) : String(last);
-    throw new AdvisoryError(`could not reach the OSV advisory database at ${root}: ${reason}`);
+    throw new AdvisoryError(`could not reach the OSV advisory database at ${root}: ${reason}${last instanceof Error && !/^HTTP \d/.test(last.message) ? proxyHint() : ''}`);
   };
 
   const key = (name: string, version: string): string => JSON.stringify([name, version]);
