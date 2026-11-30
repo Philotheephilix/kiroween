@@ -38,9 +38,16 @@ export function Tabs({ label, items }: { label: string; items: TabItem[] }) {
     return () => window.removeEventListener('hashchange', onHash);
   }, [items]);
 
+  // The URL follows the open tab, so a link to another tab always changes the hash (and opens it).
+  const show = (index: number) => {
+    setActive(index);
+    const id = items[index]?.id;
+    if (id !== undefined && window.location.hash !== `#${id}`) window.history.replaceState(null, '', `#${id}`);
+  };
+
   const select = (index: number) => {
     const next = (index + items.length) % items.length;
-    setActive(next);
+    show(next);
     buttons.current[next]?.focus();
   };
 
@@ -68,7 +75,7 @@ export function Tabs({ label, items }: { label: string; items: TabItem[] }) {
             aria-selected={i === active}
             tabIndex={i === active ? 0 : -1}
             className="tab"
-            onClick={() => setActive(i)}
+            onClick={() => show(i)}
             onKeyDown={(event) => onKeyDown(event, i)}
           >
             {item.title}

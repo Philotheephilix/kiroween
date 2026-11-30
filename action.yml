@@ -79,8 +79,18 @@ runs:
           echo "::error title=Dependency Guard::Node.js 22 or newer is required (found $(clean "$NODE" --version)). Add actions/setup-node with node-version: 22 before this step."
           exit 2
         fi
-        clean npm ci --prefix "$GITHUB_ACTION_PATH/cli" --no-audit --no-fund --ignore-scripts
-        clean npm run build --prefix "$GITHUB_ACTION_PATH/cli"
+        # npm comes from beside that node, not from PATH (a $GITHUB_PATH entry could shadow it), and the
+        # build runs tsc directly, so no npm script shell (npm_config_script_shell) is ever involved.
+        NPM_CLI=""
+        for candidate in "$(dirname "$NODE")/../lib/node_modules/npm/bin/npm-cli.js" "$(dirname "$NODE")/node_modules/npm/bin/npm-cli.js"; do
+          if [ -f "$candidate" ]; then NPM_CLI="$candidate"; break; fi
+        done
+        if [ -z "$NPM_CLI" ]; then echo "::error title=Dependency Guard::npm was not found beside $NODE. Use actions/setup-node, which installs both."; exit 2; fi
+        CLI_DIR="$GITHUB_ACTION_PATH/cli"
+        clean "$NODE" "$NPM_CLI" ci --prefix "$CLI_DIR" --no-audit --no-fund --ignore-scripts
+        rm -rf "$CLI_DIR/dist"
+        clean "$NODE" "$CLI_DIR/node_modules/typescript/bin/tsc" -p "$CLI_DIR/tsconfig.build.json"
+        chmod +x "$CLI_DIR/dist/cli.js"
 
     - name: Autopsy of node_modules
       id: autopsy

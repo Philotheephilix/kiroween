@@ -16,6 +16,8 @@ depguard scan --strict path/to/project
 cd ~ && npx --yes dependency-guard@0.1.0 scan /abs/path/to/project   # without installing
 ```
 
+Until 0.1.0 is published on npm, install it from a clone: `git clone https://github.com/Philotheephilix/kiroween && cd kiroween/cli && npm ci && npm i -g "$(npm pack --silent | tail -n 1)"`.
+
 > Never run `npx dependency-guard` from inside the project you are checking. npx puts the project's `node_modules/.bin` first on `PATH`, so a tampered `node_modules` could replace the scanner, or the `node` its shebang asks for, before anything is verified. The CLI refuses (exit 2) when node, the CLI itself, or a `node` on `PATH` lives in the `node_modules` it is about to examine. `npx depguard` runs a different, unrelated npm package.
 
 In a terminal you get a live view: a progress bar and the packages on the table, with four organ lights each. Elsewhere (pipes, CI) you get a plain report that ends with a verdict line and a next step.

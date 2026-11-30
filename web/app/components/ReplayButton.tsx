@@ -5,11 +5,11 @@
  * from the tamper. Without scripts it is a plain link to the terminal, which
  * then shows the whole recorded run.
  */
-import type { MouseEvent, ReactNode } from 'react';
+import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
 import { REPLAY_EVENT } from './Terminal.tsx';
 
 export function ReplayButton({ target, className, children }: { target: string; className?: string; children: ReactNode }) {
-  const play = (event: MouseEvent<HTMLAnchorElement>) => {
+  const play = (event: MouseEvent<HTMLAnchorElement> | KeyboardEvent<HTMLAnchorElement>) => {
     const figure = document.getElementById(target);
     if (!figure) return;
     event.preventDefault();
@@ -20,7 +20,8 @@ export function ReplayButton({ target, className, children }: { target: string; 
     figure.querySelector<HTMLElement>('.term-screen')?.focus({ preventScroll: true });
   };
   return (
-    <a className={className} href={`#${target}`} onClick={play}>
+    // A link without scripts; with them it acts as a button, so Space plays too.
+    <a className={className} href={`#${target}`} role="button" onClick={play} onKeyDown={(event) => event.key === ' ' && play(event)}>
       {children}
     </a>
   );
