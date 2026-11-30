@@ -233,7 +233,7 @@ function checkArguments(tool: ToolDefinition, args: unknown): Record<string, unk
   if (args === undefined) args = {};
   if (!isRecord(args)) return `${tool.name}: arguments must be an object. ${accepted}`;
   for (const key of Object.keys(args)) {
-    if (!(key in schema.properties)) return `${tool.name}: unknown argument "${key}". ${accepted}`;
+    if (!Object.hasOwn(schema.properties, key)) return `${tool.name}: unknown argument "${key}". ${accepted}`;
   }
   for (const key of schema.required) {
     if (args[key] === undefined) return `${tool.name}: missing required argument "${key}" (${schema.properties[key]?.description ?? EXPECTED[schema.properties[key]?.type ?? ''] ?? key}).`;
@@ -352,7 +352,8 @@ async function autopsyProject(args: Record<string, unknown>, deps: HandlerDeps):
 async function autopsyPackage(args: Record<string, unknown>, deps: HandlerDeps): Promise<ToolResult> {
   const name = (args['name'] as string).trim();
   const { dir, note } = projectDir(args, deps);
-  const result = await (deps.scan ?? scan)({ dir, offline: args['offline'] === true, only: [name] });
+  // One package: an install path that could not be verified is not a pass (gateResult), whatever the others say.
+  const result = gateResult(await (deps.scan ?? scan)({ dir, offline: args['offline'] === true, only: [name] }));
   deps.log?.(`autopsy_package ${name} in ${result.root}: ${result.verdict}`);
   if (result.patients.length === 0) {
     const absent = result.absent.filter((a) => a.name === name);

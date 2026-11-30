@@ -49,7 +49,7 @@ function posix(p: string): string {
 /** A URI relative to `base` (with %SRCROOT%) when inside it, else an absolute file: URI. */
 function artifact(absolute: string, base: string): { uri: string; uriBaseId?: string } {
   const relative = path.relative(base, absolute);
-  if (relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative)) {
+  if (relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
     return { uri: posix(relative).split('/').map(encodeURIComponent).join('/'), uriBaseId: '%SRCROOT%' };
   }
   const forward = posix(absolute);
@@ -84,7 +84,7 @@ function lineFinder(text: string | undefined): (id: string) => number {
 function automationPath(base: string, root: string): string {
   const relative = path.relative(base, root);
   if (relative === '') return '.';
-  if (relative.startsWith('..') || path.isAbsolute(relative)) return path.basename(root);
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return path.basename(root);
   return posix(relative);
 }
 

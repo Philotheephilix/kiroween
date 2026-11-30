@@ -113,11 +113,17 @@ function isBufferTooLarge(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === 'ERR_BUFFER_TOO_LARGE';
 }
 
+/** Deflate's best case is about 1032 inflated bytes per input byte; anything claiming more is not one honest stream. */
+const MAX_DEFLATE_RATIO = 1100;
+
 /**
  * Inflates gzip bytes into one buffer of exactly `size` bytes, with zlib
  * stopping there. Returns undefined when the stream inflates to more.
  */
 function inflateExactly(tgz: Buffer, size: number): Buffer | undefined {
+  // zlib allocates chunkSize up front, so a trailer must not size the buffer beyond what deflate can produce
+  // from these bytes (about 1032:1): a 200-byte archive declaring 1 GiB is a lie, inflated the counted way instead.
+  if (size > tgz.length * MAX_DEFLATE_RATIO + 1024) return undefined;
   try {
     return gunzipSync(tgz, { chunkSize: Math.max(64 * 1024, size + 1), maxOutputLength: Math.max(1, size) });
   } catch (error) {

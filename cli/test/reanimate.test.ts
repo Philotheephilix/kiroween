@@ -249,6 +249,17 @@ describe('reanimate: every failure reason', () => {
     const error = await expectFailure(reanimate(target(), { cacheDir, registry: fakeRegistry({ tarball: other }) }), 'INTEGRITY_MISMATCH');
     expect(error.message).toContain(integrity);
     expect(error.message).toContain(sriOf(other));
+    expect(error.message).not.toContain('off the configured registry');
+  });
+
+  it('says so when the mismatching tarball came from the configured registry in place of the host the ledger names', async () => {
+    const other = await buildTgz({ ...tree, 'index.js': 'stitched' });
+    const error = await expectFailure(
+      reanimate(target({ resolved: 'https://npm.corp.example/demo/-/demo-1.0.0.tgz' }), { cacheDir, registry: fakeRegistry({ tarball: other }) }),
+      'INTEGRITY_MISMATCH',
+    );
+    expect(error.message).toContain('The ledger resolves it to https://npm.corp.example/demo/-/demo-1.0.0.tgz, off the configured registry');
+    expect(error.message).toContain('--registry');
   });
 
   it('NOT_FOUND when the registry has no such version or tarball', async () => {

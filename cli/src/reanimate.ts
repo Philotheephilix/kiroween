@@ -182,7 +182,8 @@ export async function reanimate(target: ReanimateTarget, deps: ReanimateDeps): P
         // That is a transport/registry fault, not evidence against the ledger.
         fail('FETCH_FAILED', `The registry served ${actual} for ${id} from ${downloadUrl}, which does not match its own published integrity ${integrity}.`);
       }
-      fail('INTEGRITY_MISMATCH', `The tarball downloaded for ${id} from ${downloadUrl} is ${actual}, but the ledger integrity is ${integrity}${poisonedHint}.`);
+      const redirected = download?.note ? ` The ledger resolves it to ${target.resolved ?? 'another host'}, off the configured registry: if that host serves a different package under this name, point --registry at it.` : '';
+      fail('INTEGRITY_MISMATCH', `The tarball downloaded for ${id} from ${downloadUrl} is ${actual}, but the ledger integrity is ${integrity}${poisonedHint}.${redirected}`);
     }
     source = 'registry';
     if (download?.note) notes.push(download.note);
