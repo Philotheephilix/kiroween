@@ -14,7 +14,7 @@ Dependency Guard rebuilds every installed package from its published sources (th
 |---|---|
 | **Problem** | Your lockfile verifies the download. Nothing verifies what is on your disk now. |
 | **What it does** | Rebuilds each installed npm package from its verified published tarball and compares it with `node_modules`: four examiners vote ALIVE, MONSTER or UNKNOWN; a MONSTER exits 1. |
-| **Try it** | `npm i -g dependency-guard@0.1.0`, then `depguard scan` in a project with a `package-lock.json` (never `npx` from inside the project: [why](#install)), or the [tamper demo](#30-second-demo) from a clone. |
+| **Try it** | `npm i -g dependency-guard@0.1.0` (not on npm yet: [install from a clone](#install)), then `depguard scan` in a project with a `package-lock.json` (never `npx` from inside the project: [why](#install)), or the [tamper demo](#30-second-demo) from a clone. |
 | **Runs in** | A terminal, CI (a GitHub Action, with SARIF for code scanning), any MCP client, and Kiro (MCP settings and a Kiro power). |
 | **Beyond the crew** | `depguard seal` records a trusted install and `--against` holds `node_modules` to it (git and `file:` bodies, file modes); `--advisories` looks every release up in OSV's malware advisories; `--sarif` writes alerts for GitHub code scanning ([more](#seal-sarif-and-advisories)). |
 | **Frankenstein fit** | It stitches dead sources into a true body, and the tool is itself stitched from parts never meant to meet ([below](#why-it-is-a-frankenstein)). |
@@ -94,6 +94,8 @@ cd ~ && npx --yes dependency-guard@0.1.0 scan /abs/path/to/project   # without i
 > Never run `npx dependency-guard` from inside the project you are checking. npx puts that project's `node_modules/.bin` first on `PATH`, so a tampered `node_modules` could replace the scanner, or the `node` its shebang asks for, before a single byte is verified. Run it from a neutral directory with an absolute path, or install it globally. Dependency Guard refuses (exit 2) when it sees that node, itself, or a `node` on `PATH` lives in the `node_modules` it is about to examine.
 
 The project site also serves the packed tarball, with its version, size and sha512 SRI: `npm i -g https://philotheephilix.github.io/kiroween/downloads/dependency-guard-latest.tgz`.
+
+> Until `dependency-guard@0.1.0` is published on npm (`npm view dependency-guard` answers E404 until then), both commands above fail with E404. Install it from a clone instead: `git clone https://github.com/Philotheephilix/kiroween && cd kiroween/cli && npm ci && npm i -g "$(npm pack --silent | tail -n 1)"`.
 
 > `npx depguard` runs a different, unrelated npm package. Use `npx dependency-guard`. `depguard` is this tool's command only after a global install.
 

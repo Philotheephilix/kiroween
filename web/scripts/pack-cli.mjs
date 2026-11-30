@@ -63,15 +63,21 @@ function tarballEntries(tgz) {
   return entries;
 }
 
-/** Whether the npm registry already serves this package name (build-time only; never at runtime). */
-async function onRegistry(name) {
+/**
+ * Whether the npm registry serves this very tarball as name@version (build-time only; never at runtime).
+ * A version under this name with other bytes is someone else's package, so it counts as not published:
+ * the site must not send anyone to it.
+ */
+async function onRegistry(name, version, integrity) {
   try {
-    const response = await fetch(`https://registry.npmjs.org/${encodeURIComponent(name)}`, {
-      method: 'HEAD',
+    const response = await fetch(`https://registry.npmjs.org/${encodeURIComponent(name)}/${encodeURIComponent(version)}`, {
+      headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(5000),
     });
     if (response.status === 404) return false;
-    return response.ok ? true : null;
+    if (!response.ok) return null;
+    const published = await response.json();
+    return published?.dist?.integrity === integrity;
   } catch {
     return null;
   }
@@ -105,14 +111,15 @@ async function pack() {
   }
 
   copyFileSync(join(downloads, file), join(downloads, LATEST));
+  const integrity = `sha512-${createHash('sha512').update(tgz).digest('base64')}`;
   const release = {
     version: manifest.version,
     file,
     latest: LATEST,
-    integrity: `sha512-${createHash('sha512').update(tgz).digest('base64')}`,
+    integrity,
     size: tgz.length,
     builtAt: new Date().toISOString(),
-    onRegistry: await onRegistry(manifest.name),
+    onRegistry: await onRegistry(manifest.name, manifest.version, integrity),
   };
   writeJson(releaseFile, release);
   log(`${file}: ${release.size} bytes, ${release.integrity}`);

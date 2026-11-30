@@ -65,6 +65,22 @@ describe('commands on the page', () => {
   });
 });
 
+describe('before the package is on npm', () => {
+  it('every install guide says how to install from a clone, and the MCP tab warns too', () => {
+    const release = JSON.parse(read('web/app/release.json')) as { onRegistry?: boolean | null };
+    if (release.onRegistry === true) return;
+    for (const file of ['README.md', 'cli/README.md']) assert.match(read(file), /from a clone(?: instead)?: `git clone https:\/\/github\.com\/Philotheephilix\/kiroween && cd kiroween\/cli && npm ci && npm i -g/);
+    assert.match(read('kiro-power/skills/autopsy/SKILL.md'), /installed from a clone of the repository/);
+    assert.match(read('web/app/sections/Install.tsx'), /function McpPanel[\s\S]*?<Unpublished release=\{release\} \/>/);
+  });
+
+  it('the build counts the package as published only when the registry serves this very tarball', () => {
+    const script = read('web/scripts/pack-cli.mjs');
+    assert.match(script, /registry\.npmjs\.org\/\$\{encodeURIComponent\(name\)\}\/\$\{encodeURIComponent\(version\)\}/);
+    assert.match(script, /published\?\.dist\?\.integrity === integrity/);
+  });
+});
+
 describe('snippets', () => {
   it('the Action steps are the README snippet, verbatim', () => {
     const readme = read('README.md');

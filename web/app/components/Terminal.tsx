@@ -141,7 +141,7 @@ export function Terminal({ id, lines, title, label, caption }: TerminalProps) {
           </div>
         </div>
 
-        <pre className="term-screen" ref={screen} tabIndex={0} role="region" aria-label={label} aria-busy={running}>
+        <pre className="term-screen" ref={screen} tabIndex={0} role="region" aria-label={label}>
           <code>
             {/* Two groups, so the server-rendered frame can show only the prologue until the replay takes over (globals.css). */}
             <span className="term-prologue">{rendered.slice(0, Math.min(cursor.line, prologue))}</span>

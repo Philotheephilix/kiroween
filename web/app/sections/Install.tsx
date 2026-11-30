@@ -63,7 +63,8 @@ function ActionPanel() {
   );
 }
 
-function McpPanel({ version }: { version?: string | undefined }) {
+function McpPanel({ release }: { release: Release | null }) {
+  const version = release?.version;
   return (
     <>
       <CodeBlock
@@ -78,6 +79,7 @@ function McpPanel({ version }: { version?: string | undefined }) {
         <code>autopsy_package</code>, <code>explain_finding</code>. Works in any MCP client, or add the{' '}
         <a href={repoTree('kiro-power')}>Kiro power</a>.
       </p>
+      <Unpublished release={release} />
     </>
   );
 }
@@ -102,7 +104,7 @@ function DownloadPanel({ release }: { release: Release | null }) {
         {'\ncurl -fsSLo dependency-guard.tgz '}
         <DownloadUrl file={release.file} />
         {'\nsri="sha512-$(openssl dgst -sha512 -binary dependency-guard.tgz | openssl base64 -A)"'}
-        {`\n[ "$sri" = "${release.integrity}" ] && npm i -g ./dependency-guard.tgz`}
+        {`\nif [ "$sri" = "${release.integrity}" ]; then npm i -g ./dependency-guard.tgz; else echo "sha512 mismatch: got $sri" >&2; fi`}
       </CodeBlock>
       <dl className="facts">
         <div>
@@ -135,7 +137,7 @@ export function Install({ release }: { release: Release | null }) {
         items={[
           { id: 'install-cli', title: 'CLI', content: <CliPanel release={release} /> },
           { id: 'install-action', title: 'GitHub Action', content: <ActionPanel /> },
-          { id: 'install-mcp', title: 'MCP', content: <McpPanel version={release?.version} /> },
+          { id: 'install-mcp', title: 'MCP', content: <McpPanel release={release} /> },
           { id: 'install-download', title: 'Download', content: <DownloadPanel release={release} /> },
         ]}
       />

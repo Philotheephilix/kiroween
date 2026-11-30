@@ -18,7 +18,7 @@ Do not run it to answer "is this package malicious?" about a package that was ma
 
 ## How to run it
 
-Use the `dependency-guard` MCP tools (the power starts them with `depguard mcp`, so `npm i -g dependency-guard@0.1.0` must have run once), and always pass absolute paths:
+Use the `dependency-guard` MCP tools (the power starts them with `depguard mcp`, so `npm i -g dependency-guard@0.1.0` must have run once; until that version is on npm, it is installed from a clone of the repository, as its README says), and always pass absolute paths:
 
 1. `autopsy_project` with `path` set to the directory that holds `package-lock.json` (or `npm-shrinkwrap.json`). A subdirectory works too: the nearest parent with a lockfile is examined, and the result says which. Add `only: ["name"]` to examine just some packages. Add `offline: true` only when the user asks or there is no network. Add `strict: true` when an UNKNOWN body should count as a failure.
 2. `autopsy_package` with `path` and `name` gives every organ report for every install path of one package.
