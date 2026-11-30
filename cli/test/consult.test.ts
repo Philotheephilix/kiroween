@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cachePathFor } from '../src/cache.js';
 import { main, parseCli, UsageError } from '../src/cli.js';
 import type { CliIo } from '../src/cli.js';
-import { AdvisoryError, createAdvisoryClient, isMalwareId } from '../src/consult/advisories.js';
+import { AdvisoryError, createAdvisoryClient, isMalwareId, isPublicRegistry } from '../src/consult/advisories.js';
 import { canonicalJson, compareWithSeal, readSeal, sealDigest, sealPackage, SEAL_FORMAT } from '../src/consult/seal.js';
 import type { Snapshot } from '../src/consult/seal.js';
 import type { SealFile } from '../src/consult/seal.js';
@@ -181,6 +181,16 @@ describe('depguard seal and --against', () => {
     expect(findings(result, 'node_modules/beta', 'seal').map((f) => f.code)).toEqual(['SEAL_STALE']);
   });
 
+  it('writes the --report last: a failed --sarif write leaves no report behind', async () => {
+    await sealProject();
+    await mkdir(path.join(root, 'taken.sarif'));
+    const run = await depguard([...OFFLINE, '--sarif', 'taken.sarif', '--report', 'report.json']);
+    expect(run.code).toBe(2);
+    expect(run.err).toMatch(/could not write the --sarif file/);
+    expect(existsSync(path.join(root, 'report.json'))).toBe(false);
+    expect(existsSync(path.join(root, `taken.sarif.${process.pid}.tmp`))).toBe(false);
+  });
+
   it('refuses a seal edited by hand, and one that is not the pinned seal', async () => {
     const seal = await sealProject();
     const file = path.join(root, SEAL);
@@ -317,6 +327,40 @@ describe('--advisories', () => {
     expect(run.code).toBe(2);
     expect(run.err).toMatch(/--advisories: could not look up stray@6\.6\.6: .*retry, or drop --advisories/);
   }, 15_000);
+
+  it('never sends the name of a package from a private registry', async () => {
+    await add('alpha', '1.0.0');
+    await add('billing', '3.1.0', { resolved: 'https://npm.internal.example/billing/-/billing-3.1.0.tgz' });
+    await writeLock();
+    const sent: string[] = [];
+    const osv = fakeOsv({});
+    const spy = (async (input: string | URL | Request, init?: RequestInit) => (sent.push(String(init?.body ?? '')), osv.fetch(input, init))) as typeof fetch;
+    const { result } = await jsonScan(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: spy, env: { DEPGUARD_OSV_URL: 'https://osv.test' } });
+    expect(sent.join('')).toContain('"alpha"');
+    expect(sent.join('')).not.toContain('billing');
+    expect(result.patients.find((p) => p.id === 'node_modules/billing')?.organs.find((o) => o.organ === 'advisories')?.summary).toMatch(/not from the public npm registry/);
+    expect(isPublicRegistry('https://registry.npmjs.org/a/-/a-1.0.0.tgz')).toBe(true);
+    expect(isPublicRegistry('http://registry.npmjs.org/a/-/a-1.0.0.tgz')).toBe(false);
+    expect(isPublicRegistry('https://registry.npmjs.org.evil.example/a.tgz')).toBe(false);
+    expect(isPublicRegistry(undefined)).toBe(true);
+  });
+
+  it('refuses an answer that grows past 32 MiB, with or without a content-length', async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    let sent = 0;
+    const endless = (async () =>
+      new Response(
+        new ReadableStream({
+          pull(controller) {
+            sent++;
+            controller.enqueue(chunk);
+          },
+        }),
+        { status: 200 },
+      )) as typeof fetch;
+    await expect(createAdvisoryClient({ url: 'https://osv.test', fetch: endless }).prefetch([['a', '1.0.0']])).rejects.toThrow(/more than 33554432 bytes; refused/);
+    expect(sent).toBeLessThan(40);
+  });
 
   it('refuses a DEPGUARD_OSV_URL that is not an http(s) URL', async () => {
     await add('alpha', '1.0.0');

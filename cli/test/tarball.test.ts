@@ -3,7 +3,7 @@ import { lstat, readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { x as untar } from 'tar';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { cachePathFor, defaultCacheDir } from '../src/cache.js';
 import { parseSri } from '../src/sri.js';
 import { extractFile, gunzipTarball, indexTarball, InflatedTar, inflateTarball, inflateTarballSync, normalizeEntryPath, TarballError } from '../src/tarball.js';
@@ -467,5 +467,21 @@ describe('differential: every cached tarball of this project vs node-tar', () =>
       files += ours.files.size;
     }
     expect(files === 0 || files > cached.length).toBe(true);
+  });
+});
+
+describe('a gzip trailer that lies about its size (review round 3)', () => {
+  it('is refused as bad gzip without sizing a buffer by the claim', async () => {
+    const tar = await buildTgz({ 'package/index.js': 'x' });
+    const lying = Buffer.from(tar);
+    lying.writeUInt32LE(0x3ffffff0, lying.length - 4);
+    const alloc = vi.spyOn(Buffer, 'allocUnsafe');
+    try {
+      expect(() => gunzipTarball(lying)).toThrow(TarballError);
+      await expect(inflateTarball(lying)).rejects.toThrow(TarballError);
+      expect(alloc.mock.calls.every(([size]) => size < 64 * 1024 ** 2)).toBe(true);
+    } finally {
+      alloc.mockRestore();
+    }
   });
 });

@@ -213,3 +213,16 @@ describe('planCensus', () => {
     expect(forged).toEqual([['node_modules/forged', undefined]]);
   });
 });
+
+describe('folder links (review round 3)', () => {
+  it('records valid links to workspaces and file: folders, where Node stops resolving', () => {
+    const ledger = ledgerOf([
+      { path: 'node_modules/a/node_modules/b', link: true, resolved: 'packages/b' },
+      { path: 'packages/b', name: 'b', version: '2.0.0' },
+    ]);
+    const plan = planCensus(ledger, [{ id: 'node_modules/a/node_modules/b', kind: 'symlink', link: '../../../packages/b' }]);
+    expect([...plan.folderLinks]).toEqual(['node_modules/a/node_modules/b']);
+    const wrong = planCensus(ledger, [{ id: 'node_modules/a/node_modules/b', kind: 'symlink', link: '../../../elsewhere' }]);
+    expect(wrong.folderLinks.size).toBe(0);
+  });
+});

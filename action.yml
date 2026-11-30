@@ -153,14 +153,15 @@ runs:
         # Outputs for later steps; the exit code still decides the job.
         clean "$NODE" -e '
           const fs = require("node:fs");
-          const [file, sarif] = process.argv.slice(1);
+          const [file, sarif, code] = process.argv.slice(1);
           let lines = ["verdict=ERROR", "monster=", "alive=", "unknown=", "report=", "sarif="];
-          if (fs.existsSync(file)) {
+          // Exit 2 is an error whatever a report on disk says.
+          if (code !== "2" && fs.existsSync(file)) {
             const r = JSON.parse(fs.readFileSync(file, "utf8"));
             const s = r.summary;
             const verdict = r.verdict === "ALIVE" && s.unknown > 0 ? "UNVERIFIED" : r.verdict;
             lines = [`verdict=${verdict}`, `monster=${s.monster}`, `alive=${s.alive}`, `unknown=${s.unknown}`, `report=${file}`, `sarif=${sarif && fs.existsSync(sarif) ? sarif : ""}`];
           }
           fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n");
-        ' "$report" "$sarif" || echo "::warning title=Dependency Guard::could not write the step outputs"
+        ' "$report" "$sarif" "$code" || echo "::warning title=Dependency Guard::could not write the step outputs"
         exit "$code"

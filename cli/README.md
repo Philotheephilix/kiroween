@@ -96,7 +96,7 @@ Every finding has a stable code. The catalogue, with meaning and remedy for each
 
 ## The seal
 
-`depguard seal` scans as `depguard scan` does, then writes `depguard.seal.json`: for every examined body, its name, version, a sha512 over its file listing, and each file's short hash, executable bit, link target or special type. A MONSTER refuses the seal (exit 1); under `--strict` so does an UNKNOWN body (exit 3). Otherwise UNKNOWN bodies (git, `file:`, vendored tarballs, an offline cache miss) are sealed as found, and the CLI says how many. The seal carries a sha512 digest of its own canonical JSON; the CLI prints it with the command that pins it.
+`depguard seal` scans as `depguard scan` does, then writes `depguard.seal.json`: for every examined body, its name, version, a sha512 over its file listing, and each file's short hash, executable bit, link target or special type. A MONSTER refuses the seal (exit 1); under `--strict` so does an UNKNOWN body (exit 3). Otherwise UNKNOWN bodies (git, `file:`, vendored tarballs, an offline cache miss) are sealed as found, and the CLI says how many. The seal carries a sha512 digest of its own canonical JSON; the CLI prints it with the command that pins it. Seal the install the way it will be scanned (`npm ci --ignore-scripts && depguard seal` for a CI gate, on the same OS): files that install scripts and native builds write are recorded too.
 
 `depguard scan --against depguard.seal.json --seal-digest sha512-…` adds a fifth examiner, `seal`:
 
@@ -112,7 +112,7 @@ A matching seal never acquits: a body the crew could not verify stays UNKNOWN. A
 
 ## Advisories
 
-`--advisories` looks every registry package of the lockfile up in [OSV](https://osv.dev) (`POST /v1/querybatch`, 1000 a request), sending its name and version and nothing else. A malware advisory (an id that starts with `MAL-`, from the OpenSSF malicious-packages feed and the databases that alias it) naming the release, or the name@version its `package.json` claims, is `KNOWN_MALWARE` (critical), with the advisory's summary and link as evidence. Other advisories (CVEs) are not findings. Git, `file:` and linked bodies abstain. If OSV cannot be reached after two retries, the scan exits 2 rather than passing. `DEPGUARD_OSV_URL` points the lookup at a mirror.
+`--advisories` looks every package of the lockfile that comes from the public npm registry up in [OSV](https://osv.dev) (`POST /v1/querybatch`, 1000 a request), sending its name and version and nothing else. Packages from any other registry are not looked up, so their names never leave the machine. A malware advisory (an id that starts with `MAL-`, from the OpenSSF malicious-packages feed and the databases that alias it) naming the release, or the name@version its `package.json` claims, is `KNOWN_MALWARE` (critical), with the advisory's summary and link as evidence. Other advisories (CVEs) are not findings. Git, `file:` and linked bodies abstain. If OSV cannot be reached after two retries, the scan exits 2 rather than passing. `DEPGUARD_OSV_URL` points the lookup at a mirror.
 
 ## SARIF
 

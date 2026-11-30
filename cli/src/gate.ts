@@ -70,7 +70,7 @@ function real(file: string): string {
 
 function inside(file: string, dir: string): boolean {
   const relative = path.relative(dir, file);
-  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+  return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 function executable(file: string): boolean {
@@ -107,15 +107,18 @@ export function currentLauncher(env: NodeJS.ProcessEnv = process.env): Launcher 
  */
 export function checkLauncher(root: string, launcher: Launcher): void {
   const modules = path.join(real(root), 'node_modules');
+  // node_modules may itself be a link (a CI cache, a mounted volume): what it points at is the tree under examination too.
+  const trees = [...new Set([modules, real(modules)])];
+  const under = (file: string): boolean => trees.some((tree) => inside(file, tree));
   const advice = `run Dependency Guard from outside the project: \`npm i -g dependency-guard@${VERSION}\` then \`depguard scan ${root}\`, or \`cd ~ && npx --yes dependency-guard@${VERSION} scan ${root}\``;
   for (const [what, file] of [
     ['node', launcher.execPath],
     ['Dependency Guard itself', launcher.self],
   ] as const) {
-    if (inside(real(file), modules)) throw new GateError(`refusing to run: ${what} (${real(file)}) lives in ${modules}, the tree under examination, so a tampered node_modules could already have replaced it; ${advice}`);
+    if (under(real(file))) throw new GateError(`refusing to run: ${what} (${real(file)}) lives in ${modules}, the tree under examination, so a tampered node_modules could already have replaced it; ${advice}`);
   }
   for (const entry of (launcher.pathEnv ?? '').split(path.delimiter)) {
-    if (entry === '' || !inside(real(entry), modules)) continue;
+    if (entry === '' || !under(real(entry))) continue;
     const node = path.join(entry, process.platform === 'win32' ? 'node.exe' : 'node');
     if (executable(node)) throw new GateError(`refusing to run: $PATH holds ${node}, inside ${modules}, the tree under examination, and \`env node\` may have picked it (npx and npm scripts add node_modules/.bin to $PATH); ${advice}`);
   }

@@ -152,6 +152,21 @@ describe('handleMessage: tools', () => {
     expect(missing.content[0]!.text).toBe('gone is not installed in /abs. The lockfile records it at node_modules/gone (missing), but nothing is installed there.');
   });
 
+  it('autopsy_package never reports ALIVE for a package it could not verify', async () => {
+    const d = deps({ scan: async () => fakeResult([patient('lodash', 'UNKNOWN')]) });
+    const res = (await call(d, 'autopsy_package', { path: '/abs', name: 'lodash' }))['result'] as { content: { text: string }[]; structuredContent: { verdict: string } };
+    expect(res.structuredContent.verdict).toBe('UNKNOWN');
+    expect(res.content[0]!.text).toContain('VERDICT UNKNOWN for lodash');
+  });
+
+  it('refuses inherited property names as arguments, like any other unknown argument', async () => {
+    for (const key of ['constructor', 'toString', '__proto__']) {
+      const res = (await call(deps(), 'autopsy_project', JSON.parse(`{"path": ".", "${key}": true}`) as Record<string, unknown>))['result'] as { isError: boolean; content: { text: string }[] };
+      expect(res.isError).toBe(true);
+      expect(res.content[0]!.text).toContain(`unknown argument "${key}"`);
+    }
+  });
+
   it('explain_finding explains a catalogue code, case-insensitively', async () => {
     const res = (await call(deps(), 'explain_finding', { code: ' file_modified ' }))['result'] as { content: { text: string }[]; structuredContent: Record<string, string> };
     expect(res.structuredContent).toMatchObject({ code: 'FILE_MODIFIED', organ: 'byte-diff', severity: 'critical' });

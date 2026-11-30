@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkCacheDir, checkLauncher, currentLauncher, emptyScanError, GateError, gateResult, locateProject, onlyError } from './gate.js';
 import type { Launcher, ProjectLocation } from './gate.js';
 import { advisoryExaminer, AdvisoryError, createAdvisoryClient, ledgerPairs } from './consult/advisories.js';
-import { buildSeal, DEFAULT_SEAL_FILE, readSeal, sealExaminer, sealRecorder, sealReference, writeSeal } from './consult/seal.js';
+import { buildSeal, DEFAULT_SEAL_FILE, readSeal, sealExaminer, sealRecorder, sealReference, writeAtomic, writeSeal } from './consult/seal.js';
 import type { SealFile } from './consult/seal.js';
 import { LedgerError, readLedger } from './lockfile.js';
 import { startMcpServer } from './mcp.js';
@@ -101,7 +101,8 @@ Commands:
   scan                the autopsy (default)
   seal                the autopsy, then a seal of node_modules as it is now
                       (--out, default ${DEFAULT_SEAL_FILE} in the project); refused
-                      when a body is a MONSTER. Run it right after a trusted install.
+                      when a body is a MONSTER. Run it right after a trusted install,
+                      installed the way it will be scanned (npm ci --ignore-scripts).
   mcp                 serve the autopsy as MCP tools over stdio
 
 Exit codes: 0 ALIVE · 1 MONSTER · 2 error · 3 UNKNOWN (under --strict, or
@@ -408,7 +409,7 @@ async function runScan(args: CliArgs, io: CliIo): Promise<number> {
 function checkSealTarget(file: string, root: string): void {
   const modules = realPath(path.join(realPath(root), 'node_modules'));
   const relative = path.relative(modules, path.join(realPath(path.dirname(file)), path.basename(file)));
-  if (relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))) {
+  if (relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))) {
     throw new GateError(`refusing to write the seal inside ${modules}, the tree it vouches for; pass --out with a path outside node_modules`);
   }
 }
@@ -416,7 +417,7 @@ function checkSealTarget(file: string, root: string): void {
 /** A path as the user would type it: relative when inside cwd, else absolute. */
 function shownPath(cwd: string, file: string): string {
   const relative = path.relative(cwd, file);
-  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative) ? relative : path.resolve(file);
+  return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative) ? relative : path.resolve(file);
 }
 
 /** Quotes a word for a POSIX shell when it needs it. */
@@ -431,7 +432,9 @@ function sealIt(result: ScanResult, snapshots: Parameters<typeof buildSeal>[1], 
     (args.json ? io.stderr : io.stdout).write(`${line}\n`);
   };
   if (result.verdict === 'MONSTER') {
-    say(`\n${style.bold(style.red('⚱ Not sealed:'))} a seal records a trusted install, and ${result.summary.monster} ${result.summary.monster === 1 ? 'body is a MONSTER' : 'bodies are MONSTERS'}. Reinstall with \`npm ci\`, scan again, then seal.`);
+    const malware = result.patients.some((p) => p.verdict === 'MONSTER' && p.organs.some((r) => r.organ === 'advisories' && r.findings.some((f) => f.severity === 'critical')));
+    const fix = malware ? 'Remove the known malicious release (or the dependency that pulls it in), reinstall, scan again, then seal.' : 'Reinstall with `npm ci`, scan again, then seal.';
+    say(`\n${style.bold(style.red('⚱ Not sealed:'))} a seal records a trusted install, and ${result.summary.monster} ${result.summary.monster === 1 ? 'body is a MONSTER' : 'bodies are MONSTERS'}. ${fix}`);
     return;
   }
   if (result.verdict === 'UNKNOWN' && args.strict) {
@@ -454,6 +457,7 @@ function sealIt(result: ScanResult, snapshots: Parameters<typeof buildSeal>[1], 
   say(`${style.magenta('⚱')}  ${style.bold(`Sealed ${count} ${count === 1 ? 'body' : 'bodies'}`)} into ${clean(shown)}${unknown > 0 ? style.yellow(` (${unknown} UNKNOWN, sealed as found)`) : ''}`);
   say(style.dim(`   digest ${seal.digest}`));
   say(style.dim(`   later: depguard scan${clean(project)} --against ${clean(shellWord(shown))} --seal-digest ${seal.digest}`));
+  if (result.verdict === 'UNKNOWN') say(style.yellow('   The seal was written, but this run exits 3: not one body could be checked against its published body.'));
 }
 
 /** The scan, the gate and everything printed about it (but not the annotations). */
@@ -488,14 +492,6 @@ async function examine(
   if (refusal !== undefined) throw new GateError(refusal);
   const result = decorate(gateResult(scanned));
 
-  if (args.report !== undefined) {
-    const file = path.resolve(cwd, args.report);
-    try {
-      writeFileSync(file, `${safeJson(result)}\n`);
-    } catch (error) {
-      throw new GateError(`could not write the --report file ${file}: ${(error as Error).message}`);
-    }
-  }
   if (args.sarif !== undefined) {
     const file = path.resolve(cwd, args.sarif);
     let lockfileText: string | undefined;
@@ -507,9 +503,18 @@ async function examine(
     const workspace = io.env['GITHUB_WORKSPACE'];
     const base = realPath(workspace !== undefined && workspace !== '' ? workspace : cwd);
     try {
-      writeFileSync(file, `${safeJson(toSarif({ ...result, root: realPath(result.root), lockfile: realPath(result.lockfile) }, { base, ...(lockfileText === undefined ? {} : { lockfileText }) }))}\n`);
+      writeAtomic(file, `${safeJson(toSarif({ ...result, root: realPath(result.root), lockfile: realPath(result.lockfile) }, { base, ...(lockfileText === undefined ? {} : { lockfileText }) }))}\n`);
     } catch (error) {
       throw new GateError(`could not write the --sarif file ${file}: ${(error as Error).message}`);
+    }
+  }
+  // The report goes last: the GitHub Action reads its verdict, so it must not exist when a later write failed.
+  if (args.report !== undefined) {
+    const file = path.resolve(cwd, args.report);
+    try {
+      writeAtomic(file, `${safeJson(result)}\n`);
+    } catch (error) {
+      throw new GateError(`could not write the --report file ${file}: ${(error as Error).message}`);
     }
   }
   if (args.json) {
@@ -637,8 +642,9 @@ if (isEntryPoint()) {
   const guard = guardProcess();
   // Should the event loop ever drain before main settles (a lost promise), that is an error, never a pass.
   process.exitCode = EXIT.ERROR;
-  process.on('exit', () => {
-    if (!guard.decided) process.stderr.write('depguard: the run stopped before it finished; nothing was decided, so this is not a pass\n');
+  process.on('exit', (code) => {
+    // 130/143: an interrupt, which guardTerminal has already reported.
+    if (!guard.decided && code !== 130 && code !== 143) process.stderr.write('depguard: the run stopped before it finished; nothing was decided, so this is not a pass\n');
   });
   void main(process.argv.slice(2)).then((code) => {
     process.exitCode = code;

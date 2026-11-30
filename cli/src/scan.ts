@@ -254,6 +254,8 @@ interface Lab {
   known: Map<string, Patient>;
   /** Link id → id of the patient Node reaches through it (npm's linked-strategy store links). */
   links: Map<string, string>;
+  /** Valid links to workspaces and file: folders (not patients, but Node stops at them). */
+  folderLinks: Set<string>;
   store: BodyStore;
   targets: Map<string, ReanimateTarget>;
   reads: Map<string, Promise<Patient>>;
@@ -418,7 +420,8 @@ async function examine(lab: Lab, patient: Patient, planned: readonly string[], e
       bodyOf: visit.bodyOf,
       publishedBody: visit.publishedBody,
       resolveDependency: (fromId, dep) => {
-        const id = resolveId((candidate) => lab.known.has(candidate) || lab.links.has(candidate), fromId, dep);
+        // A linked workspace is where Node stops too: it is not a patient, so the answer is "none", never a farther copy.
+        const id = resolveId((candidate) => lab.known.has(candidate) || lab.links.has(candidate) || lab.folderLinks.has(candidate), fromId, dep);
         return id === undefined ? undefined : lab.known.get(lab.links.get(id) ?? id);
       },
       patches: lab.patches.forPatient(patient.id),
@@ -528,6 +531,7 @@ export async function scan(opts: ScanOptions): Promise<ScanResult> {
     entries,
     known,
     links: plan.links,
+    folderLinks: plan.folderLinks,
     targets: new Map(),
     reads: new Map(),
     ...(opts.consultants && opts.consultants.length > 0 ? { consultants: opts.consultants } : {}),

@@ -29,6 +29,8 @@ export interface CensusPlan {
   present: Set<string>;
   /** Link id → id of the patient Node reaches through it (npm's linked-strategy store links). */
   links: Map<string, string>;
+  /** Valid links to a folder outside node_modules (a workspace, a file: directory): Node stops there when it resolves a name. */
+  folderLinks: Set<string>;
 }
 
 const STORE = 'node_modules/.store/';
@@ -213,6 +215,7 @@ export function planCensus(ledger: Ledger, census: readonly CensusEntry[]): Cens
   const patients = new Map<string, Patient>();
   const present = new Set<string>();
   const links = new Map<string, string>();
+  const folderLinks = new Set<string>();
   /** Package folder id → absolute folder whose package.json declares its bins (for .bin checks). */
   const packageDirs = new Map<string, string>();
 
@@ -241,6 +244,7 @@ export function planCensus(ledger: Ledger, census: readonly CensusEntry[]): Cens
       const expected = recorded.resolved === undefined ? undefined : path.resolve(root, recorded.resolved);
       if (expected !== undefined && target === expected) {
         packageDirs.set(c.id, expected);
+        folderLinks.add(c.id);
         continue;
       }
       flag(c.id, { kind: 'retargeted-link', target: text, expected: recorded.resolved ?? '(the ledger records no target)' });
@@ -272,6 +276,7 @@ export function planCensus(ledger: Ledger, census: readonly CensusEntry[]): Cens
     if (folder && entryName(c.id) === folder.name) {
       // npm's linked strategy links a workspace into the node_modules of whatever depends on it.
       packageDirs.set(c.id, target);
+      folderLinks.add(c.id);
       continue;
     }
     flag(c.id, { kind: 'unrecorded-link', target: text, ...(recorded ? { recorded: identity(recorded) } : {}) });
@@ -397,7 +402,7 @@ export function planCensus(ledger: Ledger, census: readonly CensusEntry[]): Cens
     for (const e of ledger.entries) if (!e.link && stored.has(identity(e))) present.add(e.path);
   }
 
-  return { patients: [...patients.values()].sort((a, b) => compareText(a.id, b.id)), present, links };
+  return { patients: [...patients.values()].sort((a, b) => compareText(a.id, b.id)), present, links, folderLinks };
 }
 
 /** The manifest of whatever depends on the packages in the node_modules folder holding `linkId`. */

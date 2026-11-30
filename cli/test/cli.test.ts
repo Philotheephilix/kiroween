@@ -548,6 +548,28 @@ describe('what ships', () => {
     expect(action).toContain('process.env.GITHUB_OUTPUT');
   });
 
+  it('the action reports verdict=ERROR on exit 2, even when a report is on disk', async () => {
+    const action = readFileSync(path.join(REPO, 'action.yml'), 'utf8');
+    const script = /clean "\$NODE" -e '\n([\s\S]*?)\n {8}' "\$report" "\$sarif" "\$code"/.exec(action)?.[1];
+    expect(script).toBeDefined();
+    const dir = await makeTempDir();
+    try {
+      const report = path.join(dir, 'report.json');
+      writeFileSync(report, JSON.stringify({ verdict: 'ALIVE', summary: { monster: 0, alive: 3, unknown: 0 } }));
+      const outputs = (code: string): string => {
+        const out = path.join(dir, `out-${code}`);
+        writeFileSync(out, '');
+        execFileSync(process.execPath, ['-e', script as string, report, '', code], { env: { ...process.env, GITHUB_OUTPUT: out } });
+        return readFileSync(out, 'utf8');
+      };
+      expect(outputs('0')).toContain('verdict=ALIVE');
+      expect(outputs('2')).toContain('verdict=ERROR');
+      expect(outputs('2')).toContain('report=\n');
+    } finally {
+      await removeDir(dir);
+    }
+  });
+
   // UX-08
   it('packs LICENSE, and the site build refuses a tarball without it', () => {
     const packed = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: path.join(REPO, 'cli'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })) as { files: { path: string }[] }[];
