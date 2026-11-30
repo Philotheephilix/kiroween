@@ -1,7 +1,7 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { closest, emptyScanError, GateError, gateResult, levenshtein, locateProject, nothingVerified, onlyError } from '../src/gate.js';
+import { checkLauncher, closest, emptyScanError, GateError, gateResult, levenshtein, locateProject, nothingVerified, onlyError } from '../src/gate.js';
 import type { PatientResult, ScanResult } from '../src/types.js';
 import { overallVerdict, summarize } from '../src/verdict.js';
 import { makeTempDir, removeDir } from './helpers/tarballs.js';
@@ -88,5 +88,42 @@ describe('gateResult', () => {
     const monster = result([patient('u', 'UNKNOWN'), patient('m', 'MONSTER')]);
     expect(gateResult(monster).verdict).toBe('MONSTER');
     expect(gateResult(result([])).verdict).toBe('ALIVE');
+  });
+});
+
+describe('checkLauncher (DG-SEC-01)', () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = realpathSync(await makeTempDir('dg-launcher-'));
+  });
+  afterEach(() => removeDir(dir));
+
+  const node = (folder: string): string => {
+    mkdirSync(folder, { recursive: true });
+    const file = path.join(folder, 'node');
+    writeFileSync(file, '#!/bin/sh\n');
+    chmodSync(file, 0o755);
+    return file;
+  };
+
+  it('refuses a scanner or node from a node_modules that is itself a link', () => {
+    const cache = path.join(dir, 'cache-nm');
+    const app = path.join(dir, 'app');
+    mkdirSync(app);
+    const self = path.join(cache, 'dependency-guard', 'dist', 'cli.js');
+    mkdirSync(path.dirname(self), { recursive: true });
+    writeFileSync(self, '');
+    symlinkSync(cache, path.join(app, 'node_modules'));
+    expect(() => checkLauncher(app, { execPath: '/usr/bin/node', self, pathEnv: '' })).toThrow(GateError);
+    const bin = path.dirname(node(path.join(cache, '.bin')));
+    expect(() => checkLauncher(app, { execPath: '/usr/bin/node', self: '/opt/dg/cli.js', pathEnv: bin })).toThrow(/\$PATH holds/);
+  });
+
+  it('counts a folder named ..x as inside node_modules, and a sibling as outside', () => {
+    const app = path.join(dir, 'app');
+    const inner = node(path.join(app, 'node_modules', '..x'));
+    expect(() => checkLauncher(app, { execPath: inner, self: '/opt/dg/cli.js', pathEnv: '' })).toThrow(GateError);
+    const outside = node(path.join(dir, 'tools'));
+    expect(() => checkLauncher(app, { execPath: outside, self: '/opt/dg/cli.js', pathEnv: path.dirname(outside) })).not.toThrow();
   });
 });

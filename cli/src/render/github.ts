@@ -49,7 +49,7 @@ function command(kind: 'error' | 'warning', props: Record<string, string | undef
 function insideWorkspace(absolute: string, workspace: string | undefined): string | undefined {
   if (!workspace) return undefined;
   const relative = path.relative(workspace, absolute);
-  if (relative.startsWith('..') || path.isAbsolute(relative)) return undefined;
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return undefined;
   return relative.split(path.sep).join('/');
 }
 

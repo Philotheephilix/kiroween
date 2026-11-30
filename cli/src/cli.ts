@@ -409,7 +409,7 @@ async function runScan(args: CliArgs, io: CliIo): Promise<number> {
 function checkSealTarget(file: string, root: string): void {
   const modules = realPath(path.join(realPath(root), 'node_modules'));
   const relative = path.relative(modules, path.join(realPath(path.dirname(file)), path.basename(file)));
-  if (relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))) {
+  if (relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))) {
     throw new GateError(`refusing to write the seal inside ${modules}, the tree it vouches for; pass --out with a path outside node_modules`);
   }
 }
@@ -417,7 +417,7 @@ function checkSealTarget(file: string, root: string): void {
 /** A path as the user would type it: relative when inside cwd, else absolute. */
 function shownPath(cwd: string, file: string): string {
   const relative = path.relative(cwd, file);
-  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative) ? relative : path.resolve(file);
+  return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative) ? relative : path.resolve(file);
 }
 
 /** Quotes a word for a POSIX shell when it needs it. */
