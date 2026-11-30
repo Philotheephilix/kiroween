@@ -240,7 +240,7 @@ export function nextStep(result: ScanResult, o: { agent?: boolean } = {}): strin
     const condemnedBy = (organ: string): boolean => monsters.some((p) => p.organs.some((r) => r.organ === organ && r.findings.some((f) => f.severity === 'critical')));
     const crew = monsters.some((p) => p.organs.some((r) => r.organ !== 'advisories' && r.organ !== 'seal' && r.findings.some((f) => f.severity === 'critical')));
     if (condemnedBy('advisories')) {
-      return `A known malicious release is installed. Remove it (or the dependency that pulls it in), reinstall, and rotate every secret this machine could reach.${crew || condemnedBy('seal') ? ' Other bodies were also altered after publication: reinstall with `npm ci`.' : ''}`;
+      return `A known malicious release is installed. Remove it (or the dependency that pulls it in), reinstall, and rotate every secret this machine could reach.${crew ? ' Other bodies were also altered after publication: reinstall with `npm ci`.' : condemnedBy('seal') ? ' node_modules also changed since the seal: reinstall with `npm ci`.' : ''}`;
     }
     if (!crew && condemnedBy('seal')) return 'node_modules changed since the seal was made. Reinstall with `npm ci` and find out how it got there; reseal only after a trusted install.';
     return NEXT_STEP.MONSTER;
