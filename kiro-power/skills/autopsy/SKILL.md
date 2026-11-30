@@ -97,10 +97,10 @@ Run online, or warm the npm cache with `npm ci`, and retry. Git, file and link d
 
 ## Honest limits
 
-- A package that is malicious **as published** (typosquat, hijacked maintainer) matches its own hash and comes back ALIVE. Dependency Guard catches tampering **after** publication, not upstream evil.
+- A package that is malicious **as published** (typosquat, hijacked maintainer) matches its own hash and comes back ALIVE. Dependency Guard catches tampering **after** publication, not upstream evil. Run `depguard scan --advisories` to also catch a release that an OSV malware advisory names (it sends names and versions to api.osv.dev).
 - A scan triggered by `postinstall` is a convenience: a malicious package can run before it. CI (the GitHub Action) is the trustworthy gate, with `npm ci --ignore-scripts` before it and `npm rebuild` after it: once an install script has run on a machine, no later step there can be fully trusted.
 - npm only (lockfile v2/v3, hoisted or linked layout). A project laid out by pnpm, yarn or bun is refused (`isError`, exit `2`), never misjudged.
-- Not verified: dot entries of `node_modules` other than `.bin` and `.store` (`.cache`, generated `node_modules/.prisma`), Windows `.bin` cmd-shims, file modes (only content is compared), and packages Node resolves from outside the project's `node_modules` (parent directories, the NODE_PATH variable).
+- Not verified: dot entries of `node_modules` other than `.bin` and `.store` (`.cache`, generated `node_modules/.prisma`), Windows `.bin` cmd-shims, file modes (only content is compared, unless the scan runs `--against` a seal), and packages Node resolves from outside the project's `node_modules` (parent directories, the NODE_PATH variable).
 - Offline, a body missing from the npm cache is UNKNOWN, including a package that drifted to a version the cache does not hold. Registries that need a login are not supported: their bodies are UNKNOWN.
 - The provenance organ verifies the registry signature, the provenance subject and the DSSE signature. It does not check the Fulcio certificate chain or Rekor inclusion. `npm audit signatures` does.
 - Native builds legitimately grow files. These are recorded as `FILE_GROWN`, an info finding: it never condemns, and the CLI shows it with `--verbose` (add `--all` on projects with more than 40 packages). `autopsy_package` always shows it.

@@ -174,6 +174,19 @@ function unknownTable(unknown: readonly PatientResult[]): string[] {
   return lines;
 }
 
+/** One line per consultant the scan called in (seal, advisories), then a blank line. */
+function consultLines(result: ScanResult): string[] {
+  const lines: string[] = [];
+  if (result.seal) {
+    const day = /^\d{4}-\d{2}-\d{2}/.exec(result.seal.sealedAt)?.[0] ?? result.seal.sealedAt;
+    lines.push(`⚱ Held to the seal ${code(path.basename(result.seal.file))} of ${cell(day)} (${result.seal.packages} bodies, ${code(result.seal.digest)})${result.seal.lockfileChanged ? '; the lockfile changed since' : ''}.`);
+  }
+  if (result.advisories) {
+    lines.push(`⚑ Looked up ${result.advisories.checked} releases in the OSV malware advisories: ${result.advisories.malicious} known malicious.`);
+  }
+  return lines.flatMap((line) => [line, '']);
+}
+
 /** Markdown for $GITHUB_STEP_SUMMARY: counts, every MONSTER in detail, then the UNKNOWN bodies in one table. */
 export function githubStepSummary(result: ScanResult, opts: GithubOptions = {}): string {
   const s = result.summary;
@@ -188,6 +201,7 @@ export function githubStepSummary(result: ScanResult, opts: GithubOptions = {}):
     '|---:|---:|---:|',
     `| ${s.monster} | ${s.unknown} | ${s.alive} |`,
     '',
+    ...consultLines(result),
     `**${nextStep(result)}**`,
     '',
   ];

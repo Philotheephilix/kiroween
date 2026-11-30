@@ -90,6 +90,19 @@ export function lineDiffExcerpt(before: string, after: string, maxLines?: number
 | `BUNDLE_FORGED` | graph-drift | critical | `inBundle` without integrity, but no package above bundles it (or the bundler's tarball lacks it); examined as a registry package |
 | `ORGAN_ERROR` | any | warn | Unexpected exception inside an organ; it abstains |
 
+### Consultant findings
+
+Consultants are examiners called in on request, after the crew (`.kiro/specs/post-mortem`). They vote exactly like an organ, but a scan without them is unchanged.
+
+| Code | Consultant | Severity | Meaning |
+|---|---|---|---|
+| `SEAL_INTACT` | seal | info | Installed files, links and executable bits match the seal |
+| `SEAL_BROKEN` | seal | critical | A file changed, appeared or disappeared (or a link was retargeted) since the seal |
+| `SEAL_MODE_CHANGED` | seal | warn | Only executable bits changed since the seal |
+| `SEAL_STALE` | seal | warn | The seal records another version at this install path; not comparable |
+| `SEAL_UNSEALED` | seal | warn | Installed after the seal was made |
+| `KNOWN_MALWARE` | advisories | critical | An OSV malware advisory (MAL-*) names this exact name@version |
+
 ## Organ algorithms
 
 ### byte-diff

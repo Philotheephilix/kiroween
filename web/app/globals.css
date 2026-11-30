@@ -1275,6 +1275,62 @@ html:not(.js) .term-controls {
   }
 }
 
+/* ───────────────────────────── post-mortem ───────────────────────────── */
+
+.consults {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  max-width: 1080px;
+  margin: 40px auto 0;
+  padding: 0;
+  list-style: none;
+  text-align: left;
+}
+
+@media (max-width: 899px) {
+  .consults {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 560px;
+  }
+}
+
+.consult .organ-tile {
+  background: rgb(176 230 188 / 0.08);
+  border: 1px solid var(--line);
+}
+
+.organ .consult-command {
+  margin: 0 0 10px;
+}
+
+.consult-command code {
+  font: 400 0.8125rem/1.4 var(--mono);
+  color: var(--forest-200);
+}
+
+.organ-example .consult-upload {
+  color: var(--cream-300);
+  background: transparent;
+  border-color: var(--line);
+}
+
+@media (max-width: 599px) {
+  .consults .organ p {
+    grid-column: 1 / -1;
+  }
+
+  .consults .organ .consult-command {
+    margin-top: 12px;
+    margin-bottom: 0;
+  }
+
+  .consults .organ .organ-example {
+    margin-top: 14px;
+    padding-top: 0;
+  }
+}
+
 /* ───────────────────────────── limits ───────────────────────────── */
 
 .limits {

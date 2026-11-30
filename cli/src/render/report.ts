@@ -235,7 +235,16 @@ export function formatTail(result: ScanResult, o: ReportOptions): string {
  * be read from disk is UNKNOWN for another reason.
  */
 export function nextStep(result: ScanResult, o: { agent?: boolean } = {}): string {
-  if (result.verdict === 'MONSTER') return NEXT_STEP.MONSTER;
+  if (result.verdict === 'MONSTER') {
+    const monsters = result.patients.filter((p) => p.verdict === 'MONSTER');
+    const condemnedBy = (organ: string): boolean => monsters.some((p) => p.organs.some((r) => r.organ === organ && r.findings.some((f) => f.severity === 'critical')));
+    const crew = monsters.some((p) => p.organs.some((r) => r.organ !== 'advisories' && r.organ !== 'seal' && r.findings.some((f) => f.severity === 'critical')));
+    if (condemnedBy('advisories')) {
+      return `A known malicious release is installed. Remove it (or the dependency that pulls it in), reinstall, and rotate every secret this machine could reach.${crew || condemnedBy('seal') ? ' Other bodies were also altered after publication: reinstall with `npm ci`.' : ''}`;
+    }
+    if (!crew && condemnedBy('seal')) return 'node_modules changed since the seal was made. Reinstall with `npm ci` and find out how it got there; reseal only after a trusted install.';
+    return NEXT_STEP.MONSTER;
+  }
   const unknown = result.patients.filter((p) => p.verdict === 'UNKNOWN');
   const reanimation = unknown.every((p) => p.reanimationError !== undefined);
   if (result.summary.examined === 0) return 'Nothing to examine: no installed package matches the ledger.';
@@ -255,15 +264,34 @@ export function nextStep(result: ScanResult, o: { agent?: boolean } = {}): strin
   return NEXT_STEP.ALIVE;
 }
 
+/** One dim line per consultant the scan called in (`--against`, `--advisories`). */
+export function formatConsults(result: ScanResult, o: ReportOptions): string[] {
+  const { style } = o;
+  const lines: string[] = [];
+  if (result.seal) {
+    const seal = result.seal;
+    const day = /^\d{4}-\d{2}-\d{2}/.exec(seal.sealedAt)?.[0] ?? seal.sealedAt;
+    const stale = seal.lockfileChanged ? style.yellow(' · lockfile changed since') : '';
+    lines.push(`${style.dim(`⚱ seal ${clean(path.basename(seal.file))} of ${clean(day)} · ${plural(seal.packages, 'body', 'bodies')} · ${seal.digest.slice(0, 19)}…`)}${stale}`);
+  }
+  if (result.advisories) {
+    const a = result.advisories;
+    const found = a.malicious > 0 ? style.red(`${a.malicious} known malicious`) : '0 known malicious';
+    lines.push(`${style.dim(`⚑ advisories OSV · ${plural(a.checked, 'release')} looked up ·`)} ${found}`);
+  }
+  return lines;
+}
+
 /** Req 2.5: the rule, the verdict line and the next step. */
 export function formatVerdict(result: ScanResult, o: ReportOptions): string {
   const { style } = o;
   const s = result.summary;
   const counts = `${s.monster} monster · ${s.alive} alive · ${s.unknown} unknown · ${s.examined} examined in ${plainSeconds(s.durationMs)}`;
   const line = `${style.bold('VERDICT')} ${verdictLabel(headline(result), style, false)} · ${counts}`;
-  if (o.agent) return [line, nextStep(result, o)].join('\n');
+  const consults = formatConsults(result, o);
+  if (o.agent) return [line, ...consults, nextStep(result, o)].join('\n');
   const rule = '─'.repeat(o.width === undefined ? RULE_WIDTH : Math.max(1, Math.min(RULE_WIDTH, o.width - 1)));
-  return [style.dim(rule), line, nextStep(result, o)].join('\n');
+  return [style.dim(rule), line, ...consults, nextStep(result, o)].join('\n');
 }
 
 /** Header, patients (blocks, then one-liners), tail and verdict, separated by blank lines. Plain text unless `o.style` says otherwise. */

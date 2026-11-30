@@ -1,6 +1,6 @@
 /** Small line icons, drawn for this site. All are decorative (aria-hidden). */
 import type { ReactNode } from 'react';
-import type { Organ } from '../content.ts';
+import type { ConsultKind, Organ } from '../content.ts';
 
 /** The mark: a 5×5 patch of the hero's dot matrix with a tick picked out in its brightest green. */
 const TICK = new Set(['0,2', '1,3', '2,2', '3,1', '4,0']);
@@ -70,6 +70,35 @@ export function OrganIcon({ organ }: { organ: Organ }) {
   return (
     <svg className="organ-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
       {ORGAN_PATHS[organ]}
+    </svg>
+  );
+}
+
+const CONSULT_PATHS: Record<ConsultKind, ReactNode> = {
+  // A wax seal pressed on a lid.
+  seal: (
+    <>
+      <path d="M4 7.5h16M6 7.5v11.5a1.5 1.5 0 0 0 1.5 1.5h9a1.5 1.5 0 0 0 1.5-1.5V7.5M9 4h6" />
+      <circle cx="12" cy="13.5" r="3.2" />
+      <path d="M12 12v3" />
+    </>
+  ),
+  // A warning flag on a pole.
+  advisories: <path d="M6 21V4M6 4.5h10.5l-2.2 3.7 2.2 3.8H6M10.6 6.6v1.9M10.6 10.2v.1" />,
+  // A report sheet with a pin on one line.
+  sarif: (
+    <>
+      <path d="M7 3.5h7l4 4V20a.5.5 0 0 1-.5.5h-10.5A.5.5 0 0 1 6.5 20V4a.5.5 0 0 1 .5-.5ZM14 3.5V7.5h4" />
+      <path d="M9 11h6M9 14.5h2.5M9 18h5" />
+      <circle cx="15" cy="14.5" r="1.2" />
+    </>
+  ),
+};
+
+export function ConsultIcon({ kind }: { kind: ConsultKind }) {
+  return (
+    <svg className="organ-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      {CONSULT_PATHS[kind]}
     </svg>
   );
 }

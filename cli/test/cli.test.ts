@@ -73,7 +73,7 @@ const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
 describe('parseCli', () => {
   it('defaults to a scan of "."', () => {
-    expect(parseCli([])).toEqual({ command: 'scan', dir: '.', offline: false, strict: false, json: false, all: false, verbose: false, only: [] });
+    expect(parseCli([])).toEqual({ command: 'scan', dir: '.', offline: false, strict: false, json: false, all: false, verbose: false, only: [], advisories: false });
   });
 
   it('accepts `scan [dir]`, a bare dir, and every flag', () => {
@@ -93,6 +93,7 @@ describe('parseCli', () => {
       registry: 'https://r.example/',
       cache: 'c',
       color: false,
+      advisories: false,
     });
     expect(parseCli(['--color']).color).toBe(true);
   });

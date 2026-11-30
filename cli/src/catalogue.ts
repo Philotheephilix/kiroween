@@ -1,4 +1,4 @@
-import type { OrganId, Severity } from './types.js';
+import type { ExaminerId, Severity } from './types.js';
 
 /**
  * The finding catalogue as data: every stable finding code, which organ emits
@@ -8,7 +8,7 @@ import type { OrganId, Severity } from './types.js';
  */
 export interface CatalogueEntry {
   /** The organ that emits the code; `any` for codes every organ may emit. */
-  organ: OrganId | 'any';
+  organ: ExaminerId | 'any';
   /** Default severity. A few codes are downgraded in documented cases (see `remedy`). */
   severity: Severity;
   meaning: string;
@@ -303,6 +303,45 @@ const ENTRIES = {
     severity: 'critical',
     meaning: 'The lockfile marks a package inBundle without an integrity, but no package above it bundles it (or the bundler\'s verified tarball does not contain it). npm only writes inBundle for packages shipped inside a parent\'s tarball; the flag hides the package from verification. It is examined as an ordinary registry package instead.',
     remedy: `Treat the lockfile change as hostile: restore package-lock.json from a trusted commit and review who changed it. ${REINSTALL}`,
+  },
+  SEAL_INTACT: {
+    organ: 'seal',
+    severity: 'info',
+    meaning: 'Every file, link and executable bit of the installed package matches the seal recorded after a trusted install (`depguard seal`).',
+    remedy: 'Nothing to do. A seal adds evidence against a body, never for one: an UNKNOWN body stays UNKNOWN.',
+  },
+  SEAL_BROKEN: {
+    organ: 'seal',
+    severity: 'critical',
+    meaning:
+      'The installed package no longer matches the seal: a file was changed, added or removed, or a link was retargeted, since the trusted install the seal recorded. Catches tampering even where no published body exists (git dependencies, private registries, an offline cache miss).',
+    remedy: `Read the listed paths. If nobody reinstalled on purpose, treat the machine as compromised. ${REINSTALL} Reseal (\`depguard seal\`) only after a trusted install.`,
+  },
+  SEAL_MODE_CHANGED: {
+    organ: 'seal',
+    severity: 'warn',
+    meaning: 'Only executable bits changed since the seal: the bytes are the same, but a file became (or stopped being) executable.',
+    remedy: 'Usually a tool that chmods bins. Check the listed files; an executable bit on a file that was data is suspicious.',
+  },
+  SEAL_STALE: {
+    organ: 'seal',
+    severity: 'warn',
+    meaning: 'The seal records another version of the package at this install path, so it cannot be compared (the dependency was upgraded or downgraded since the seal).',
+    remedy: 'Expected after a dependency update. Reseal (`depguard seal`) once the new install is trusted.',
+  },
+  SEAL_UNSEALED: {
+    organ: 'seal',
+    severity: 'warn',
+    meaning: 'The seal holds no package at this install path: it was installed after the seal was made.',
+    remedy: 'Expected after adding a dependency. Reseal (`depguard seal`) once the new install is trusted.',
+  },
+  KNOWN_MALWARE: {
+    organ: 'advisories',
+    severity: 'critical',
+    meaning:
+      'The OSV database lists this exact name@version as a malicious release (a MAL-* advisory, from the OpenSSF malicious-packages feed and others). It was evil as published, so it matches its own hash: only an advisory can name it.',
+    remedy:
+      'Remove the package now: delete it from package.json and the lockfile, reinstall with `npm ci`, and rotate every secret the machine could reach (npm, cloud and CI tokens, SSH keys). Read the advisory for what the release did.',
   },
   ORGAN_ERROR: {
     organ: 'any',

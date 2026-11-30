@@ -46,12 +46,18 @@ Something was stitched into node_modules after publication. Reinstall with `npm 
 | Flag | Meaning |
 |---|---|
 | `scan [dir]` | The autopsy (the default command). `dir` holds `package-lock.json` or `npm-shrinkwrap.json`, or is that lockfile itself. Default: `.`. From a subdirectory, the nearest parent with a lockfile is scanned, as npm would, and stderr says which one. A path that does not exist, or a file that is not a lockfile, is an error (exit 2) |
+| `seal [dir]` | Scan, then record the trusted install in a seal (see [The seal](#the-seal)). Refused when a body is a MONSTER |
 | `mcp` | Serve the autopsy as MCP tools over stdio (see below) |
 | `--offline` | Use the npm cache only and never touch the network. The provenance organ abstains, and bodies missing from the cache are UNKNOWN |
 | `--strict` | Exit 3 when any body is UNKNOWN |
 | `--only <name>` | Examine only this package, at every install path. Repeatable, or comma-separated. Names only, no `@version`. A name that matches no installed package is an error (exit 2), with a "did you mean" hint |
 | `--json` | Print one `ScanResult` JSON document on stdout and nothing else |
 | `--report <file>` | Also write that `ScanResult` JSON document to `<file>`, whatever is printed |
+| `--sarif <file>` | Also write SARIF 2.1.0 to `<file>`, for GitHub code scanning (see [SARIF](#sarif)) |
+| `--against <seal>` | Also hold `node_modules` to a seal made by `depguard seal` |
+| `--seal-digest <sri>` | Refuse the seal unless its digest is exactly this (as `depguard seal` prints it). Needs `--against` |
+| `--advisories` | Also look every registry release up in OSV's malware advisories (see [Advisories](#advisories)). Sends names and versions to api.osv.dev; not with `--offline` |
+| `--out <file>` | Where `depguard seal` writes the seal (default `depguard.seal.json` in the project). Never inside `node_modules` |
 | `--all` | List every ALIVE body (by default they are listed only when 40 or fewer were examined) |
 | `--verbose` | Also show the info findings (signatures verified, published install scripts, files grown by native builds) of the bodies that are listed. Beyond 40 examined, unscarred ALIVE bodies are listed only with `--all`, so use `--verbose --all` to see every info finding |
 | `--concurrency <n>` | Packages examined at once (default 8) |
@@ -85,6 +91,30 @@ A pipe that closes early (`depguard --json | head`) ends the run quietly with th
 One critical finding from any organ makes a MONSTER. A body that cannot be rebuilt is UNKNOWN, and is never shown as a pass: with some UNKNOWN bodies the verdict reads `? UNVERIFIED` (exit 0, or 3 with `--strict`), and a scan that verified nothing is UNKNOWN (exit 3). Differences with a known, benign cause never condemn. Patch-package patches (`PATCHED`) and esbuild's binary hard-link (`TRANSPLANT`) are scars (warn). Files grown by native builds (`FILE_GROWN`) and npm's shebang fix (`NPM_BIN_SHEBANG_FIXED`) are info, listed only with `--verbose`.
 
 Every finding has a stable code. The catalogue, with meaning and remedy for each code, is in the [autopsy-crew design](https://github.com/Philotheephilix/kiroween/blob/main/.kiro/specs/autopsy-crew/design.md#finding-catalogue) and in [`src/catalogue.ts`](https://github.com/Philotheephilix/kiroween/blob/main/cli/src/catalogue.ts). The MCP tool `explain_finding` answers from it. Census codes (graph-drift, critical) cover what lies in `node_modules` besides packages: `LOOSE_FILE`, `UNLISTED_DIRECTORY`, `BIN_LINK_HIJACKED`, `LINK_RETARGETED`, `PACKAGE_DIR_SYMLINK` and `SHADOW_MODULE`. Lockfile flags forged to hide a package from verification are `BUNDLE_FORGED` (`inBundle`), `LINK_FORGED` (`link: true`) and `INTEGRITY_AMBIGUOUS` (a decoy hash); byte-diff adds `FILE_REPLACED_BY_SPECIAL` for a published file turned into a FIFO, socket or device.
+
+## The seal
+
+`depguard seal` scans as `depguard scan` does, then writes `depguard.seal.json`: for every examined body, its name, version, a sha512 over its file listing, and each file's short hash, executable bit, link target or special type. A MONSTER refuses the seal (exit 1); under `--strict` so does an UNKNOWN body (exit 3). Otherwise UNKNOWN bodies (git, `file:`, vendored tarballs, an offline cache miss) are sealed as found, and the CLI says how many. The seal carries a sha512 digest of its own canonical JSON; the CLI prints it with the command that pins it.
+
+`depguard scan --against depguard.seal.json --seal-digest sha512-…` adds a fifth examiner, `seal`:
+
+| Code | Severity | When |
+|---|---|---|
+| `SEAL_BROKEN` | critical | Files changed, added or removed since the seal (up to 10 are listed) |
+| `SEAL_MODE_CHANGED` | warn | Only executable bits changed |
+| `SEAL_STALE` | warn | The seal records another name or version at that install path |
+| `SEAL_UNSEALED` | warn | The seal does not record that install path |
+| `SEAL_INTACT` | info | The body matches the seal |
+
+A matching seal never acquits: a body the crew could not verify stays UNKNOWN. A seal edited by hand no longer matches its digest, and a pinned digest that differs is refused, both with exit 2 before anything is examined.
+
+## Advisories
+
+`--advisories` looks every registry package of the lockfile up in [OSV](https://osv.dev) (`POST /v1/querybatch`, 1000 a request), sending its name and version and nothing else. A malware advisory (an id that starts with `MAL-`, from the OpenSSF malicious-packages feed and the databases that alias it) naming the release, or the name@version its `package.json` claims, is `KNOWN_MALWARE` (critical), with the advisory's summary and link as evidence. Other advisories (CVEs) are not findings. Git, `file:` and linked bodies abstain. If OSV cannot be reached after two retries, the scan exits 2 rather than passing. `DEPGUARD_OSV_URL` points the lookup at a mirror.
+
+## SARIF
+
+`--sarif <file>` writes one SARIF 2.1.0 document, whatever else is printed. Every finding code is a rule (level and `security-severity` by severity, meaning and remedy as help), every critical or warn finding is a result, and every UNKNOWN body is a `note`. A result points at the package's line in the lockfile, with the file in `node_modules` as a related location, relative to `$GITHUB_WORKSPACE` (or the working directory). Fingerprints are stable from run to run, and each project in a repository gets its own `automationDetails.id`.
 
 ## JSON output
 
@@ -131,7 +161,7 @@ Every finding has a stable code. The catalogue, with meaning and remedy for each
 }
 ```
 
-The example above is abridged. A patient that could not be rebuilt carries `reanimationError: { reason, message }` instead of `bodySource`. `absent` lists lockfile entries with nothing on disk (`reason`: `optional`, `dev`, `peer` or `missing`); they never change the verdict, but a lockfile with nothing installed at all is refused (exit 2). `verdict` is `UNKNOWN` under `--strict` when any body is, and always when not a single body could be verified; otherwise check `summary.unknown` before calling an `ALIVE` verdict a full pass.
+The example above is abridged. With `--against`, the result also carries `seal` (`file`, `digest`, `sealedAt`, `packages`, `lockfileChanged`); with `--advisories`, `advisories` (`source`, `checked`, `malicious`). A patient that could not be rebuilt carries `reanimationError: { reason, message }` instead of `bodySource`. `absent` lists lockfile entries with nothing on disk (`reason`: `optional`, `dev`, `peer` or `missing`); they never change the verdict, but a lockfile with nothing installed at all is refused (exit 2). `verdict` is `UNKNOWN` under `--strict` when any body is, and always when not a single body could be verified; otherwise check `summary.unknown` before calling an `ALIVE` verdict a full pass.
 
 Patients are sorted MONSTER first, then UNKNOWN, then ALIVE, then by install path. Apart from `durationMs`, the same disk, lockfile and sources always give the same result.
 
@@ -159,7 +189,9 @@ When `GITHUB_ACTIONS=true`, the CLI writes an `::error` annotation for every cri
 
 In Actions mode the report is printed between `::stop-commands::<random token>` and `::<token>::`, and untrusted text never starts a line with `::` or contains `##[`, so a package or lockfile name cannot forge a workflow command; only the CLI's own annotations follow. The step summary escapes control characters, markdown and HTML in everything it quotes. The action runs node without `NODE_OPTIONS`, `NODE_PATH` or preload libraries an earlier step may have exported through `$GITHUB_ENV`.
 
-Its outputs: `verdict` (`ALIVE`, `UNVERIFIED`, `UNKNOWN`, `MONSTER`, or `ERROR` when the scan did not run), `monster`, `alive` and `unknown` (counts), and `report`, the path of the JSON report in `$RUNNER_TEMP`.
+Its other inputs are `sarif: true` (writes `$RUNNER_TEMP/dependency-guard.sarif`; upload it with `github/codeql-action/upload-sarif`), `against` and `seal-digest`, and `advisories: true`.
+
+Its outputs: `verdict` (`ALIVE`, `UNVERIFIED`, `UNKNOWN`, `MONSTER`, or `ERROR` when the scan did not run), `monster`, `alive` and `unknown` (counts), `report`, the path of the JSON report in `$RUNNER_TEMP`, and `sarif`, the path of the SARIF file when `sarif: true`.
 
 ## MCP server
 
@@ -198,15 +230,15 @@ if (result.verdict !== 'ALIVE') process.exitCode = 1;
 
 ## Limits
 
-- A package that is malicious **as published** (typosquat, hijacked maintainer) matches its own hash. Dependency Guard catches post-publication tampering, not upstream evil.
+- A package that is malicious **as published** (typosquat, hijacked maintainer) matches its own hash. The crew catches post-publication tampering, not upstream evil; `--advisories` catches such a release once an OSV malware advisory names it.
 - A scan from a `postinstall` script is a convenience: a malicious package can run first. CI is the trustworthy gate, and only when nothing ran before it: install with `npm ci --ignore-scripts`, scan, then `npm rebuild`. Once an install script has run on a runner (or a laptop), no later step there can be fully trusted: it may have changed the environment every later step inherits. The action scrubs `NODE_OPTIONS`, `NODE_PATH` and preload libraries, but it cannot undo everything. Dependency Guard refuses to run from the `node_modules` it examines, so it cannot be a dependency of the project it scans.
 - npm only (lockfile v2/v3), hoisted or linked (`node_modules/.store`) layout. A pnpm, yarn or bun project (its lockfile and no `package-lock.json`), or a `node_modules` laid out by pnpm, yarn berry or bun, is refused with exit 2.
 - Dot entries of `node_modules` other than `.bin` and `.store` (`.cache`, `.vite`, generated `node_modules/.prisma`, which Node can still require) are not verified. `.bin` entries are checked on POSIX only: Windows cmd-shims are not.
 - Only the project's own `node_modules` tree is examined. Packages Node would resolve from outside it (a parent directory's `node_modules`, `NODE_PATH`, global folders) are out of scope.
-- Files are compared by content (sha512 and size); file modes, such as the executable bit, are not checked.
+- The crew compares files by content (sha512 and size), not by mode. A seal records the executable bit, so `--against` catches a mode change since the seal.
 - With `--offline`, a body missing from the npm cache is UNKNOWN, including a package that drifted from the lockfile to a version the cache does not hold. Registries that need authentication are not supported: their bodies are UNKNOWN.
 - The provenance organ checks the registry signature, the SLSA subject digest and the DSSE signature. It does not check the Fulcio certificate chain or Rekor inclusion. `npm audit signatures` does.
-- It reads and never writes: not `node_modules`, not the npm cache, not the lockfile.
+- It never writes to `node_modules`, the npm cache or the lockfile. It writes only the files you name (`--report`, `--sarif`) and, for `depguard seal`, the seal.
 
 ## License
 

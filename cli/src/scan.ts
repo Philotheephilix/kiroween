@@ -13,6 +13,7 @@ import type {
   AbsentPackage,
   Body,
   ExamContext,
+  Examiner,
   Ledger,
   LedgerEntry,
   OrganReport,
@@ -258,6 +259,8 @@ interface Lab {
   reads: Map<string, Promise<Patient>>;
   /** name@version → the ledger entry pinning it with an integrity (built on first use). */
   identities?: Map<string, LedgerEntry>;
+  /** Examiners called in after the crew (ScanOptions.consultants). */
+  consultants?: readonly Examiner[];
 }
 
 /** Reads a package's disk state once; strays take the identity their package.json claims. */
@@ -425,7 +428,7 @@ async function examine(lab: Lab, patient: Patient, planned: readonly string[], e
     if (own.claimFailure) ctx.claimFailure = own.claimFailure;
 
     const organs: OrganReport[] = [];
-    for (const organ of CREW) {
+    for (const organ of [...CREW, ...(lab.consultants ?? [])]) {
       const report = await organ.examine(ctx);
       organs.push(report);
       emit({ type: 'organ-done', id: patient.id, report });
@@ -527,6 +530,7 @@ export async function scan(opts: ScanOptions): Promise<ScanResult> {
     links: plan.links,
     targets: new Map(),
     reads: new Map(),
+    ...(opts.consultants && opts.consultants.length > 0 ? { consultants: opts.consultants } : {}),
     store: new BodyStore(async (key) => {
       const target = lab.targets.get(key) as ReanimateTarget;
       try {

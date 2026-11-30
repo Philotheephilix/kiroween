@@ -2,6 +2,7 @@ import demoRun from './demo-run.json';
 import { SiteHeader } from './components/SiteHeader.tsx';
 import type { DemoLine } from './replay.ts';
 import { loadCatalogue, loadRelease } from './release.ts';
+import { Consults } from './sections/Consults.tsx';
 import { Crew } from './sections/Crew.tsx';
 import { Demo } from './sections/Demo.tsx';
 import { Footer } from './sections/Footer.tsx';
@@ -35,6 +36,7 @@ export default function Page() {
         <Demo lines={demo} />
         <Steps />
         <Crew catalogue={catalogue} />
+        <Consults />
         <Limits />
         <Install release={release} />
         <Kiro />

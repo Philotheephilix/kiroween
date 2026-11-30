@@ -15,10 +15,11 @@ Dependency Guard rebuilds every installed package from its published sources (th
 | **Problem** | Your lockfile verifies the download. Nothing verifies what is on your disk now. |
 | **What it does** | Rebuilds each installed npm package from its verified published tarball and compares it with `node_modules`: four examiners vote ALIVE, MONSTER or UNKNOWN; a MONSTER exits 1. |
 | **Try it** | `npm i -g dependency-guard@0.1.0`, then `depguard scan` in a project with a `package-lock.json` (never `npx` from inside the project: [why](#install)), or the [tamper demo](#30-second-demo) from a clone. |
-| **Runs in** | A terminal, CI (a GitHub Action), any MCP client, and Kiro (MCP settings and a Kiro power). |
+| **Runs in** | A terminal, CI (a GitHub Action, with SARIF for code scanning), any MCP client, and Kiro (MCP settings and a Kiro power). |
+| **Beyond the crew** | `depguard seal` records a trusted install and `--against` holds `node_modules` to it (git and `file:` bodies, file modes); `--advisories` looks every release up in OSV's malware advisories; `--sarif` writes alerts for GitHub code scanning ([more](#seal-sarif-and-advisories)). |
 | **Frankenstein fit** | It stitches dead sources into a true body, and the tool is itself stitched from parts never meant to meet ([below](#why-it-is-a-frankenstein)). |
-| **Built with Kiro** | Five specs (EARS requirements, designs with numbered correctness properties, tasks), steering, hooks, custom agents, MCP settings and a power ([how](#how-kiro-is-used)). |
-| **Limits** | Catches tampering *after* publication, not packages that were malicious as published. npm lockfiles only ([all limits](#honest-limits)). |
+| **Built with Kiro** | Six specs (EARS requirements, designs with numbered correctness properties, tasks), steering, hooks, custom agents, MCP settings and a power ([how](#how-kiro-is-used)). |
+| **Limits** | Catches tampering *after* publication. A release malicious as published is caught only when an OSV malware advisory names it (`--advisories`). npm lockfiles only ([all limits](#honest-limits)). |
 
 ## Why it is a Frankenstein
 
@@ -105,9 +106,36 @@ depguard scan [dir]       # autopsy of dir (default: .)
   --only <name>           # examine one package (repeatable)
   --json                  # one ScanResult JSON document on stdout
   --all --verbose         # list every ALIVE body; show info findings
+  --sarif <file>          # also write SARIF 2.1.0 for GitHub code scanning
+  --against <seal>        # also hold node_modules to a seal (see below)
+  --seal-digest <sri>     #   and refuse a seal whose digest is not this one
+  --advisories            # also look releases up in OSV's malware advisories
+depguard seal [dir]       # scan, then record the trusted install in depguard.seal.json
+  --out <file>            # write the seal somewhere else
 ```
 
 Exit codes: `0` no MONSTER (`? UNVERIFIED` when some bodies are UNKNOWN) · `1` MONSTER · `2` error · `3` UNKNOWN (under `--strict`, or when nothing could be verified). More in [`cli/README.md`](cli/README.md).
+
+## Seal, SARIF and advisories
+
+Three opt-in additions. The four organs and their vote are unchanged: the seal and the advisories run after them as *consultants* and vote the same way (one critical finding makes a MONSTER). A consultant never acquits: a body the crew could not verify stays UNKNOWN.
+
+**The seal** records a trusted install, file by file, so a later scan can hold `node_modules` to it. It covers what the crew cannot compare with a published body (git, `file:` and vendored tarballs) and what it does not compare at all (the executable bit).
+
+```sh
+depguard seal                      # refuses a MONSTER; prints the digest to pin
+⚱  Sealed 3 bodies into depguard.seal.json
+   digest sha512-mBs1…Kw==
+   later: depguard scan --against depguard.seal.json --seal-digest sha512-mBs1…Kw==
+
+depguard scan --against depguard.seal.json --seal-digest sha512-mBs1…Kw==
+```
+
+A changed file is `SEAL_BROKEN` (critical, with the changed, added and removed files), a mode change alone is `SEAL_MODE_CHANGED`, and a body the seal does not know is `SEAL_UNSEALED` or `SEAL_STALE` (warn). A seal edited by hand no longer matches its digest and is refused (exit 2). Commit the seal and pin its digest in CI, so that whoever can rewrite `node_modules` and the seal in one checkout still cannot pass.
+
+**Advisories.** `--advisories` sends the name and version of every registry package (nothing else) to [OSV](https://osv.dev), in batches, and condemns a release that a malware advisory (`MAL-…`) names with `KNOWN_MALWARE`. That is the one case the crew cannot see: a release malicious as published matches its own hash, signature and provenance. Ordinary CVEs are not findings: that is `npm audit`'s job. If OSV cannot be reached, the scan fails (exit 2) rather than passing silently. `DEPGUARD_OSV_URL` points it at a mirror.
+
+**SARIF.** `--sarif <file>` writes one SARIF 2.1.0 document: a rule per finding code, a result per critical or warn finding and per UNKNOWN body. Each alert lands on the package's line in `package-lock.json` (the one piece of the evidence that is in the repository), with the file in `node_modules` as a related location.
 
 ## CI: GitHub Action
 
@@ -124,6 +152,22 @@ Exit codes: `0` no MONSTER (`? UNVERIFIED` when some bodies are UNKNOWN) · `1` 
     # offline: true  # npm cache only
     # args: --only lodash
 - run: npm rebuild                 # install scripts, only once the gate has passed
+```
+
+With code scanning, a pinned seal and advisories:
+
+```yaml
+- uses: Philotheephilix/kiroween@v0.1.0
+  id: autopsy
+  with:
+    sarif: true                      # writes $RUNNER_TEMP/dependency-guard.sarif
+    against: depguard.seal.json      # a committed seal
+    seal-digest: sha512-mBs1…Kw==    # the digest depguard seal printed
+    advisories: true                 # OSV malware advisories (sends names and versions)
+- if: always() && steps.autopsy.outputs.sarif != ''
+  uses: github/codeql-action/upload-sarif@v4   # needs permissions: security-events: write
+  with:
+    sarif_file: ${{ steps.autopsy.outputs.sarif }}
 ```
 
 The action builds the CLI from its own source, fails the job on a MONSTER, writes `::error` annotations for critical findings and adds an autopsy table to the job summary. Inputs reach the script through `env`, never through `${{ }}` interpolation, and node runs without `NODE_OPTIONS`, `NODE_PATH` or preload libraries that an earlier step may have exported. Install with `--ignore-scripts` before the gate: once an install script has run on a runner, no later step on that runner can be fully trusted, this one included.
@@ -150,6 +194,8 @@ Every finding has a stable code, an organ and a severity. One `critical` finding
 | `script-sniffer` | `INSTALL_SCRIPT_ADDED`, `INSTALL_SCRIPT_CHANGED` (both warn for `prepare` scripts), `IMPLICIT_INSTALL_SCRIPT` | `INSTALL_SCRIPT_REMOVED`, `SUSPICIOUS_CAPABILITY`, `MANIFEST_UNREADABLE` | `INSTALL_SCRIPT_PUBLISHED` |
 | `provenance` | `SIGNATURE_INVALID`, `LEDGER_FORGED`, `PROVENANCE_MISMATCH`, `PROVENANCE_SIGNATURE_INVALID` | `SIGNATURE_UNKNOWN_KEY`, `SIGNATURE_KEY_EXPIRED`, `VERSION_UNPUBLISHED`, `ATTESTATION_UNAVAILABLE`, `REGISTRY_UNREACHABLE` | `SIGNATURE_VERIFIED`, `UNSIGNED`, `PROVENANCE_VERIFIED` |
 | `graph-drift` | `IDENTITY_SWAP`, `INTEGRITY_AMBIGUOUS`, `BUNDLE_FORGED`, `LINK_FORGED`, `LOOSE_FILE`, `UNLISTED_DIRECTORY`, `BIN_LINK_HIJACKED`, `LINK_RETARGETED`, `PACKAGE_DIR_SYMLINK`, `SHADOW_MODULE` | `STRAY_PACKAGE`, `VERSION_DRIFT`, `NO_INTEGRITY_RECORDED`, `INSECURE_RESOLVED` | `NON_REGISTRY_SOURCE` |
+| `seal` (`--against`) | `SEAL_BROKEN` | `SEAL_MODE_CHANGED`, `SEAL_STALE`, `SEAL_UNSEALED` | `SEAL_INTACT` |
+| `advisories` (`--advisories`) | `KNOWN_MALWARE` | | |
 | any organ | | `ORGAN_ERROR` (the organ abstains) | |
 
 Besides comparing each package with its true body, graph-drift takes a census of every `node_modules` folder, at every depth, so nothing Node can `require()` goes unexamined, and it unmasks lockfile flags forged to hide a package from verification:
@@ -168,13 +214,13 @@ Besides comparing each package with its true body, graph-drift takes a census of
 
 ## Honest limits
 
-- **Malicious as published.** A typosquat or a hijacked maintainer's release matches its own hash. Dependency Guard catches post-publication tampering, not upstream evil.
+- **Malicious as published.** A typosquat or a hijacked maintainer's release matches its own hash. The crew catches post-publication tampering, not upstream evil. `--advisories` catches such a release only once an OSV malware advisory names it.
 - **Code that runs first.** A scan triggered by `postinstall` is a convenience: a malicious package can run before it. CI is the trustworthy gate, and only when nothing ran before it: run `npm ci --ignore-scripts` before the gate and `npm rebuild` after it. Once an install script has run on a runner, no later step on that runner can be fully trusted, the gate included.
 - **npm only.** Lockfile v2/v3, with npm's hoisted or linked (`--install-strategy=linked`, `node_modules/.store`) layout. A pnpm, yarn or bun project (its lockfile and no `package-lock.json`), or a `node_modules` laid out by pnpm, yarn berry or bun, is refused with exit 2 rather than misjudged.
 - **Dot entries.** Dot entries of `node_modules` other than `.bin` and `.store` (`.package-lock.json`, `.cache`, `.vite`, generated `node_modules/.prisma`) are not verified, though Node can still `require('.prisma/client')`.
 - **Windows shims.** `.bin` entries are checked on POSIX only: the cmd-shims npm writes on Windows are not verified.
 - **Only the project's `node_modules`.** Packages Node would resolve from outside it (a parent directory's `node_modules`, `NODE_PATH`, global folders) are out of scope.
-- **Bytes, not modes.** Files are compared by content (sha512 and size). File modes, such as the executable bit, are not checked.
+- **Bytes, not modes.** The crew compares files by content (sha512 and size), not by mode. A seal records the executable bit, so `--against` catches a mode change since the seal.
 - **Offline is not a guess.** With `--offline`, a body missing from the npm cache is UNKNOWN. That includes a package whose installed version drifted from the lockfile to a version the cache does not hold.
 - **Registries that need a login** are not supported: their bodies are UNKNOWN.
 - **Part of the provenance chain.** The provenance organ checks the registry signature, the SLSA subject digest and the DSSE signature. It does not check the Fulcio certificate chain or Rekor inclusion. `npm audit signatures` does.
@@ -186,7 +232,7 @@ Besides comparing each package with its true body, graph-drift takes a census of
 .kiro/               specs, steering, hooks, custom agents, MCP settings
 cli/                 the npm package dependency-guard (binary: depguard)
   src/               types; engine (sri, tarball, lockfile, disk, census, cache, registry, reanimate, patches);
-                     crew/ (the four organs), catalogue, verdict, scan, gate, render/, mcp, cli, index (API)
+                     crew/ (the four organs), consult/ (seal, advisories), catalogue, verdict, scan, gate, render/, mcp, cli, index (API)
   test/              unit tests; test/crew/ per organ, test/properties/ the property-based tests
   scripts/demo.sh    the live tamper demo
 web/                 landing site and downloads (Next.js static export)
@@ -210,11 +256,11 @@ The runtime has exactly one dependency (`diff`). SRI, tar parsing, npm-cache loo
 
 ## How Kiro is used
 
-Built spec-first: the five specs and the steering were committed before the engine, crew and CLI code (`1977b76` "Spec the autopsy crew before any code" holds them with only the package scaffolding and shared types; the code commits follow; see `git log`). The code was written by an AI coding agent working from these specs. The hooks, custom agents and MCP settings were added later, together with the CLI (`4258e62`). Everything below is in the repository; open the folder in Kiro and it reads `.kiro/` from there.
+Built spec-first: the first five specs and the steering were committed before the engine, crew and CLI code (`1977b76` "Spec the autopsy crew before any code" holds them with only the package scaffolding and shared types; the code commits follow; see `git log`). The code was written by an AI coding agent working from these specs. The hooks, custom agents and MCP settings were added later, together with the CLI (`4258e62`). The sixth spec, `post-mortem` (SARIF, seal, advisories), came with those features. Everything below is in the repository; open the folder in Kiro and it reads `.kiro/` from there.
 
 | Artifact | What it is | How to use it |
 |---|---|---|
-| **5 specs** in [`.kiro/specs/`](.kiro/specs) | `reanimation-engine`, `autopsy-crew`, `cli-and-ci`, `mcp-server`, `landing-site`. Each is `requirements.md` (user stories with EARS criteria: *WHEN … THE engine SHALL …*) → `design.md` → `tasks.md` (each task cites its requirements). Four designs define 24 numbered correctness properties, e.g. *Property 1: SRI round-trip … Validates: Requirements 2.1, 2.2*. | Read a design before changing its module; continue or re-run work from `tasks.md`. Each property-based test in [`cli/test/properties/`](cli/test/properties) names the property it checks (`// Feature: cli-and-ci, Property 1: JSON mode is pure JSON`), and [`catalogue.test.ts`](cli/test/crew/catalogue.test.ts) fails if the finding table in the autopsy-crew design and [`catalogue.ts`](cli/src/catalogue.ts) disagree. |
+| **6 specs** in [`.kiro/specs/`](.kiro/specs) | `reanimation-engine`, `autopsy-crew`, `cli-and-ci`, `mcp-server`, `landing-site`, `post-mortem`. Each is `requirements.md` (user stories with EARS criteria: *WHEN … THE engine SHALL …*) → `design.md` → `tasks.md` (each task cites its requirements). Four designs define 24 numbered correctness properties, e.g. *Property 1: SRI round-trip … Validates: Requirements 2.1, 2.2*. | Read a design before changing its module; continue or re-run work from `tasks.md`. Each property-based test in [`cli/test/properties/`](cli/test/properties) names the property it checks (`// Feature: cli-and-ci, Property 1: JSON mode is pure JSON`), and [`catalogue.test.ts`](cli/test/crew/catalogue.test.ts) fails if the finding table in the autopsy-crew design and [`catalogue.ts`](cli/src/catalogue.ts) disagree. |
 | **4 steering files** in [`.kiro/steering/`](.kiro/steering) | `product.md` (vocabulary, verdict rules, honest limits), `tech.md`, `structure.md` (always included) and `crew-organs.md` (included only for files under `cli/src/crew/`, the crew's tests and `cli/src/verdict.ts`). | Nothing to do: Kiro adds them to the agent's context. Edit them when a rule changes. |
 | **3 hooks** in [`.kiro/hooks/`](.kiro/hooks) | [`cli-checks-on-save`](.kiro/hooks/cli-checks-on-save.json): typecheck and offline tests when a `.ts` file under `cli/src` or `cli/test` is saved. [`autopsy-on-lockfile-save`](.kiro/hooks/autopsy-on-lockfile-save.json): an agent prompt that runs `autopsy_project` over MCP when a lockfile is saved and lists every MONSTER and UNKNOWN with its evidence. [`spec-drift-on-stop`](.kiro/hooks/spec-drift-on-stop.json): when the agent stops after editing `cli/src`, compares task checkboxes and the finding table with the code. | Each fires on its trigger once Kiro loads `.kiro/hooks/`; set `"enabled": false` to turn one off. The lockfile hook needs the MCP server below (build the CLI first). |
 | **5 custom agents** in [`.kiro/agents/`](.kiro/agents) | [`coroner`](.kiro/agents/coroner.json): runs autopsies over MCP and explains verdicts; file writes and shell are denied. One maintainer per organ ([`byte-diff`](.kiro/agents/byte-diff.json), `script-sniffer`, `provenance`, `graph-drift`): each may write only its organ source and its tests, and runs those tests at session start. Prompts are in [`prompts/`](.kiro/agents/prompts). | Start a Kiro session with one of them: ask the coroner whether `node_modules` in a path was tampered with, or ask an organ's maintainer to change what that organ flags. |

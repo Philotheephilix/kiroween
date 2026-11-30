@@ -2,12 +2,15 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { CATALOGUE, FINDING_CODES, severityOf } from '../../src/catalogue.js';
 import { CREW } from '../../src/crew/index.js';
-import { ORGANS } from '../../src/types.js';
+import { CONSULTS, ORGANS } from '../../src/types.js';
 
-const crewDir = new URL('../../src/crew/', import.meta.url);
-const sources = readdirSync(crewDir)
-  .filter((f) => f.endsWith('.ts'))
-  .map((f) => ({ file: f, text: readFileSync(new URL(f, crewDir), 'utf8') }));
+/** The crew's sources, and the consultants' (seal, advisories). */
+const sources = ['../../src/crew/', '../../src/consult/'].flatMap((dir) => {
+  const url = new URL(dir, import.meta.url);
+  return readdirSync(url)
+    .filter((f) => f.endsWith('.ts'))
+    .map((f) => ({ file: f, text: readFileSync(new URL(f, url), 'utf8') }));
+});
 
 /** Every code passed to finding(organ, 'CODE', …) in the crew sources. */
 function emittedCodes(): Map<string, string[]> {
@@ -63,7 +66,7 @@ describe('finding catalogue', () => {
       const entry = CATALOGUE[code];
       expect(entry?.meaning.length, code).toBeGreaterThan(20);
       expect(entry?.remedy.length, code).toBeGreaterThan(10);
-      expect(entry?.organ === 'any' || ORGANS.includes(entry?.organ as never), code).toBe(true);
+      expect(entry?.organ === 'any' || ORGANS.includes(entry?.organ as never) || CONSULTS.includes(entry?.organ as never), code).toBe(true);
       expect(severityOf(code)).toBe(entry?.severity);
     }
   });
