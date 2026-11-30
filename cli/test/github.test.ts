@@ -119,6 +119,11 @@ describe('githubStepSummary', () => {
     expect(githubStepSummary(result([]))).toMatch(/^## ⚰ Dependency Guard: ✓ ALIVE\n/);
   });
 
+  it('says how many packages the advisories lookup skipped', () => {
+    const md = githubStepSummary({ ...result([]), advisories: { source: 'osv', checked: 160, malicious: 0, notLookedUp: 40 } });
+    expect(md).toContain('⚑ Looked up 160 releases in the OSV malware advisories: 0 known malicious. 40 not from the public registry, not looked up.');
+  });
+
   it('keeps hostile text from breaking tables or fences', () => {
     const hostile: PatientResult = {
       ...monster,

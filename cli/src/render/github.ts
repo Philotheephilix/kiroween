@@ -182,7 +182,8 @@ function consultLines(result: ScanResult): string[] {
     lines.push(`⚱ Held to the seal ${code(path.basename(result.seal.file))} of ${cell(day)} (${result.seal.packages} bodies, ${code(result.seal.digest)})${result.seal.lockfileChanged ? '; the lockfile changed since' : ''}.`);
   }
   if (result.advisories) {
-    lines.push(`⚑ Looked up ${result.advisories.checked} releases in the OSV malware advisories: ${result.advisories.malicious} known malicious.`);
+    const skipped = result.advisories.notLookedUp ? ` ${result.advisories.notLookedUp} not from the public registry, not looked up.` : '';
+    lines.push(`⚑ Looked up ${result.advisories.checked} releases in the OSV malware advisories: ${result.advisories.malicious} known malicious.${skipped}`);
   }
   return lines.flatMap((line) => [line, '']);
 }

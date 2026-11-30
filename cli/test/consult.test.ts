@@ -184,6 +184,24 @@ describe('depguard seal and --against', () => {
     expect(broken[0]?.detail).toBe('~ index.js');
   });
 
+  it('keeps an upgrade of a registry body stale when its published body only could not be fetched (offline)', async () => {
+    await sealProject();
+    await add('beta', '2.1.0', { cached: false });
+    await writeLock();
+    const { result } = await jsonScan([...OFFLINE, '--against', SEAL]);
+    expect(findings(result, 'node_modules/beta', 'seal').map((f) => [f.code, f.severity])).toEqual([['SEAL_STALE', 'warn']]);
+    expect(result.patients.find((p) => p.id === 'node_modules/beta')?.verdict).toBe('UNKNOWN');
+  });
+
+  it('prints no JSON verdict when the seal then fails to be written', async () => {
+    await mkdir(path.join(root, 'taken'));
+    const run = await depguard(['seal', ...OFFLINE, '--out', 'taken', '--json']);
+    expect(run.code).toBe(2);
+    expect(run.out).toBe('');
+    const ok = await depguard(['seal', ...OFFLINE, '--json']);
+    expect((JSON.parse(ok.out) as ScanResult).verdict).toBe('ALIVE');
+  });
+
   it('writes no report when the seal cannot be written, and leaves no stale one behind', async () => {
     await mkdir(path.join(root, 'taken'));
     await writeFile(path.join(root, 'report.json'), '{"verdict":"ALIVE"}\n');
@@ -193,12 +211,15 @@ describe('depguard seal and --against', () => {
     expect(existsSync(path.join(root, 'report.json'))).toBe(false);
   });
 
-  it.skipIf(process.platform === 'win32')('writes through a symlink in place, as the user named it', async () => {
+  it.skipIf(process.platform === 'win32')('replaces a symlink rather than writing through it, so a seal never lands where the link points', async () => {
     await writeFile(path.join(work, 'target.json'), 'old\n');
-    await symlink(path.join(work, 'target.json'), path.join(work, 'link.json'));
+    await symlink(path.join(work, 'target.json'), path.join(root, 'depguard.seal.json'));
+    await sealProject();
+    expect(lstatSync(path.join(root, 'depguard.seal.json')).isFile()).toBe(true);
+    expect(readFileSync(path.join(work, 'target.json'), 'utf8')).toBe('old\n');
+    await symlink(path.join(work, 'dangling.json'), path.join(work, 'link.json'));
     writeAtomic(path.join(work, 'link.json'), 'new\n');
-    expect(lstatSync(path.join(work, 'link.json')).isSymbolicLink()).toBe(true);
-    expect(readFileSync(path.join(work, 'target.json'), 'utf8')).toBe('new\n');
+    expect(existsSync(path.join(work, 'dangling.json'))).toBe(false);
     expect(() => writeAtomic(path.join(work, 'nowhere', 'x.json'), '1')).toThrow(/the folder .*nowhere does not exist/);
   });
 
@@ -385,6 +406,10 @@ describe('--advisories', () => {
     expect(refused.code).toBe(2);
     expect(refused.err).toMatch(/--advisories looked nothing up: .*DEPGUARD_ADVISORY_REGISTRIES/);
     expect(osv.batches).toEqual([]);
+    // A report from an earlier run does not survive the refusal.
+    await writeFile(path.join(root, 'report.json'), '{"verdict":"ALIVE"}\n');
+    expect((await depguard(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories', '--report', 'report.json'], { fetch: osv.fetch, env: { DEPGUARD_OSV_URL: 'https://osv.test' } })).code).toBe(2);
+    expect(existsSync(path.join(root, 'report.json'))).toBe(false);
 
     const mirrored = await jsonScan(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: osv.fetch, env: { DEPGUARD_OSV_URL: 'https://osv.test', DEPGUARD_ADVISORY_REGISTRIES: 'npm.internal.example' } });
     expect(mirrored.result.advisories).toMatchObject({ checked: 1 });
@@ -402,7 +427,27 @@ describe('--advisories', () => {
     expect(text.out).toMatch(/1 not from the public registry, not looked up/);
   });
 
-  it('refuses an OSV answer that is not JSON, without a network hint', async () => {
+  it('looks up a stray by the identity it claims, and condemns a known malicious one', async () => {
+    await add('alpha', '1.0.0');
+    await add('evil', '6.6.6');
+    delete lock['node_modules/evil'];
+    await writeLock();
+    const osv = fakeOsv({ 'evil@6.6.6': ['MAL-2026-0666'] });
+    const { code, result } = await jsonScan(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: osv.fetch, env: { DEPGUARD_OSV_URL: 'https://osv.test' } });
+    expect(code).toBe(1);
+    expect(findings(result, 'node_modules/evil', 'advisories').map((f) => f.code)).toEqual(['KNOWN_MALWARE']);
+    expect(result.advisories?.notLookedUp).toBeUndefined();
+  }, 15_000);
+
+  it('retries an answer that is not JSON (a passing proxy page), then succeeds', async () => {
+    let calls = 0;
+    const osv = fakeOsv({});
+    const flaky = (async (input: string | URL | Request, init?: RequestInit) => (++calls === 1 ? new Response('<html>wait</html>', { status: 200 }) : osv.fetch(input, init))) as typeof fetch;
+    await createAdvisoryClient({ url: 'https://osv.test', fetch: flaky }).prefetch([['a', '1.0.0']]);
+    expect(osv.batches).toEqual([1]);
+  }, 15_000);
+
+  it('refuses an OSV answer that is never JSON, without a network hint', async () => {
     const html = (async () => new Response('<html>proxy login</html>', { status: 200 })) as typeof fetch;
     vi.stubEnv('HTTPS_PROXY', 'http://proxy.test:3128');
     try {
@@ -435,6 +480,14 @@ describe('--advisories', () => {
     const mirror = publicRegistryHosts({ DEPGUARD_ADVISORY_REGISTRIES: ' npm.internal.example , ' });
     expect(publicLedgerPaths(ledger, mirror).has('node_modules/priv/node_modules/hidden')).toBe(true);
     expect(isPublicRegistry('https://npm.internal.example/a.tgz', mirror)).toBe(true);
+    const ported = publicRegistryHosts({ DEPGUARD_ADVISORY_REGISTRIES: 'nexus.example:8443' });
+    expect(isPublicRegistry('https://nexus.example:8443/repository/npm-proxy/a/-/a-1.0.0.tgz', ported)).toBe(true);
+    expect(isPublicRegistry('https://nexus.example/repository/npm-proxy/a/-/a-1.0.0.tgz', ported)).toBe(false);
+    const prefix = publicRegistryHosts({ DEPGUARD_ADVISORY_REGISTRIES: 'HTTPS://Nexus.example/repository/npm-proxy' });
+    expect(isPublicRegistry('https://nexus.example/repository/npm-proxy/a/-/a-1.0.0.tgz', prefix)).toBe(true);
+    expect(isPublicRegistry('https://nexus.example/repository/npm-proxy-private/a.tgz', prefix)).toBe(false);
+    expect(isPublicRegistry('https://nexus.example/repository/npm-private/secret/-/secret-1.0.0.tgz', prefix)).toBe(false);
+    expect(isPublicRegistry('https://registry.npmjs.org/a/-/a-1.0.0.tgz', prefix)).toBe(true);
   });
 
   it('never sends the name of a package from a private registry', async () => {

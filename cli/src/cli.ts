@@ -392,6 +392,8 @@ async function prepareConsults(args: CliArgs, io: CliIo, dir: string, cwd: strin
 
 async function runScan(args: CliArgs, io: CliIo): Promise<number> {
   const cwd = io.cwd ?? process.cwd();
+  // A report left by an earlier run must not outlive any failure of this one (see writeReport).
+  if (args.report !== undefined) removeRegularFile(path.resolve(cwd, args.report));
   const style = createStyle(args.color ?? colorEnabled(io.stdout, undefined, io.env));
   const report: ReportOptions = { style, all: args.all, verbose: args.verbose };
   const located = (io.locate ?? locateProject)(path.resolve(cwd, args.dir));
@@ -425,7 +427,10 @@ async function runScan(args: CliArgs, io: CliIo): Promise<number> {
   let result: ScanResult;
   try {
     result = await examine(args, io, options, report, live, run, cwd, consults.decorate);
-    if (recorder && sealFile !== undefined) sealIt(result, recorder.snapshots, sealFile, args, io, report);
+    if (recorder && sealFile !== undefined) {
+      sealIt(result, recorder.snapshots, sealFile, args, io, report);
+      if (args.json) io.stdout.write(`${safeJson(result)}\n`);
+    }
     writeReport(result, args, cwd);
   } finally {
     if (github) io.stdout.write(`::${token}::\n`);
@@ -543,8 +548,6 @@ async function examine(
   if (refusal !== undefined) throw new GateError(refusal);
   const result = decorate(gateResult(scanned));
 
-  // A report left by an earlier run must not outlive a failure of this one (see writeReport).
-  if (args.report !== undefined) removeRegularFile(path.resolve(cwd, args.report));
   if (args.sarif !== undefined) {
     const file = path.resolve(cwd, args.sarif);
     let lockfileText: string | undefined;
@@ -562,7 +565,8 @@ async function examine(
     }
   }
   if (args.json) {
-    io.stdout.write(`${safeJson(result)}\n`);
+    // `depguard seal --json` prints once the seal is written: a verdict on stdout must not precede a failed seal.
+    if (args.command !== 'seal') io.stdout.write(`${safeJson(result)}\n`);
   } else if (live && result.patients.length > 0) {
     const tail = formatTail(result, report);
     io.stdout.write(`${tail === '' ? '' : `${tail}\n\n`}${formatVerdict(result, report)}\n`);
