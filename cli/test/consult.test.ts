@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cachePathFor } from '../src/cache.js';
 import { main, parseCli, UsageError } from '../src/cli.js';
 import type { CliIo } from '../src/cli.js';
-import { AdvisoryError, createAdvisoryClient, isMalwareId, isPublicRegistry, publicLedgerPaths, publicRegistryHosts } from '../src/consult/advisories.js';
+import { AdvisoryError, createAdvisoryClient, isMalwareId, isPublicRegistry, publicLedgerPaths, publicRegistryHosts, unnamedPorts } from '../src/consult/advisories.js';
 import { canonicalJson, compareWithSeal, isDescriptorPath, readSeal, sealDigest, sealPackage, SEAL_FORMAT, writeAtomic } from '../src/consult/seal.js';
 import type { Snapshot } from '../src/consult/seal.js';
 import type { SealFile } from '../src/consult/seal.js';
@@ -230,14 +230,15 @@ describe('depguard seal and --against', () => {
       const inode = statSync(out).ino;
       writeSync(fd, 'the human report\n');
       writeAtomic(`/dev/fd/${fd}`, '{"ok":true}\n');
+      writeAtomic(`/proc/thread-self/fd/${fd}`, 'thread\n');
       writeSync(fd, 'more output\n');
-      expect(readFileSync(out, 'utf8')).toBe('the human report\n{"ok":true}\nmore output\n');
+      expect(readFileSync(out, 'utf8')).toBe('the human report\n{"ok":true}\nthread\nmore output\n');
       expect(statSync(out).ino).toBe(inode);
       expect(lstatSync(`/dev/fd/${fd}`).isSymbolicLink()).toBe(true);
     } finally {
       closeSync(fd);
     }
-    expect(['/dev/stdout', '/dev/stderr', '/dev/fd/3', '/proc/self/fd/1', '/proc/42/fd/7'].every(isDescriptorPath)).toBe(true);
+    expect(['/dev/stdout', '/dev/stderr', '/dev/fd/3', '/proc/self/fd/1', '/proc/42/fd/7', '/proc/thread-self/fd/1', '/proc/42/task/43/fd/1'].every(isDescriptorPath)).toBe(true);
     expect(['/dev/shm/report.json', '/dev/null', '/proc/self/environ', '/devx/stdout'].some(isDescriptorPath)).toBe(false);
   });
 
@@ -496,6 +497,10 @@ describe('--advisories', () => {
     expect(sent.join('')).toContain('"alpha"');
     expect(sent.join('')).not.toContain('secret-helper');
     expect(sent.join('')).toContain('"evil"');
+    // Asked about the private stray alone, the gate has checked nothing and says so.
+    const only = await depguard(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories', '--only', 'secret-helper'], { fetch: spy, env: { DEPGUARD_OSV_URL: 'https://osv.test' } });
+    expect(only.code).toBe(2);
+    expect(only.err).toMatch(/looked nothing up/);
   }, 15_000);
 
   it('retries an answer that is not JSON (a passing proxy page), then succeeds', async () => {
@@ -549,6 +554,9 @@ describe('--advisories', () => {
     expect(isPublicRegistry('https://nexus.example/repository/npm-proxy-private/a.tgz', prefix)).toBe(false);
     expect(isPublicRegistry('https://nexus.example/repository/npm-private/secret/-/secret-1.0.0.tgz', prefix)).toBe(false);
     expect(isPublicRegistry('https://registry.npmjs.org/a/-/a-1.0.0.tgz', prefix)).toBe(true);
+    const onPort: Ledger = { ...ledger, entries: [entry('node_modules/p', { resolved: 'https://npm.internal.example:8443/p/-/p-1.0.0.tgz' })] };
+    expect(unnamedPorts(onPort, mirror)).toEqual(['npm.internal.example:8443']);
+    expect(unnamedPorts(onPort, publicRegistryHosts({ DEPGUARD_ADVISORY_REGISTRIES: 'npm.internal.example:8443' }))).toEqual([]);
   });
 
   it('never sends the name of a package from a private registry', async () => {

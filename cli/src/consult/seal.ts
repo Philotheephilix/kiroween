@@ -1,4 +1,4 @@
-import { existsSync, fstatSync, lstatSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { ancestorIds, defineExaminer, finding, printable, trueBodyOf } from '../crew/shared.js';
 import { GateError } from '../gate.js';
@@ -181,9 +181,9 @@ export function writeAtomic(file: string, text: string): void {
   if (isDescriptorPath(file)) {
     // Written to this process's own descriptor, at its offset: reopening it would truncate a redirected file
     // (`> out.json`, after the human report) or write where later output then overwrites it.
-    // A pipe or a terminal is reopened (blocking), as before: Node keeps its own end of a pipe non-blocking.
+    // A socket cannot be reopened at all, so the descriptor is always written itself when it is ours.
     const fd = ownDescriptor(file);
-    if (fd !== undefined && fstatSync(fd).isFile()) writeFileSync(fd, text);
+    if (fd !== undefined) writeToDescriptor(fd, text);
     else writeFileSync(file, text, { flag: 'a' });
     return;
   }
@@ -205,18 +205,41 @@ export function writeAtomic(file: string, text: string): void {
   }
 }
 
-/** /dev/stdout, /dev/fd/N, /proc/self/fd/N: links to whatever a descriptor is, a regular file too when output is redirected. */
+const PROC_FD = /^\/proc\/(?:self|thread-self|(\d+))(?:\/task\/\d+)?\/fd\/(\d+)$/;
+
+/** /dev/stdout, /dev/fd/N, /proc/self/fd/N (and thread-self, task/T): links to whatever a descriptor is, a regular file too when output is redirected. */
 export function isDescriptorPath(file: string): boolean {
-  return process.platform !== 'win32' && /^\/(?:dev\/(?:stdout|stderr|fd\/\d+)|proc\/(?:self|\d+)\/fd\/\d+)$/.test(path.resolve(file));
+  if (process.platform === 'win32') return false;
+  const resolved = path.resolve(file);
+  return /^\/dev\/(?:stdout|stderr|fd\/\d+)$/.test(resolved) || PROC_FD.test(resolved);
 }
 
 function ownDescriptor(file: string): number | undefined {
   const resolved = path.resolve(file);
   if (resolved === '/dev/stdout') return 1;
   if (resolved === '/dev/stderr') return 2;
-  const match = /^\/(?:dev\/fd|proc\/(?:self|(\d+))\/fd)\/(\d+)$/.exec(resolved);
-  if (!match || (match[1] !== undefined && Number(match[1]) !== process.pid)) return undefined;
-  return Number(match[2]);
+  const dev = /^\/dev\/fd\/(\d+)$/.exec(resolved);
+  if (dev) return Number(dev[1]);
+  const proc = PROC_FD.exec(resolved);
+  if (!proc || (proc[1] !== undefined && Number(proc[1]) !== process.pid)) return undefined;
+  return Number(proc[2]);
+}
+
+/** Writes all of `text` at the descriptor's own offset, waiting out EAGAIN: Node keeps its end of a pipe or socket non-blocking. */
+function writeToDescriptor(fd: number, text: string): void {
+  const bytes = Buffer.from(text);
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  let waited = 0;
+  for (let at = 0; at < bytes.length; ) {
+    try {
+      at += writeSync(fd, bytes, at, bytes.length - at);
+      waited = 0;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EAGAIN' || waited >= 60_000) throw error;
+      Atomics.wait(pause, 0, 0, 10);
+      waited += 10;
+    }
+  }
 }
 
 function isDeviceOrPipe(file: string): boolean {
@@ -453,21 +476,40 @@ export function sealExaminer(seal: SealFile): Examiner {
 }
 
 /**
- * True when the lockfile itself says no published body exists: a git or file: source, or a link; for a
- * bundled package, the same of the package that bundles it; for a stray, which no lockfile describes, a
- * registry that has no such version. Never a fetch that merely failed.
+ * True when no published body exists for this version, as opposed to one that merely could not be fetched
+ * (offline, a network failure, a private registry depguard does not sign in to):
+ * - the lockfile names a git or file: source, or a link;
+ * - the registry that was asked is the one the lockfile names (or none is named) and has no such version;
+ * - for a bundled package, the same of the package whose tarball carries it, or that package is one of the
+ *   project's own folders (a workspace), or no package carries it at all.
  */
 function hasNoPublishedBody(ctx: ExamContext): boolean {
-  const unpublished = (entry: LedgerEntry | undefined): boolean => entry !== undefined && (entry.link === true || (entry.resolved !== undefined && !/^https?:\/\//i.test(entry.resolved)));
   const { patient } = ctx;
+  const ownSource = (entry: LedgerEntry): boolean => entry.link === true || (entry.resolved !== undefined && !/^https?:\/\//i.test(entry.resolved));
   if (!patient.ledger) return ctx.reanimationError?.reason === 'NOT_FOUND';
-  if (!patient.ledger.inBundle || patient.ledger.integrity) return unpublished(patient.ledger);
+  if (!patient.ledger.inBundle || patient.ledger.integrity) {
+    return ownSource(patient.ledger) || (ctx.reanimationError?.reason === 'NOT_FOUND' && askedItsOwnRegistry(patient.ledger, ctx.registry?.registryUrl));
+  }
+  if (!ctx.patientAt) return false;
   // The nearest package above it that is not itself bundled is the one whose tarball carries it.
   for (const ancestor of ancestorIds(patient.id).reverse()) {
-    const holder = ctx.patientAt?.(ancestor)?.ledger;
-    if (holder && (!holder.inBundle || holder.integrity)) return unpublished(holder);
+    if (!ancestor.startsWith('node_modules/') && !ancestor.includes('/node_modules/')) return true;
+    const holder = ctx.patientAt(ancestor)?.ledger;
+    if (holder && (!holder.inBundle || holder.integrity)) return ownSource(holder);
   }
-  return false;
+  return true;
+}
+
+/** Whether a 404 from the configured registry speaks for this entry: it names no URL, registry.npmjs.org (which depguard maps to the configured registry), or the configured registry itself. */
+function askedItsOwnRegistry(entry: LedgerEntry, registryUrl: string | undefined): boolean {
+  if (entry.resolved === undefined) return true;
+  if (/^https?:\/\/registry\.npmjs\.org\//i.test(entry.resolved)) return true;
+  if (registryUrl === undefined) return false;
+  try {
+    return new URL(entry.resolved).origin === new URL(registryUrl).origin;
+  } catch {
+    return false;
+  }
 }
 
 /**
