@@ -98,7 +98,7 @@ function cut(text: string): string {
 
 /**
  * Every catalogue code as a rule at its catalogue severity, plus one variant rule
- * (`CODE/warn`) for each code an organ reported at a lower severity: GitHub takes an
+ * (`CODE/warn`) for each code an organ reported at another severity: GitHub takes an
  * alert's security severity from its rule, so a scar must not borrow a MONSTER's 9.5.
  */
 function rules(variants: ReadonlyMap<string, Severity>): unknown[] {
@@ -153,9 +153,9 @@ export function toSarif(result: ScanResult, opts: SarifOptions = {}): unknown {
     const who = visible(`${r.name}${r.version === '' ? '' : `@${r.version}`}`);
     const where = visible(f.file === undefined ? r.id : `${r.id}/${f.file}`);
     const text = cut(`${f.severity === 'critical' ? 'MONSTER' : 'Scar'} ${who} (${where}): ${visible(f.message)}${f.detail ? `\n${f.detail.split('\n').slice(0, 12).map(visible).join('\n')}` : ''}`);
-    const downgraded = CATALOGUE[f.code] !== undefined && CATALOGUE[f.code]?.severity !== f.severity;
-    const ruleId = downgraded ? `${f.code}/${f.severity}` : f.code;
-    if (downgraded) variants.set(ruleId, f.severity);
+    const overridden = CATALOGUE[f.code] !== undefined && CATALOGUE[f.code]?.severity !== f.severity;
+    const ruleId = overridden ? `${f.code}/${f.severity}` : f.code;
+    if (overridden) variants.set(ruleId, f.severity);
     const out: Record<string, unknown> = {
       ruleId,
       level: LEVEL[f.severity],

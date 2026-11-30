@@ -127,13 +127,16 @@ export function createAdvisoryClient(opts: AdvisoryClientOptions = {}): Advisory
         try {
           return JSON.parse(text) as unknown;
         } catch {
-          throw new AdvisoryError(`${url} answered with something that is not JSON`);
+          // A proxy's HTML page or a cut answer may be passing: retried like a busy server.
+          last = new AdvisoryError(`${url} answered with something that is not JSON`);
+          continue;
         }
       } catch (error) {
         if (error instanceof AdvisoryError) throw error;
         last = error;
       }
     }
+    if (last instanceof AdvisoryError) throw last;
     const reason = last instanceof Error ? (last.cause instanceof Error ? last.cause.message : last.message) : String(last);
     throw new AdvisoryError(`could not reach the OSV advisory database at ${root}: ${reason}${isNetworkError(last) ? proxyHint() : ''}`);
   };
@@ -214,21 +217,50 @@ export function createAdvisoryClient(opts: AdvisoryClientOptions = {}): Advisory
  */
 const PUBLIC_REGISTRIES = ['registry.npmjs.org', 'registry.yarnpkg.com'];
 
-/** The public registries, plus the mirrors of it that DEPGUARD_ADVISORY_REGISTRIES names (comma-separated hosts). */
+/** `scheme://host[:port]/path/`, lowercased up to the path, with a closing slash: the form a URL prefix is compared in. */
+function prefixForm(url: URL): string {
+  return `${url.protocol}//${url.host}${url.pathname.endsWith('/') ? url.pathname : `${url.pathname}/`}`;
+}
+
+/**
+ * The public registries, plus the mirrors of it that DEPGUARD_ADVISORY_REGISTRIES names (comma-separated).
+ * An entry is a host (`npm.example`, `nexus.example:8443`), which counts every https URL on it, or a URL
+ * prefix (`https://nexus.example/repository/npm-proxy/`), which counts only the URLs under it: on a server
+ * that also hosts private repositories, name the proxy repository's prefix, never the bare host.
+ */
 export function publicRegistryHosts(env: NodeJS.ProcessEnv = process.env): Set<string> {
-  const extra = (env['DEPGUARD_ADVISORY_REGISTRIES'] ?? '').split(',').map((h) => h.trim().toLowerCase()).filter((h) => h !== '');
+  const extra: string[] = [];
+  for (const raw of (env['DEPGUARD_ADVISORY_REGISTRIES'] ?? '').split(',')) {
+    const entry = raw.trim();
+    if (entry === '') continue;
+    if (entry.includes('://')) {
+      try {
+        const url = new URL(entry);
+        if (url.protocol === 'https:' || url.protocol === 'http:') extra.push(prefixForm(url));
+      } catch {
+        // Not a URL: matches nothing.
+      }
+    } else {
+      extra.push(entry.toLowerCase().replace(/\/+$/, ''));
+    }
+  }
   return new Set([...PUBLIC_REGISTRIES, ...extra]);
 }
 
-/** Resolved from the public npm registry (or with no resolved URL, as npm writes for it in some lockfiles). */
+/** Resolved from the public npm registry or a named mirror (or with no resolved URL, as npm writes for it in some lockfiles). */
 export function isPublicRegistry(resolved: string | undefined, hosts: ReadonlySet<string> = publicRegistryHosts()): boolean {
   if (resolved === undefined) return true;
+  let url: URL;
   try {
-    const url = new URL(resolved);
-    return url.protocol === 'https:' && hosts.has(url.hostname);
+    url = new URL(resolved);
   } catch {
     return false;
   }
+  const form = prefixForm(url);
+  for (const entry of hosts) {
+    if (entry.includes('://') ? form.startsWith(entry) : url.protocol === 'https:' && url.host === entry) return true;
+  }
+  return false;
 }
 
 /** The lockfile key of the package that holds this one in its node_modules, if any. */
@@ -295,7 +327,9 @@ export function advisoryExaminer(client: AdvisoryClient, publicPaths: ReadonlySe
   const { flagged, failures, skipped } = tally;
   return defineExaminer('advisories', 'Advisories', async ({ patient }) => {
     if (patient.anomaly) return { examined: false, summary: 'not a package; nothing to look up', findings: [] };
-    if (!patient.ledger || !publicPaths.has(patient.ledger.path)) {
+    // A stray (on disk, not in the lockfile) has no URL to judge by; it is looked up by the identity it claims,
+    // because a malicious package dropped beside the lockfile is exactly what this lookup is for.
+    if (patient.ledger && !publicPaths.has(patient.ledger.path)) {
       skipped.add(patient.id);
       return { examined: false, summary: 'not from the public npm registry; not looked up', findings: [] };
     }
