@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkCacheDir, checkLauncher, currentLauncher, emptyScanError, GateError, gateResult, levenshtein, locateProject, onlyError } from './gate.js';
 import type { Launcher, ProjectLocation } from './gate.js';
-import { advisoryExaminer, AdvisoryError, createAdvisoryClient, ledgerPairs, publicLedgerPaths, publicRegistryHosts } from './consult/advisories.js';
+import { advisoryExaminer, AdvisoryError, advisoryScope, createAdvisoryClient, emptyTally, ledgerPairs, publicRegistryHosts } from './consult/advisories.js';
 import { buildSeal, DEFAULT_SEAL_FILE, readSeal, sealExaminer, sealRecorder, sealReference, writeAtomic, writeSeal } from './consult/seal.js';
 import type { SealFile } from './consult/seal.js';
 import { assertNpmInstall, LedgerError, readLedger } from './lockfile.js';
@@ -358,19 +358,19 @@ async function prepareConsults(args: CliArgs, io: CliIo, dir: string, cwd: strin
     if (osvUrl !== undefined && osvUrl !== '' && !/^https?:\/\/\S+$/i.test(osvUrl)) throw new GateError(`DEPGUARD_OSV_URL must be an http(s) URL, got "${clean(osvUrl)}"`);
     const client = createAdvisoryClient({ ...(osvUrl ? { url: osvUrl } : {}), ...(io.fetch ? { fetch: io.fetch } : {}) });
     const ledger = readLedger(dir);
-    const publicPaths = publicLedgerPaths(ledger, publicRegistryHosts(io.env));
+    const scope = advisoryScope(ledger, publicRegistryHosts(io.env));
     // Nothing is sent for a tree the scan is about to refuse (no node_modules at all).
     if (existsSync(path.join(dir, 'node_modules'))) {
       try {
         const only = new Set(args.only);
-        await client.prefetch(ledgerPairs(ledger, publicPaths).filter(([name]) => only.size === 0 || only.has(name)));
+        await client.prefetch(ledgerPairs(ledger, scope.publicPaths).filter(([name]) => only.size === 0 || only.has(name)));
       } catch (error) {
         if (error instanceof AdvisoryError) throw new GateError(`--advisories: ${error.message}; retry, or drop --advisories`);
         throw error;
       }
     }
-    const tally = { flagged: new Set<string>(), failures: [] as string[], skipped: new Set<string>() };
-    consultants.push(advisoryExaminer(client, publicPaths, tally));
+    const tally = emptyTally();
+    consultants.push(advisoryExaminer(client, scope, tally));
     marks.push((result) => {
       // A lookup that failed mid-scan (a stray, a drifted version) must not let its release pass unchecked.
       if (tally.failures.length > 0) {
@@ -378,9 +378,9 @@ async function prepareConsults(args: CliArgs, io: CliIo, dir: string, cwd: strin
         throw new GateError(`--advisories: could not look up ${tally.failures[0]}${more}; retry, or drop --advisories`);
       }
       // A gate that was asked for must not pass having checked nothing (a lockfile that resolves through a mirror).
-      if (client.checked === 0 && tally.skipped.size > 0) {
+      if (tally.lookedUp.size === 0 && tally.skipped.size > 0) {
         throw new GateError(
-          `--advisories looked nothing up: none of the ${tally.skipped.size} installed packages resolves from the public npm registry, and names from other registries are never sent. If your registry mirrors registry.npmjs.org, name its host in DEPGUARD_ADVISORY_REGISTRIES; otherwise drop --advisories`,
+          `--advisories looked nothing up: none of the ${tally.skipped.size} installed packages of the lockfile resolves from the public npm registry, and names from other registries are never sent. If your registry mirrors registry.npmjs.org, name it in DEPGUARD_ADVISORY_REGISTRIES (its host, or on a server that also hosts private packages the proxy repository's URL prefix); otherwise drop --advisories`,
         );
       }
       const releases = new Set(result.patients.filter((p) => tally.flagged.has(p.id)).map((p) => `${p.name}@${p.version}`));
@@ -393,7 +393,7 @@ async function prepareConsults(args: CliArgs, io: CliIo, dir: string, cwd: strin
 async function runScan(args: CliArgs, io: CliIo): Promise<number> {
   const cwd = io.cwd ?? process.cwd();
   // A report left by an earlier run must not outlive any failure of this one (see writeReport).
-  if (args.report !== undefined) removeRegularFile(path.resolve(cwd, args.report));
+  if (args.report !== undefined) removeStaleReport(path.resolve(cwd, args.report));
   const style = createStyle(args.color ?? colorEnabled(io.stdout, undefined, io.env));
   const report: ReportOptions = { style, all: args.all, verbose: args.verbose };
   const located = (io.locate ?? locateProject)(path.resolve(cwd, args.dir));
@@ -427,11 +427,10 @@ async function runScan(args: CliArgs, io: CliIo): Promise<number> {
   let result: ScanResult;
   try {
     result = await examine(args, io, options, report, live, run, cwd, consults.decorate);
-    if (recorder && sealFile !== undefined) {
-      sealIt(result, recorder.snapshots, sealFile, args, io, report);
-      if (args.json) io.stdout.write(`${safeJson(result)}\n`);
-    }
+    if (recorder && sealFile !== undefined) sealIt(result, recorder.snapshots, sealFile, args, io, report);
     writeReport(result, args, cwd);
+    // The JSON verdict comes last too: stdout must not claim a verdict for a run that then failed (exit 2).
+    if (args.json) io.stdout.write(`${safeJson(result)}\n`);
   } finally {
     if (github) io.stdout.write(`::${token}::\n`);
   }
@@ -453,9 +452,11 @@ function writeReport(result: ScanResult, args: CliArgs, cwd: string): void {
   }
 }
 
-function removeRegularFile(file: string): void {
+function removeStaleReport(file: string): void {
   try {
-    if (lstatSync(file).isFile()) rmSync(file);
+    // A symlink goes too (never its target): writeAtomic replaces it anyway, and it must not keep pointing at a verdict.
+    const stat = lstatSync(file);
+    if (stat.isFile() || stat.isSymbolicLink()) rmSync(file);
   } catch {
     // Nothing there, or nothing we may remove: the write itself will say so.
   }
@@ -564,10 +565,9 @@ async function examine(
       throw new GateError(`could not write the --sarif file ${file}: ${(error as Error).message}`);
     }
   }
-  if (args.json) {
-    // `depguard seal --json` prints once the seal is written: a verdict on stdout must not precede a failed seal.
-    if (args.command !== 'seal') io.stdout.write(`${safeJson(result)}\n`);
-  } else if (live && result.patients.length > 0) {
+  // With --json, runScan prints the document once every file is written.
+  if (args.json) return result;
+  if (live && result.patients.length > 0) {
     const tail = formatTail(result, report);
     io.stdout.write(`${tail === '' ? '' : `${tail}\n\n`}${formatVerdict(result, report)}\n`);
   } else {

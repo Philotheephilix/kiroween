@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { defineExaminer, finding, printable } from '../crew/shared.js';
+import { defineExaminer, finding, printable, trueBodyOf } from '../crew/shared.js';
 import { GateError } from '../gate.js';
 import { sriOf } from '../sri.js';
 import type { Examiner, Finding, InstalledBody, Patient, ScanResult, SealReference, Verdict } from '../types.js';
@@ -173,12 +173,12 @@ export function buildSeal(result: ScanResult, snapshots: ReadonlyMap<string, Sna
 
 /**
  * Writes through a temporary file and a rename, so a reader never sees half a file; the temporary file
- * never stays behind. A path that leads to a device or a pipe (/dev/stdout, /dev/fd/3) is written in
- * place, where a rename would fail. A symlink to a file is replaced, never written through: it could
+ * never stays behind. A path under /dev or /proc (/dev/stdout, /dev/fd/3), or one that leads to a device
+ * or a pipe, is written in place, where a rename would fail or replace the descriptor's link. A symlink to a file is replaced, never written through: it could
  * point anywhere, node_modules included.
  */
 export function writeAtomic(file: string, text: string): void {
-  if (existingNonRegular(file)) {
+  if (writesInPlace(file)) {
     writeFileSync(file, text);
     return;
   }
@@ -196,7 +196,9 @@ export function writeAtomic(file: string, text: string): void {
   }
 }
 
-function existingNonRegular(file: string): boolean {
+function writesInPlace(file: string): boolean {
+  // /dev/stdout and /dev/fd/N are links to whatever the descriptor is, a regular file too when output is redirected.
+  if (process.platform !== 'win32' && /^\/(dev|proc)\//.test(path.resolve(file))) return true;
   try {
     const target = statSync(file);
     return !target.isFile() && !target.isDirectory();
@@ -362,7 +364,8 @@ function plural(n: number, noun: string): string {
 /** The consultant behind `--against`: holds every installed package to the seal. */
 export function sealExaminer(seal: SealFile): Examiner {
   const sealedOn = day(seal.sealedAt);
-  return defineExaminer('seal', 'Seal', async ({ patient, body, reanimationError }) => {
+  return defineExaminer('seal', 'Seal', async (ctx) => {
+    const { patient, reanimationError } = ctx;
     if (patient.anomaly || !patient.installed) return { examined: false, summary: 'nothing installed here to hold to the seal', findings: [] };
     const sealed = Object.hasOwn(seal.packages, patient.id) ? seal.packages[patient.id] : undefined;
     if (!sealed) {
@@ -374,11 +377,16 @@ export function sealExaminer(seal: SealFile): Examiner {
     }
     if (sealed.name !== patient.name || sealed.version !== patient.version) {
       const was = `${sealed.name}@${sealed.version}`;
-      // With no published body at all (git, file:, a link), the seal is the only check: a changed lockfile
-      // entry must not excuse changed files, or bumping its version would hide any edit. A registry body that
-      // only could not be fetched this run (offline, a network failure) is still just stale: an upgrade.
-      const unpublished = reanimationError?.reason === 'NOT_REGISTRY_SOURCE' || patient.ledger?.link === true;
-      if (!body && unpublished) {
+      // With no published body at all (git, file:, a link, a version the registry does not have), the seal is
+      // the only check: a changed lockfile entry must not excuse changed files, or bumping its version would hide
+      // any edit. A body that only could not be fetched this run (offline, a network failure) is just stale.
+      const truth = await trueBodyOf(ctx);
+      const bundled = patient.ledger?.inBundle === true && !patient.ledger.integrity;
+      const unpublished = bundled
+        ? // Bundled: its body is its bundler's; none now, and none when sealed, means none to be had.
+          truth.body === undefined && sealed.verdict === 'UNKNOWN'
+        : reanimationError?.reason === 'NOT_REGISTRY_SOURCE' || reanimationError?.reason === 'NOT_FOUND' || patient.ledger?.link === true;
+      if (!truth.body && unpublished) {
         const now = snapshotOf(patient.installed);
         const diff = compareWithSeal(sealed, now);
         const changed = diff.changed.length + diff.added.length + diff.removed.length;

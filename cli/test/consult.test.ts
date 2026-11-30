@@ -1,5 +1,5 @@
 import { chmod, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cachePathFor } from '../src/cache.js';
@@ -223,6 +223,29 @@ describe('depguard seal and --against', () => {
     expect(() => writeAtomic(path.join(work, 'nowhere', 'x.json'), '1')).toThrow(/the folder .*nowhere does not exist/);
   });
 
+  it.skipIf(process.platform !== 'linux')('writes /dev/fd/N in place when it leads to a regular file (stdout redirected to a file)', () => {
+    const out = path.join(work, 'out.json');
+    const fd = openSync(out, 'w');
+    try {
+      const inode = statSync(out).ino;
+      writeAtomic(`/dev/fd/${fd}`, '{"ok":true}\n');
+      expect(readFileSync(out, 'utf8')).toBe('{"ok":true}\n');
+      expect(statSync(out).ino).toBe(inode);
+      expect(lstatSync(`/dev/fd/${fd}`).isSymbolicLink()).toBe(true);
+    } finally {
+      closeSync(fd);
+    }
+  });
+
+  it('prints no JSON verdict, and writes no report, when the --report file cannot be written', async () => {
+    for (const argv of [['seal', ...OFFLINE], [...OFFLINE]]) {
+      const run = await depguard([...argv, '--json', '--report', 'missing/r.json']);
+      expect(run.code).toBe(2);
+      expect(run.out).toBe('');
+      expect(run.err).toMatch(/could not write the --report file .*the folder .*missing does not exist/);
+    }
+  });
+
   it('marks packages installed or upgraded after the seal, without condemning them', async () => {
     await sealProject();
     await add('gamma', '1.0.0');
@@ -406,13 +429,26 @@ describe('--advisories', () => {
     expect(refused.code).toBe(2);
     expect(refused.err).toMatch(/--advisories looked nothing up: .*DEPGUARD_ADVISORY_REGISTRIES/);
     expect(osv.batches).toEqual([]);
-    // A report from an earlier run does not survive the refusal.
+    // A report from an earlier run does not survive the refusal, nor a link to one (its target stays).
     await writeFile(path.join(root, 'report.json'), '{"verdict":"ALIVE"}\n');
-    expect((await depguard(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories', '--report', 'report.json'], { fetch: osv.fetch, env: { DEPGUARD_OSV_URL: 'https://osv.test' } })).code).toBe(2);
-    expect(existsSync(path.join(root, 'report.json'))).toBe(false);
+    await writeFile(path.join(work, 'old.json'), '{"verdict":"ALIVE"}\n');
+    await symlink(path.join(work, 'old.json'), path.join(root, 'linked.json'));
+    for (const report of ['report.json', 'linked.json']) {
+      expect((await depguard(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories', '--report', report], { fetch: osv.fetch, env: { DEPGUARD_OSV_URL: 'https://osv.test' } })).code).toBe(2);
+      expect(existsSync(path.join(root, report)) || lstatSync(path.join(root, report), { throwIfNoEntry: false }) !== undefined).toBe(false);
+    }
+    expect(existsSync(path.join(work, 'old.json'))).toBe(true);
+
+    // One stray looked up does not make a gate that checked none of the lockfile.
+    await add('drifter', '1.0.0');
+    delete lock['node_modules/drifter'];
+    await writeLock();
+    const stray = await depguard(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: osv.fetch, env: { DEPGUARD_OSV_URL: 'https://osv.test' } });
+    expect(stray.code).toBe(2);
+    expect(stray.err).toMatch(/looked nothing up/);
 
     const mirrored = await jsonScan(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: osv.fetch, env: { DEPGUARD_OSV_URL: 'https://osv.test', DEPGUARD_ADVISORY_REGISTRIES: 'npm.internal.example' } });
-    expect(mirrored.result.advisories).toMatchObject({ checked: 1 });
+    expect(mirrored.result.advisories).toMatchObject({ checked: 2 }); // billing, through the named mirror, and the stray
     expect(mirrored.result.advisories?.notLookedUp).toBeUndefined();
   });
 
@@ -437,6 +473,23 @@ describe('--advisories', () => {
     expect(code).toBe(1);
     expect(findings(result, 'node_modules/evil', 'advisories').map((f) => f.code)).toEqual(['KNOWN_MALWARE']);
     expect(result.advisories?.notLookedUp).toBeUndefined();
+  }, 15_000);
+
+  it('never sends a stray that sits in a private package\'s folder or says it came from a private registry', async () => {
+    await add('alpha', '1.0.0');
+    await add('billing', '3.1.0', { resolved: 'https://npm.internal.example/billing/-/billing-3.1.0.tgz' });
+    await writeLock();
+    await writeTree(path.join(root, 'node_modules/billing/node_modules/secret-helper'), pkgTree('secret-helper', '1.0.0'));
+    await writeTree(path.join(root, 'node_modules/ledger-less'), {
+      'package.json': `${JSON.stringify({ name: 'ledger-less', version: '2.0.0', _resolved: 'https://npm.internal.example/ledger-less/-/ledger-less-2.0.0.tgz' })}\n`,
+    });
+    const sent: string[] = [];
+    const osv = fakeOsv({});
+    const spy = (async (input: string | URL | Request, init?: RequestInit) => (sent.push(String(init?.body ?? '')), osv.fetch(input, init))) as typeof fetch;
+    await jsonScan(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: spy, env: { DEPGUARD_OSV_URL: 'https://osv.test' } });
+    expect(sent.join('')).toContain('"alpha"');
+    expect(sent.join('')).not.toContain('secret-helper');
+    expect(sent.join('')).not.toContain('ledger-less');
   }, 15_000);
 
   it('retries an answer that is not JSON (a passing proxy page), then succeeds', async () => {
@@ -480,6 +533,8 @@ describe('--advisories', () => {
     const mirror = publicRegistryHosts({ DEPGUARD_ADVISORY_REGISTRIES: ' npm.internal.example , ' });
     expect(publicLedgerPaths(ledger, mirror).has('node_modules/priv/node_modules/hidden')).toBe(true);
     expect(isPublicRegistry('https://npm.internal.example/a.tgz', mirror)).toBe(true);
+    expect(isPublicRegistry('https://npm.internal.example:8443/a.tgz', mirror)).toBe(true);
+    expect(isPublicRegistry('https://npm.example/a.tgz', publicRegistryHosts({ DEPGUARD_ADVISORY_REGISTRIES: 'npm.example:443' }))).toBe(true);
     const ported = publicRegistryHosts({ DEPGUARD_ADVISORY_REGISTRIES: 'nexus.example:8443' });
     expect(isPublicRegistry('https://nexus.example:8443/repository/npm-proxy/a/-/a-1.0.0.tgz', ported)).toBe(true);
     expect(isPublicRegistry('https://nexus.example/repository/npm-proxy/a/-/a-1.0.0.tgz', ported)).toBe(false);
