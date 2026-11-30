@@ -119,7 +119,13 @@ export function toSarif(result: ScanResult, opts: SarifOptions = {}): unknown {
   const lockfile = artifact(result.lockfile, base);
   const at = (r: PatientResult): Location => ({ physicalLocation: { artifactLocation: lockfile, region: { startLine: lockfileLine(opts.lockfileText, r.id) } } });
   const results: unknown[] = [];
+  // Two findings with the same code, package, file and organ (two MAL advisories, say) need distinct fingerprints, or code scanning merges them.
+  const seen = new Map<string, number>();
   const findingResult = (r: PatientResult, f: Finding): unknown => {
+    const parts = [f.code, r.id, f.file ?? '', f.organ];
+    const key = parts.join('\0');
+    const n = seen.get(key) ?? 0;
+    seen.set(key, n + 1);
     const who = visible(`${r.name}${r.version === '' ? '' : `@${r.version}`}`);
     const where = visible(f.file === undefined ? r.id : `${r.id}/${f.file}`);
     const text = cut(`${f.severity === 'critical' ? 'MONSTER' : 'Scar'} ${who} (${where}): ${visible(f.message)}${f.detail ? `\n${f.detail.split('\n').slice(0, 12).map(visible).join('\n')}` : ''}`);
@@ -128,7 +134,7 @@ export function toSarif(result: ScanResult, opts: SarifOptions = {}): unknown {
       level: LEVEL[f.severity],
       message: { text },
       locations: [at(r)],
-      partialFingerprints: { 'dependencyGuard/v1': fingerprint(f.code, r.id, f.file ?? '', f.organ) },
+      partialFingerprints: { 'dependencyGuard/v1': n === 0 ? fingerprint(...parts) : fingerprint(...parts, String(n)) },
       properties: { organ: f.organ, package: `${r.name}@${r.version}`, installPath: r.id, verdict: r.verdict },
     };
     if (f.file !== undefined) {

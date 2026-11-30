@@ -204,8 +204,11 @@ function isRegistrySource(p: Patient): boolean {
   return !p.ledger?.link && (resolved === undefined || /^https?:\/\//i.test(resolved));
 }
 
-/** The consultant behind `--advisories`. */
-export function advisoryExaminer(client: AdvisoryClient, flagged: Set<string> = new Set()): Examiner {
+/**
+ * The consultant behind `--advisories`. A lookup that fails is pushed to
+ * `failures` (and the examiner abstains), so the CLI can refuse the scan.
+ */
+export function advisoryExaminer(client: AdvisoryClient, flagged: Set<string> = new Set(), failures: string[] = []): Examiner {
   return defineExaminer('advisories', 'Advisories', async ({ patient }) => {
     if (patient.anomaly) return { examined: false, summary: 'not a package; nothing to look up', findings: [] };
     if (!isRegistrySource(patient)) return { examined: false, summary: 'not a registry package; no advisory can name it', findings: [] };
@@ -213,7 +216,15 @@ export function advisoryExaminer(client: AdvisoryClient, flagged: Set<string> = 
     if (pairs.length === 0) return { examined: false, summary: 'no version to look up', findings: [] };
     const findings: Finding[] = [];
     for (const [name, version] of pairs) {
-      for (const advisory of await client.malware(name, version)) {
+      let advisories: MalwareAdvisory[];
+      try {
+        advisories = await client.malware(name, version);
+      } catch (error) {
+        // Recorded for the caller, which must not pass the scan; the organ abstains (ORGAN_ERROR) meanwhile.
+        if (error instanceof AdvisoryError) failures.push(`${printable(`${name}@${version}`)}: ${error.message}`);
+        throw error;
+      }
+      for (const advisory of advisories) {
         const who = printable(`${name}@${version}`);
         const detail = [advisory.summary ? printable(advisory.summary) : undefined, `https://osv.dev/vulnerability/${advisory.id}`].filter((l): l is string => l !== undefined).join('\n');
         findings.push(finding('advisories', 'KNOWN_MALWARE', `${who} is a known malicious release (${advisory.id})`, { detail }));

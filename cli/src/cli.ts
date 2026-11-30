@@ -337,7 +337,9 @@ async function prepareConsults(args: CliArgs, io: CliIo, dir: string, cwd: strin
     marks.push((result) => ({ ...result, seal: sealReference(file, seal, result.root) }));
   }
   if (args.advisories) {
-    const client = createAdvisoryClient({ ...(io.env['DEPGUARD_OSV_URL'] ? { url: io.env['DEPGUARD_OSV_URL'] } : {}), ...(io.fetch ? { fetch: io.fetch } : {}) });
+    const osvUrl = io.env['DEPGUARD_OSV_URL'];
+    if (osvUrl !== undefined && osvUrl !== '' && !/^https?:\/\/\S+$/i.test(osvUrl)) throw new GateError(`DEPGUARD_OSV_URL must be an http(s) URL, got "${clean(osvUrl)}"`);
+    const client = createAdvisoryClient({ ...(osvUrl ? { url: osvUrl } : {}), ...(io.fetch ? { fetch: io.fetch } : {}) });
     try {
       const only = new Set(args.only);
       await client.prefetch(ledgerPairs(readLedger(dir)).filter(([name]) => only.size === 0 || only.has(name)));
@@ -346,8 +348,17 @@ async function prepareConsults(args: CliArgs, io: CliIo, dir: string, cwd: strin
       throw error;
     }
     const flagged = new Set<string>();
-    consultants.push(advisoryExaminer(client, flagged));
-    marks.push((result) => ({ ...result, advisories: { source: 'osv', checked: client.checked, malicious: result.patients.filter((p) => flagged.has(p.id)).length } }));
+    const failures: string[] = [];
+    consultants.push(advisoryExaminer(client, flagged, failures));
+    marks.push((result) => {
+      // A lookup that failed mid-scan (a stray, a drifted version) must not let its release pass unchecked.
+      if (failures.length > 0) {
+        const more = failures.length > 1 ? ` (+${failures.length - 1} more)` : '';
+        throw new GateError(`--advisories: could not look up ${failures[0]}${more}; retry, or drop --advisories`);
+      }
+      const releases = new Set(result.patients.filter((p) => flagged.has(p.id)).map((p) => `${p.name}@${p.version}`));
+      return { ...result, advisories: { source: 'osv', checked: client.checked, malicious: releases.size } };
+    });
   }
   return { consultants, decorate: (result) => marks.reduce((r, mark) => mark(r), result) };
 }
@@ -395,7 +406,7 @@ async function runScan(args: CliArgs, io: CliIo): Promise<number> {
 
 /** The seal must not live in the tree it vouches for. */
 function checkSealTarget(file: string, root: string): void {
-  const modules = path.join(realPath(root), 'node_modules');
+  const modules = realPath(path.join(realPath(root), 'node_modules'));
   const relative = path.relative(modules, path.join(realPath(path.dirname(file)), path.basename(file)));
   if (relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))) {
     throw new GateError(`refusing to write the seal inside ${modules}, the tree it vouches for; pass --out with a path outside node_modules`);
@@ -580,9 +591,11 @@ export interface GuardedProcess {
  * quietly with the verdict's code once it is known. Any other write failure
  * (a full disk) is one line and exit 2. Nothing ever prints a stack trace.
  */
-export function guardProcess(proc: GuardedProcess = process): { settle(code: number): void } {
+export function guardProcess(proc: GuardedProcess = process): { settle(code: number): void; readonly decided: boolean } {
   let settled: number | undefined;
   let readerGone = false;
+  /** Set when the guard itself ends the run with a message (a crash, a failed write). */
+  let stopped = false;
   const say = (line: string): void => {
     try {
       proc.stderr.write(`depguard: ${line}\n`);
@@ -597,11 +610,13 @@ export function guardProcess(proc: GuardedProcess = process): { settle(code: num
       if (settled !== undefined) proc.exit(settled);
       return;
     }
+    stopped = true;
     say(`cannot write to stdout: ${error.message}`);
     proc.exit(EXIT.ERROR);
   });
   proc.stderr.on('error', () => undefined);
   const crash = (error: unknown): void => {
+    stopped = true;
     say(`unexpected error: ${error instanceof Error ? error.message : String(error)}`);
     proc.exit(EXIT.ERROR);
   };
@@ -612,19 +627,20 @@ export function guardProcess(proc: GuardedProcess = process): { settle(code: num
       settled = code;
       if (readerGone) proc.exit(code);
     },
+    get decided() {
+      return settled !== undefined || stopped;
+    },
   };
 }
 
 if (isEntryPoint()) {
   const guard = guardProcess();
   // Should the event loop ever drain before main settles (a lost promise), that is an error, never a pass.
-  let finished = false;
   process.exitCode = EXIT.ERROR;
   process.on('exit', () => {
-    if (!finished) process.stderr.write('depguard: the run stopped before it finished; nothing was decided, so this is not a pass\n');
+    if (!guard.decided) process.stderr.write('depguard: the run stopped before it finished; nothing was decided, so this is not a pass\n');
   });
   void main(process.argv.slice(2)).then((code) => {
-    finished = true;
     process.exitCode = code;
     guard.settle(code);
     // Idle keep-alive sockets must not hold the verdict hostage.

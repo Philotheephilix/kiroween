@@ -490,6 +490,19 @@ describe('guardProcess', () => {
     return { proc, exits, err };
   }
 
+  it('says whether the run was decided: settled, or ended by the guard itself (never the drained-loop message twice)', () => {
+    const settled = fakeProcess();
+    const a = guardProcess(settled.proc);
+    expect(a.decided).toBe(false);
+    a.settle(0);
+    expect(a.decided).toBe(true);
+    const crashed = fakeProcess();
+    const b = guardProcess(crashed.proc);
+    crashed.proc.emit('uncaughtException', new Error('boom'));
+    expect(crashed.exits).toEqual([2]);
+    expect(b.decided).toBe(true);
+  });
+
   // UX-07
   it('exits quietly with the verdict code when the reader goes away', () => {
     const early = fakeProcess();

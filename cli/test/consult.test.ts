@@ -6,7 +6,8 @@ import { cachePathFor } from '../src/cache.js';
 import { main, parseCli, UsageError } from '../src/cli.js';
 import type { CliIo } from '../src/cli.js';
 import { AdvisoryError, createAdvisoryClient, isMalwareId } from '../src/consult/advisories.js';
-import { canonicalJson, readSeal, sealDigest, SEAL_FORMAT } from '../src/consult/seal.js';
+import { canonicalJson, compareWithSeal, readSeal, sealDigest, sealPackage, SEAL_FORMAT } from '../src/consult/seal.js';
+import type { Snapshot } from '../src/consult/seal.js';
 import type { SealFile } from '../src/consult/seal.js';
 import { GateError } from '../src/gate.js';
 import { parseSri, sriOf } from '../src/sri.js';
@@ -304,6 +305,27 @@ describe('--advisories', () => {
     for (const t of timers) expect(t.hasRef()).toBe(true);
   });
 
+  it('refuses the scan (exit 2) when a lookup fails mid-scan, so a stray is never passed unchecked', async () => {
+    await add('alpha', '1.0.0');
+    await add('stray', '6.6.6');
+    delete lock['node_modules/stray'];
+    await writeLock();
+    const osv = fakeOsv({});
+    const flaky = (async (input: string | URL | Request, init?: RequestInit) =>
+      String(init?.body ?? '').includes('"stray"') ? new Response('busy', { status: 503 }) : osv.fetch(input, init)) as typeof fetch;
+    const run = await depguard(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: flaky, env: { DEPGUARD_OSV_URL: 'https://osv.test' } });
+    expect(run.code).toBe(2);
+    expect(run.err).toMatch(/--advisories: could not look up stray@6\.6\.6: .*retry, or drop --advisories/);
+  }, 15_000);
+
+  it('refuses a DEPGUARD_OSV_URL that is not an http(s) URL', async () => {
+    await add('alpha', '1.0.0');
+    await writeLock();
+    const run = await depguard(['--cache', '../cache', '--advisories'], { fetch: fakeOsv({}).fetch, env: { DEPGUARD_OSV_URL: 'api.osv.dev' } });
+    expect(run.code).toBe(2);
+    expect(run.err).toMatch(/DEPGUARD_OSV_URL must be an http\(s\) URL/);
+  });
+
   it('condemns a known malicious release that matches its own published body', async () => {
     await add('alpha', '1.0.0');
     await add('evil', '6.6.6');
@@ -359,5 +381,22 @@ describe('arguments for the consultants', () => {
   ])('refuses %j', (argv, message) => {
     expect(() => parseCli(argv)).toThrow(UsageError);
     expect(() => parseCli(argv)).toThrow(message);
+  });
+});
+
+describe('compareWithSeal', () => {
+  const snap = (names: string[]): Snapshot => ({ files: new Map(names.map((n) => [n, { sha512: `${n}`.padEnd(32, '0'), size: 1, executable: false }])), links: new Map(), special: [] });
+
+  it('reads only the seal\'s own entries: a file named like an Object property is added, not changed', () => {
+    const sealed = sealPackage('x', '1.0.0', 'ALIVE', snap(['index.js']));
+    expect(compareWithSeal(sealed, snap(['index.js', 'constructor', 'toString']))).toEqual({ changed: [], added: ['constructor', 'toString'], removed: [], modes: [] });
+  });
+
+  it('records a file named __proto__ like any other', () => {
+    const sealed = sealPackage('x', '1.0.0', 'ALIVE', snap(['__proto__', 'index.js']));
+    expect(Object.keys(sealed.files)).toEqual(['__proto__', 'index.js']);
+    const round = JSON.parse(JSON.stringify(sealed)) as typeof sealed;
+    expect(compareWithSeal(round, snap(['__proto__', 'index.js']))).toEqual({ changed: [], added: [], removed: [], modes: [] });
+    expect(canonicalJson(sealed)).toContain('"__proto__":');
   });
 });

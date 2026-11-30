@@ -117,16 +117,21 @@ export function packageDigest(s: Snapshot): string {
   return sriOf(Buffer.from(listing(s), 'utf8'));
 }
 
+/** An own, enumerable property even for a file named `__proto__` (plain assignment would drop it). */
+function put(record: Record<string, string>, key: string, value: string): void {
+  Object.defineProperty(record, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
 export function sealPackage(name: string, version: string, verdict: Verdict, s: Snapshot): SealedPackage {
   const files: Record<string, string> = {};
   const executable: string[] = [];
   for (const rel of [...s.files.keys()].sort(compareText)) {
     const f = s.files.get(rel) as { sha512: string; executable: boolean };
-    files[rel] = f.sha512.slice(0, SHORT_HASH);
+    put(files, rel, f.sha512.slice(0, SHORT_HASH));
     if (f.executable) executable.push(rel);
   }
   const links: Record<string, string> = {};
-  for (const rel of [...s.links.keys()].sort(compareText)) links[rel] = s.links.get(rel) as string;
+  for (const rel of [...s.links.keys()].sort(compareText)) put(links, rel, s.links.get(rel) as string);
   return { name, version, verdict, digest: packageDigest(s), files, executable, links, special: s.special };
 }
 
@@ -288,14 +293,14 @@ export function compareWithSeal(sealed: SealedPackage, now: Snapshot): SealDiff 
   const diff: SealDiff = { changed: [], added: [], removed: [], modes: [] };
   const exec = new Set(sealed.executable);
   for (const [rel, f] of now.files) {
-    const short = sealed.files[rel];
+    const short = Object.hasOwn(sealed.files, rel) ? sealed.files[rel] : undefined;
     if (short === undefined) diff.added.push(rel);
     else if (short !== f.sha512.slice(0, SHORT_HASH)) diff.changed.push(rel);
     else if (exec.has(rel) !== f.executable) diff.modes.push(rel);
   }
   for (const rel of Object.keys(sealed.files)) if (!now.files.has(rel)) diff.removed.push(rel);
   for (const [rel, target] of now.links) {
-    const was = sealed.links[rel];
+    const was = Object.hasOwn(sealed.links, rel) ? sealed.links[rel] : undefined;
     if (was === undefined) diff.added.push(`${rel} -> ${target}`);
     else if (was !== target) diff.changed.push(`${rel} -> ${target} (sealed: -> ${was})`);
   }

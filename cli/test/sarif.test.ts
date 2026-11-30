@@ -120,6 +120,28 @@ describe('toSarif', () => {
     expect(run(result([]), ROOT).automationDetails.id).toBe('dependency-guard/./');
   });
 
+  it('keeps two findings of one code on one package apart (two malware advisories)', () => {
+    const twice = patient({
+      id: 'node_modules/evil',
+      name: 'evil',
+      verdict: 'MONSTER',
+      organs: [
+        {
+          organ: 'advisories',
+          vote: 'monster',
+          summary: 'known malicious release (MAL-2026-1 +1)',
+          findings: [
+            { organ: 'advisories', severity: 'critical', code: 'KNOWN_MALWARE', message: 'evil@1.0.0 is a known malicious release (MAL-2026-1)' },
+            { organ: 'advisories', severity: 'critical', code: 'KNOWN_MALWARE', message: 'evil@1.0.0 is a known malicious release (MAL-2026-7)' },
+          ],
+        },
+      ],
+    });
+    const prints = run(result([twice])).results.map((r) => r.partialFingerprints['dependencyGuard/v1']);
+    expect(prints).toHaveLength(2);
+    expect(new Set(prints).size).toBe(2);
+  });
+
   it('uses an absolute file URI for a project outside the checkout', () => {
     const outside = run(result([monster]), '/elsewhere');
     expect(outside.results[0]?.locations[0]?.physicalLocation.artifactLocation).toEqual({ uri: 'file:///repo/app/package-lock.json' });
