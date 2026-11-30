@@ -171,9 +171,16 @@ export function buildSeal(result: ScanResult, snapshots: ReadonlyMap<string, Sna
   return { ...content, digest: sealDigest(content) };
 }
 
-/** Writes the seal atomically (temp file, then rename), pretty-printed for review in a pull request. */
-/** Writes through a temporary file and a rename, so a reader never sees half a file; the temporary file never stays behind. */
+/**
+ * Writes through a temporary file and a rename, so a reader never sees half a file; the temporary file
+ * never stays behind. A path that is not a regular file (/dev/stdout, a pipe, a symlink) is written
+ * through in place, as the user named it: a rename would replace the link or fail beside a device.
+ */
 export function writeAtomic(file: string, text: string): void {
+  if (existingNonRegular(file)) {
+    writeFileSync(file, text);
+    return;
+  }
   const temp = `${file}.${process.pid}.tmp`;
   try {
     writeFileSync(temp, text);
@@ -188,6 +195,15 @@ export function writeAtomic(file: string, text: string): void {
   }
 }
 
+function existingNonRegular(file: string): boolean {
+  try {
+    return !lstatSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Writes the seal atomically (temp file, then rename), pretty-printed for review in a pull request. */
 export function writeSeal(file: string, seal: SealFile): void {
   // Readable order on disk (the digest is taken over the canonical form, so order never matters to it).
   const packages: Record<string, SealedPackage> = {};
@@ -344,7 +360,7 @@ function plural(n: number, noun: string): string {
 /** The consultant behind `--against`: holds every installed package to the seal. */
 export function sealExaminer(seal: SealFile): Examiner {
   const sealedOn = day(seal.sealedAt);
-  return defineExaminer('seal', 'Seal', async ({ patient }) => {
+  return defineExaminer('seal', 'Seal', async ({ patient, body }) => {
     if (patient.anomaly || !patient.installed) return { examined: false, summary: 'nothing installed here to hold to the seal', findings: [] };
     const sealed = Object.hasOwn(seal.packages, patient.id) ? seal.packages[patient.id] : undefined;
     if (!sealed) {
@@ -356,6 +372,22 @@ export function sealExaminer(seal: SealFile): Examiner {
     }
     if (sealed.name !== patient.name || sealed.version !== patient.version) {
       const was = `${sealed.name}@${sealed.version}`;
+      // With no published body (git, file:, a private registry), the seal is the only check: a changed
+      // lockfile entry must not excuse changed files, or bumping its version would hide any edit.
+      if (!body) {
+        const now = snapshotOf(patient.installed);
+        const diff = compareWithSeal(sealed, now);
+        const changed = diff.changed.length + diff.added.length + diff.removed.length;
+        if (changed > 0 || packageDigest(now) !== sealed.digest) {
+          return {
+            examined: true,
+            summary: `changed since the seal of ${sealedOn}, with nothing else to verify it`,
+            findings: [
+              finding('seal', 'SEAL_BROKEN', `${changed > 0 ? `${changed} file${changed === 1 ? '' : 's'}` : 'files'} changed since the seal of ${sealedOn}, which records ${printable(was)} here; no published body can vouch for ${printable(`${patient.name}@${patient.version}`)}, so seal again after a trusted install`, { detail: evidence(diff) }),
+            ],
+          };
+        }
+      }
       return {
         examined: false,
         summary: `sealed as ${printable(was)}; not comparable`,

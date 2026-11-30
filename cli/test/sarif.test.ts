@@ -142,6 +142,23 @@ describe('toSarif', () => {
     expect(new Set(prints).size).toBe(2);
   });
 
+  it('gives a finding reported below its catalogue severity a rule of its own, so a scar never borrows a MONSTER\'s security severity', () => {
+    const scarred = patient({
+      id: 'node_modules/is-odd',
+      name: 'is-odd',
+      version: '3.0.1',
+      organs: [{ organ: 'script-sniffer', vote: 'alive', summary: 's', findings: [{ organ: 'script-sniffer', severity: 'warn', code: 'INSTALL_SCRIPT_ADDED', message: 'an install script that the published body also has' }] }],
+    });
+    const out = run(result([scarred]));
+    expect(out.results[0]?.ruleId).toBe('INSTALL_SCRIPT_ADDED/warn');
+    expect(out.results[0]?.level).toBe('warning');
+    const variant = out.tool.driver.rules.find((r) => r.id === 'INSTALL_SCRIPT_ADDED/warn');
+    expect(variant?.defaultConfiguration.level).toBe('warning');
+    expect(variant?.properties['security-severity']).toBe('5.0');
+    expect(out.tool.driver.rules.find((r) => r.id === 'INSTALL_SCRIPT_ADDED')?.properties['security-severity']).toBe('9.5');
+    expect(run(result([monster])).tool.driver.rules.some((r) => r.id.includes('/'))).toBe(false);
+  });
+
   it('uses an absolute file URI for a project outside the checkout', () => {
     const outside = run(result([monster]), '/elsewhere');
     expect(outside.results[0]?.locations[0]?.physicalLocation.artifactLocation).toEqual({ uri: 'file:///repo/app/package-lock.json' });
@@ -159,6 +176,7 @@ describe('toSarif', () => {
     expect(text).not.toMatch(new RegExp('[\\u001b\\u202e\\u2028]'));
     const parsed = JSON.parse(text) as { runs: SarifRun[] };
     expect(parsed.runs[0]?.results[0]?.message.text).toContain('\\x1b[2Jx\\u202e');
+    expect((parsed.runs[0]?.results[0] as unknown as { properties: { installPath: string } }).properties.installPath).toBe('node_modules/\\x1b[2Jx');
   });
 
   it('finds a package line in the lockfile, or falls back to line 1', () => {

@@ -54,7 +54,7 @@ Something was stitched into node_modules after publication. Reinstall with `npm 
 | `--strict` | Exit 3 when any body is UNKNOWN |
 | `--only <name>` | Examine only this package, at every install path. Repeatable, or comma-separated. Names only, no `@version`. A name that matches no installed package is an error (exit 2), with a "did you mean" hint |
 | `--json` | Print one `ScanResult` JSON document on stdout and nothing else |
-| `--report <file>` | Also write that `ScanResult` JSON document to `<file>`, whatever is printed |
+| `--report <file>` | Also write that `ScanResult` JSON document to `<file>`, whatever is printed. It is written last, and not at all when the scan or the seal fails; `/dev/stdout` or a symlink is written in place |
 | `--sarif <file>` | Also write SARIF 2.1.0 to `<file>`, for GitHub code scanning (see [SARIF](#sarif)) |
 | `--against <seal>` | Also hold `node_modules` to a seal made by `depguard seal` |
 | `--seal-digest <sri>` | Refuse the seal unless its digest is exactly this (as `depguard seal` prints it). Needs `--against` |
@@ -104,7 +104,7 @@ Every finding has a stable code. The catalogue, with meaning and remedy for each
 |---|---|---|
 | `SEAL_BROKEN` | critical | Files changed, added or removed since the seal (up to 10 are listed) |
 | `SEAL_MODE_CHANGED` | warn | Only executable bits changed |
-| `SEAL_STALE` | warn | The seal records another name or version at that install path |
+| `SEAL_STALE` | warn | The seal records another name or version at that install path (with no published body to vouch for the new version, changed files are `SEAL_BROKEN` instead) |
 | `SEAL_UNSEALED` | warn | The seal does not record that install path |
 | `SEAL_INTACT` | info | The body matches the seal |
 
@@ -112,7 +112,7 @@ A matching seal never acquits: a body the crew could not verify stays UNKNOWN. A
 
 ## Advisories
 
-`--advisories` looks every package of the lockfile that comes from the public npm registry up in [OSV](https://osv.dev) (`POST /v1/querybatch`, 1000 a request), sending its name and version and nothing else. Packages from any other registry are not looked up, so their names never leave the machine. A malware advisory (an id that starts with `MAL-`, from the OpenSSF malicious-packages feed and the databases that alias it) naming the release, or the name@version its `package.json` claims, is `KNOWN_MALWARE` (critical), with the advisory's summary and link as evidence. Other advisories (CVEs) are not findings. Git, `file:` and linked bodies abstain. If OSV cannot be reached after two retries, the scan exits 2 rather than passing. `DEPGUARD_OSV_URL` points the lookup at a mirror.
+`--advisories` looks every package of the lockfile that comes from the public npm registry up in [OSV](https://osv.dev) (`POST /v1/querybatch`, 1000 a request), sending its name and version and nothing else. Packages from any other registry, workspace links and packages bundled inside them are not looked up, so their names never leave the machine; the report counts them. If your registry mirrors registry.npmjs.org, name its host in `DEPGUARD_ADVISORY_REGISTRIES` (comma-separated) and its packages are looked up too. A run that looks nothing up is refused (exit 2) rather than reported as clean. A malware advisory (an id that starts with `MAL-`, from the OpenSSF malicious-packages feed and the databases that alias it) naming the release, or the name@version its `package.json` claims, is `KNOWN_MALWARE` (critical), with the advisory's summary and link as evidence. Other advisories (CVEs) are not findings. Git, `file:` and linked bodies abstain. If OSV cannot be reached after two retries, the scan exits 2 rather than passing. `DEPGUARD_OSV_URL` points the lookup at a mirror.
 
 ## SARIF
 

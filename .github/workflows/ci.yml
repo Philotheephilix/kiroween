@@ -92,6 +92,7 @@ jobs:
             console.log(`SARIF ok: ${s.runs[0].results.length} results`);
           '
       - name: Seal cli/node_modules, then hold it to the seal
+        shell: bash
         run: |
           node cli/dist/cli.js seal cli --no-color --out "$RUNNER_TEMP/cli.seal.json" | tee "$RUNNER_TEMP/seal.out"
           digest=$(sed -n 's/^ *digest //p' "$RUNNER_TEMP/seal.out")
