@@ -58,12 +58,26 @@ function artifact(absolute: string, base: string): { uri: string; uriBaseId?: st
 
 /** 1-based line of `"<id>": {` in the lockfile, or 1. */
 export function lockfileLine(text: string | undefined, id: string): number {
-  if (text === undefined) return 1;
-  const at = text.indexOf(`${JSON.stringify(id)}: {`);
-  if (at === -1) return 1;
-  let line = 1;
-  for (let i = 0; i < at; i++) if (text.charCodeAt(i) === 10) line++;
-  return line;
+  return lineFinder(text)(id);
+}
+
+/** Looks many ids up in one lockfile: newline offsets are counted once, then each line is a binary search. */
+function lineFinder(text: string | undefined): (id: string) => number {
+  if (text === undefined) return () => 1;
+  const newlines: number[] = [];
+  for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) newlines.push(i);
+  return (id) => {
+    const at = text.indexOf(`${JSON.stringify(id)}: {`);
+    if (at === -1) return 1;
+    let lo = 0;
+    let hi = newlines.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if ((newlines[mid] as number) < at) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo + 1;
+  };
 }
 
 /** Where the scanned project sits in the checkout, so two projects in one repository keep separate alerts. */
@@ -117,7 +131,8 @@ function rules(): unknown[] {
 export function toSarif(result: ScanResult, opts: SarifOptions = {}): unknown {
   const base = opts.base ?? result.root;
   const lockfile = artifact(result.lockfile, base);
-  const at = (r: PatientResult): Location => ({ physicalLocation: { artifactLocation: lockfile, region: { startLine: lockfileLine(opts.lockfileText, r.id) } } });
+  const lineOf = lineFinder(opts.lockfileText);
+  const at = (r: PatientResult): Location => ({ physicalLocation: { artifactLocation: lockfile, region: { startLine: lineOf(r.id) } } });
   const results: unknown[] = [];
   // Two findings with the same code, package, file and organ (two MAL advisories, say) need distinct fingerprints, or code scanning merges them.
   const seen = new Map<string, number>();

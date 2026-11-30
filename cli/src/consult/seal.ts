@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, readlinkSync, renameSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { defineExaminer, finding, printable } from '../crew/shared.js';
 import { GateError } from '../gate.js';
@@ -172,6 +172,18 @@ export function buildSeal(result: ScanResult, snapshots: ReadonlyMap<string, Sna
 }
 
 /** Writes the seal atomically (temp file, then rename), pretty-printed for review in a pull request. */
+/** Writes through a temporary file and a rename, so a reader never sees half a file; the temporary file never stays behind. */
+export function writeAtomic(file: string, text: string): void {
+  const temp = `${file}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temp, text);
+    renameSync(temp, file);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
+  }
+}
+
 export function writeSeal(file: string, seal: SealFile): void {
   // Readable order on disk (the digest is taken over the canonical form, so order never matters to it).
   const packages: Record<string, SealedPackage> = {};
@@ -188,9 +200,7 @@ export function writeSeal(file: string, seal: SealFile): void {
     digest: seal.digest,
     packages,
   };
-  const temp = `${file}.${process.pid}.tmp`;
-  writeFileSync(temp, `${JSON.stringify(ordered, null, 2)}\n`);
-  renameSync(temp, file);
+  writeAtomic(file, `${JSON.stringify(ordered, null, 2)}\n`);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -337,14 +347,14 @@ export function sealExaminer(seal: SealFile): Examiner {
       return {
         examined: false,
         summary: `not in the seal of ${sealedOn}`,
-        findings: [finding('seal', 'SEAL_UNSEALED', `${patient.id} was installed after the seal of ${sealedOn}`)],
+        findings: [finding('seal', 'SEAL_UNSEALED', `${printable(patient.id)} was installed after the seal of ${sealedOn}`)],
       };
     }
     if (sealed.name !== patient.name || sealed.version !== patient.version) {
       const was = `${sealed.name}@${sealed.version}`;
       return {
         examined: false,
-        summary: `sealed as ${was}; not comparable`,
+        summary: `sealed as ${printable(was)}; not comparable`,
         findings: [finding('seal', 'SEAL_STALE', `the seal of ${sealedOn} records ${printable(was)} here, not ${printable(`${patient.name}@${patient.version}`)}`)],
       };
     }

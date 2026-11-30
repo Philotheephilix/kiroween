@@ -57,6 +57,25 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** The body as text, read chunk by chunk and refused once it passes MAX_RESPONSE_BYTES (a missing content-length is no way round the cap). */
+async function readCapped(response: Response, url: string): Promise<string> {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > MAX_RESPONSE_BYTES) {
+      await reader.cancel().catch(() => {});
+      throw new AdvisoryError(`${url} answered with more than ${MAX_RESPONSE_BYTES} bytes; refused`);
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 export function defaultOsvUrl(env: NodeJS.ProcessEnv = process.env): string {
   const configured = env['DEPGUARD_OSV_URL'];
   return configured !== undefined && /^https?:\/\/\S+$/i.test(configured) ? configured : OSV_API;
@@ -103,9 +122,7 @@ export function createAdvisoryClient(opts: AdvisoryClientOptions = {}): Advisory
         }
         const declared = Number(response.headers.get('content-length') ?? '0');
         if (declared > MAX_RESPONSE_BYTES) throw new AdvisoryError(`${url} answered with ${declared} bytes; refused`);
-        const text = await response.text();
-        if (text.length > MAX_RESPONSE_BYTES) throw new AdvisoryError(`${url} answered with more than ${MAX_RESPONSE_BYTES} bytes; refused`);
-        return JSON.parse(text) as unknown;
+        return JSON.parse(await readCapped(response, url)) as unknown;
       } catch (error) {
         if (error instanceof AdvisoryError) throw error;
         last = error;
@@ -185,9 +202,26 @@ export function createAdvisoryClient(opts: AdvisoryClientOptions = {}): Advisory
   };
 }
 
-/** Registry packages of a ledger, as name@version pairs worth looking up. */
+/**
+ * Registries whose packages OSV knows. A package resolved anywhere else (a
+ * company registry) is never looked up, so its name never leaves the machine.
+ */
+const PUBLIC_REGISTRIES = new Set(['registry.npmjs.org', 'registry.yarnpkg.com']);
+
+/** Resolved from the public npm registry (or with no resolved URL, as npm writes for it in some lockfiles). */
+export function isPublicRegistry(resolved: string | undefined): boolean {
+  if (resolved === undefined) return true;
+  try {
+    const url = new URL(resolved);
+    return url.protocol === 'https:' && PUBLIC_REGISTRIES.has(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** Public-registry packages of a ledger, as name@version pairs worth looking up. */
 export function ledgerPairs(ledger: Ledger): [string, string][] {
-  return ledger.entries.filter((e) => !e.link && e.version !== '' && (e.resolved === undefined || /^https?:\/\//i.test(e.resolved))).map((e) => [e.name, e.version]);
+  return ledger.entries.filter((e) => !e.link && e.version !== '' && isPublicRegistry(e.resolved)).map((e) => [e.name, e.version]);
 }
 
 /** The identities a patient may be: the one examined, and the one its package.json claims when it differs. */
@@ -200,8 +234,7 @@ function identities(p: Patient): [string, string][] {
 }
 
 function isRegistrySource(p: Patient): boolean {
-  const resolved = p.ledger?.resolved;
-  return !p.ledger?.link && (resolved === undefined || /^https?:\/\//i.test(resolved));
+  return !p.ledger?.link && isPublicRegistry(p.ledger?.resolved);
 }
 
 /**
@@ -211,7 +244,7 @@ function isRegistrySource(p: Patient): boolean {
 export function advisoryExaminer(client: AdvisoryClient, flagged: Set<string> = new Set(), failures: string[] = []): Examiner {
   return defineExaminer('advisories', 'Advisories', async ({ patient }) => {
     if (patient.anomaly) return { examined: false, summary: 'not a package; nothing to look up', findings: [] };
-    if (!isRegistrySource(patient)) return { examined: false, summary: 'not a registry package; no advisory can name it', findings: [] };
+    if (!isRegistrySource(patient)) return { examined: false, summary: 'not from the public npm registry; not looked up', findings: [] };
     const pairs = identities(patient);
     if (pairs.length === 0) return { examined: false, summary: 'no version to look up', findings: [] };
     const findings: Finding[] = [];
