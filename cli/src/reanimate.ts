@@ -1,6 +1,6 @@
 import { readFromCache } from './cache.js';
 import { parseManifest } from './disk.js';
-import { NPM_REGISTRY, tarballUrl } from './registry.js';
+import { NPM_REGISTRY, proxyHint, tarballUrl } from './registry.js';
 import { parseSri, shasumToSri, sriOf, strongest, verifySri } from './sri.js';
 import { extractFile, indexTarball, inflateTarball, inflateTarballSync } from './tarball.js';
 import type { InflatedTar, TarballIndex, TarOptions } from './tarball.js';
@@ -66,6 +66,11 @@ function isHttpUrl(url: string | undefined): url is string {
 function viaConfiguredRegistry(resolved: string, registryUrl: string): string {
   const npmjs = /^https?:\/\/registry\.npmjs\.org\//i;
   return npmjs.test(resolved) ? resolved.replace(npmjs, `${registryUrl || NPM_REGISTRY}/`) : resolved;
+}
+
+/** No HTTP answer at all (DNS, connect, timeout), as opposed to a status the registry sent. */
+function unanswered(error: unknown): boolean {
+  return !(typeof error === 'object' && error !== null && 'status' in error) && !(error instanceof Error && error.name === 'RegistryRefusal');
 }
 
 function originOf(url: string): string | undefined {
@@ -139,7 +144,7 @@ export async function reanimate(target: ReanimateTarget, deps: ReanimateDeps): P
     try {
       manifest = await registry.versionManifest(name, version);
     } catch (error) {
-      fail('FETCH_FAILED', `Could not fetch the registry manifest of ${id}: ${errorText(error)}`);
+      fail('FETCH_FAILED', `Could not fetch the registry manifest of ${id}: ${errorText(error)}${unanswered(error) ? proxyHint() : ''}`);
     }
     if (!manifest) fail('NOT_FOUND', `The registry ${registry.registryUrl} has no ${id}.`);
     const published = manifest.dist.integrity ?? (manifest.dist.shasum ? shasumToSri(manifest.dist.shasum) : undefined);
@@ -173,7 +178,7 @@ export async function reanimate(target: ReanimateTarget, deps: ReanimateDeps): P
       if (typeof error === 'object' && error !== null && (error as { status?: unknown }).status === 404) {
         fail('NOT_FOUND', `The registry has no tarball for ${id} at ${downloadUrl}.`);
       }
-      fail('FETCH_FAILED', `Could not download ${downloadUrl}: ${errorText(error)}`);
+      fail('FETCH_FAILED', `Could not download ${downloadUrl}: ${errorText(error)}${unanswered(error) ? proxyHint() : ''}`);
     }
     if (!verifySri(tgz, integrity)) {
       const actual = sriOf(tgz, strongest(parseSri(integrity)));

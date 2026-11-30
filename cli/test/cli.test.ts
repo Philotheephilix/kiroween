@@ -78,6 +78,11 @@ describe('parseCli', () => {
 
   it('accepts `scan [dir]`, a bare dir, and every flag', () => {
     expect(parseCli(['scan', 'app']).dir).toBe('app');
+    // A mistyped command is named as one, not taken for a missing folder.
+    expect(() => parseCli(['seel', 'app'])).toThrow('unknown command "seel" (did you mean seal?)');
+    expect(() => parseCli(['scna'])).toThrow('unknown command "scna" (did you mean scan?)');
+    expect(parseCli(['app']).dir).toBe('app');
+    expect(parseCli(['.']).dir).toBe('.');
     expect(parseCli(['app']).dir).toBe('app');
     const args = parseCli(['scan', 'x', '--offline', '--strict', '--json', '--all', '--verbose', '--only', 'a', '--only', 'b,@s/c', '--concurrency', '4', '--registry', 'https://r.example/', '--cache', 'c', '--no-color']);
     expect(args).toEqual({
@@ -341,7 +346,8 @@ describe('main', () => {
     expect(c.out()).toContain('VERDICT ? UNKNOWN');
     const bad = capture({ result: r });
     expect(await main(['--report', path.join(work, 'no', 'such', 'r.json')], bad.io)).toBe(2);
-    expect(bad.err()).toMatch(/^depguard: could not write the --report file .*r\.json: ENOENT/);
+    expect(bad.err()).toMatch(/^depguard: could not write the --report file .*r\.json: the folder .*no[\\/]such does not exist\n$/);
+    expect(bad.err()).not.toContain('.tmp');
   });
 
   // UX-17

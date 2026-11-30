@@ -171,10 +171,10 @@ describe('readLedger / findLockfile', () => {
     } catch (error) {
       message = (error as Error).message;
     }
-    expect(message).toMatch(/^package-lock\.json is not valid JSON \(invalid JSON/);
+    expect(message).toMatch(/^package-lock\.json is not valid JSON\. Resolve/);
     expect(message).not.toMatch(/SECRET/);
     await writeFile(path.join(dir, 'package-lock.json'), '{"lockfileVersion": 3,');
-    expect(() => readLedger(dir)).toThrow('package-lock.json is not valid JSON (invalid JSON at line 1, column 23)');
+    expect(() => readLedger(dir)).toThrow('package-lock.json is not valid JSON (at line 1, column 23)');
     await writeFile(path.join(dir, 'package-lock.json'), '');
     expect(() => readLedger(dir)).toThrow('package-lock.json is not valid JSON (it ends early)');
   });

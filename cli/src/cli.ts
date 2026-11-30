@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { checkCacheDir, checkLauncher, currentLauncher, emptyScanError, GateError, gateResult, locateProject, onlyError } from './gate.js';
+import { checkCacheDir, checkLauncher, currentLauncher, emptyScanError, GateError, gateResult, levenshtein, locateProject, onlyError } from './gate.js';
 import type { Launcher, ProjectLocation } from './gate.js';
 import { advisoryExaminer, AdvisoryError, createAdvisoryClient, ledgerPairs } from './consult/advisories.js';
 import { buildSeal, DEFAULT_SEAL_FILE, readSeal, sealExaminer, sealRecorder, sealReference, writeAtomic, writeSeal } from './consult/seal.js';
@@ -159,6 +159,16 @@ function usageMessage(error: unknown): string {
   return text.split('\n')[0] ?? text;
 }
 
+const COMMANDS = ['scan', 'seal', 'mcp', 'help', 'version'];
+
+/** The command a word was probably meant to be: one edit away, or two for a longer word with the right first letter. */
+function commandTypo(word: string): string | undefined {
+  return COMMANDS.find((c) => {
+    const d = levenshtein(word.toLowerCase(), c);
+    return d === 1 || (d === 2 && word.length >= 4 && word[0]?.toLowerCase() === c[0]);
+  });
+}
+
 /** Parses argv (without node and the script). Throws UsageError. */
 export function parseCli(argv: readonly string[]): CliArgs {
   let parsed;
@@ -199,6 +209,11 @@ export function parseCli(argv: readonly string[]): CliArgs {
   else if (rest[0] === 'help' || rest[0] === 'version') return { ...defaults(), command: rest[0] };
   if (command === 'mcp' && (rest.length > 0 || Object.keys(values).some((k) => k !== 'help'))) {
     throw new UsageError('`depguard mcp` takes no arguments; tools receive their options from the client');
+  }
+  // `depguard seel app`: a mistyped command reads as a path, so name the command it was probably meant to be.
+  const typo = command === 'scan' && positionals[0] === rest[0] && rest[0] !== undefined ? commandTypo(rest[0]) : undefined;
+  if (typo !== undefined && (rest.length > 1 || !existsSync(path.resolve(rest[0] as string)))) {
+    throw new UsageError(`unknown command "${rest[0] as string}" (did you mean ${typo}?)`);
   }
   if (rest.length > 1) throw new UsageError(`unexpected argument: ${rest[1]}`);
   if (values.help) command = 'help';

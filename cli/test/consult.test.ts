@@ -297,6 +297,21 @@ describe('--advisories', () => {
     await expect(createAdvisoryClient({ url: 'https://osv.test', fetch: down.fetch }).prefetch([['a', '1.0.0']])).rejects.toBeInstanceOf(AdvisoryError);
   }, 15_000);
 
+  it('behind a proxy Node ignores, says how to make it use it; an HTTP error from OSV gets no such hint', async () => {
+    vi.stubEnv('HTTPS_PROXY', 'http://proxy.test:3128');
+    vi.stubEnv('NODE_USE_ENV_PROXY', '');
+    try {
+      const unreachable = (async () => {
+        throw new TypeError('fetch failed', { cause: new Error('getaddrinfo ENOTFOUND osv.test') });
+      }) as typeof fetch;
+      await expect(createAdvisoryClient({ url: 'https://osv.test', fetch: unreachable }).prefetch([['a', '1.0.0']])).rejects.toThrow(/ENOTFOUND osv\.test \(a proxy is set in HTTPS_PROXY, but Node\.js only uses it with NODE_USE_ENV_PROXY=1\)/);
+      const busy = fakeOsv({}, { fail: 99 });
+      await expect(createAdvisoryClient({ url: 'https://osv.test', fetch: busy.fetch }).prefetch([['a', '1.0.0']])).rejects.toThrow(/HTTP \d+$/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 15_000);
+
   it('keeps the process alive while it waits to retry (an unref\'d back-off let the CLI exit 0 mid-scan)', async () => {
     const timers: NodeJS.Timeout[] = [];
     const real = globalThis.setTimeout;
