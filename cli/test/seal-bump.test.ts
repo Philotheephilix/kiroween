@@ -33,14 +33,14 @@ function sealOf(id: string, verdict: 'ALIVE' | 'UNKNOWN'): SealFile {
   return { format: SEAL_FORMAT, tool: 'test', sealedAt: '2026-11-01T00:00:00.000Z', lockfile: 'package-lock.json', lockfileIntegrity: 'sha512-x', packages: { [id]: sealed }, digest: 'sha512-x' };
 }
 
-async function rule(opts: { id?: string; ledger?: Partial<LedgerEntry> | null; reason?: ReanimationReason; sealedAs?: 'ALIVE' | 'UNKNOWN'; bundler?: Partial<LedgerEntry> }): Promise<[string, string][]> {
+async function rule(opts: { id?: string; ledger?: Partial<LedgerEntry> | null; reason?: ReanimationReason; sealedAs?: 'ALIVE' | 'UNKNOWN'; bundler?: Partial<LedgerEntry>; noPatientAt?: boolean; registry?: string }): Promise<[string, string][]> {
   const id = opts.id ?? 'node_modules/x';
   const ledger = opts.ledger === null ? {} : { ledger: { path: id, name: 'x', version: '1.0.1', resolved: 'https://registry.npmjs.org/x/-/x-1.0.1.tgz', ...opts.ledger } };
   const bundlerId = id.slice(0, id.lastIndexOf('/node_modules/'));
   const ctx = {
     patient: { id, name: 'x', version: '1.0.1', installed: body('stitched\n'), ...ledger },
-    patientAt: (at: string) => (opts.bundler && at === bundlerId ? { id: at, name: 'g', version: '1.0.0', ledger: { path: at, name: 'g', version: '1.0.0', ...opts.bundler } } : undefined),
-    registry: null,
+    ...(opts.noPatientAt ? {} : { patientAt: (at: string) => (opts.bundler && at === bundlerId ? { id: at, name: 'g', version: '1.0.0', ledger: { path: at, name: 'g', version: '1.0.0', ...opts.bundler } } : undefined) }),
+    registry: opts.registry === undefined ? null : { registryUrl: opts.registry },
     root: dir,
     bodyOf: async () => undefined,
     resolveDependency: () => undefined,
@@ -62,10 +62,16 @@ describe('the seal after a version bump', () => {
     expect(await rule({ ledger: null, reason: 'NOT_FOUND' })).toEqual([['SEAL_BROKEN', 'critical']]);
   });
 
-  it('keeps it stale when the published body only could not be fetched (offline, a network failure, a private registry)', async () => {
+  it('condemns a version the registry it names has never published', async () => {
+    expect(await rule({ reason: 'NOT_FOUND', registry: 'https://registry.npmjs.org' })).toEqual([['SEAL_BROKEN', 'critical']]);
+    expect(await rule({ ledger: { resolved: undefined }, reason: 'NOT_FOUND', registry: 'https://registry.npmjs.org' })).toEqual([['SEAL_BROKEN', 'critical']]);
+    expect(await rule({ ledger: { resolved: 'https://npm.corp.example/x/-/x-1.0.1.tgz' }, reason: 'NOT_FOUND', registry: 'https://npm.corp.example/' })).toEqual([['SEAL_BROKEN', 'critical']]);
+  });
+
+  it('keeps it stale when the published body only could not be fetched (offline, a network failure, a registry depguard did not ask)', async () => {
     expect(await rule({ reason: 'OFFLINE_CACHE_MISS' })).toEqual([['SEAL_STALE', 'warn']]);
     expect(await rule({ reason: 'FETCH_FAILED' })).toEqual([['SEAL_STALE', 'warn']]);
-    expect(await rule({ ledger: { resolved: 'https://npm.corp.example/x/-/x-1.0.1.tgz' }, reason: 'NOT_FOUND' })).toEqual([['SEAL_STALE', 'warn']]);
+    expect(await rule({ ledger: { resolved: 'https://npm.corp.example/x/-/x-1.0.1.tgz' }, reason: 'NOT_FOUND', registry: 'https://registry.npmjs.org' })).toEqual([['SEAL_STALE', 'warn']]);
   });
 
   it('judges a bundled body by the package whose tarball carries it, whatever the seal recorded', async () => {
@@ -73,6 +79,8 @@ describe('the seal after a version bump', () => {
     const bundled = { inBundle: true, resolved: undefined };
     expect(await rule({ id, ledger: bundled, bundler: { resolved: 'file:vendor/g.tgz' }, sealedAs: 'ALIVE' })).toEqual([['SEAL_BROKEN', 'critical']]);
     expect(await rule({ id, ledger: bundled, bundler: { resolved: 'https://registry.npmjs.org/g/-/g-1.0.0.tgz' }, sealedAs: 'UNKNOWN' })).toEqual([['SEAL_STALE', 'warn']]);
-    expect(await rule({ id, ledger: bundled, sealedAs: 'UNKNOWN' })).toEqual([['SEAL_STALE', 'warn']]);
+    expect(await rule({ id: 'packages/app/node_modules/x', ledger: bundled })).toEqual([['SEAL_BROKEN', 'critical']]);
+    expect(await rule({ id, ledger: bundled })).toEqual([['SEAL_BROKEN', 'critical']]); // no package carries it
+    expect(await rule({ id, ledger: bundled, noPatientAt: true })).toEqual([['SEAL_STALE', 'warn']]);
   });
 });

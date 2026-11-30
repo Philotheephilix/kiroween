@@ -355,18 +355,44 @@ export interface AdvisoryTally {
   /** Ledger patients that were looked up, and those skipped (strays aside): none looked up, some skipped, is a gate that checked nothing. */
   lookedUp: Set<string>;
   ledgerSkipped: Set<string>;
+  /** Strays looked up by the identity they claim. */
+  straysLookedUp: Set<string>;
 }
 
 export function emptyTally(): AdvisoryTally {
-  return { flagged: new Set(), failures: [], skipped: new Set(), lookedUp: new Set(), ledgerSkipped: new Set() };
+  return { flagged: new Set(), failures: [], skipped: new Set(), lookedUp: new Set(), ledgerSkipped: new Set(), straysLookedUp: new Set() };
+}
+
+/** Whether a gate that was asked for checked nothing that counts: none of the lockfile when some of it was skipped, or nothing at all. */
+export function lookedNothingUp(tally: AdvisoryTally): boolean {
+  if (tally.lookedUp.size > 0) return false;
+  return tally.ledgerSkipped.size > 0 || (tally.straysLookedUp.size === 0 && tally.skipped.size > 0);
+}
+
+/**
+ * Hosts the lockfile resolves from on a port other than the one a bare DEPGUARD_ADVISORY_REGISTRIES entry
+ * means (443): `npm.example` named, `npm.example:8443` used. Worth one line, since those packages are skipped.
+ */
+export function unnamedPorts(ledger: Ledger, hosts: ReadonlySet<string>): string[] {
+  const out = new Set<string>();
+  for (const e of ledger.entries) {
+    if (e.resolved === undefined) continue;
+    try {
+      const url = new URL(e.resolved);
+      if (url.protocol === 'https:' && url.port !== '' && hosts.has(url.hostname) && !hosts.has(url.host)) out.add(url.host);
+    } catch {
+      // Not a URL.
+    }
+  }
+  return [...out].sort();
 }
 
 /**
  * The consultant behind `--advisories`. A ledger entry is looked up when `scope.publicPaths` holds it; a stray
- * by the identity it claims, unless it sits in a private package's folder or says it came from a private registry.
+ * by the identity it claims (its name is sent), unless it sits in a private package's folder.
  */
 export function advisoryExaminer(client: AdvisoryClient, scope: AdvisoryScope, tally: AdvisoryTally = emptyTally()): Examiner {
-  const { flagged, failures, skipped, lookedUp, ledgerSkipped } = tally;
+  const { flagged, failures, skipped, lookedUp, ledgerSkipped, straysLookedUp } = tally;
   return defineExaminer('advisories', 'Advisories', async ({ patient }) => {
     if (patient.anomaly) return { examined: false, summary: 'not a package; nothing to look up', findings: [] };
     if (patient.ledger ? !scope.publicPaths.has(patient.ledger.path) : !straySendable(patient, scope)) {
@@ -376,7 +402,7 @@ export function advisoryExaminer(client: AdvisoryClient, scope: AdvisoryScope, t
     }
     const pairs = identities(patient);
     if (pairs.length === 0) return { examined: false, summary: 'no version to look up', findings: [] };
-    if (patient.ledger) lookedUp.add(patient.id);
+    (patient.ledger ? lookedUp : straysLookedUp).add(patient.id);
     const findings: Finding[] = [];
     for (const [name, version] of pairs) {
       let advisories: MalwareAdvisory[];

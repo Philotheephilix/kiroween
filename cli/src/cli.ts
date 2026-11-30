@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkCacheDir, checkLauncher, currentLauncher, emptyScanError, GateError, gateResult, levenshtein, locateProject, onlyError } from './gate.js';
 import type { Launcher, ProjectLocation } from './gate.js';
-import { advisoryExaminer, AdvisoryError, advisoryScope, createAdvisoryClient, emptyTally, ledgerPairs, publicRegistryHosts } from './consult/advisories.js';
+import { advisoryExaminer, AdvisoryError, advisoryScope, createAdvisoryClient, emptyTally, ledgerPairs, lookedNothingUp, publicRegistryHosts, unnamedPorts } from './consult/advisories.js';
 import { buildSeal, DEFAULT_SEAL_FILE, readSeal, sealExaminer, sealRecorder, sealReference, isDescriptorPath, writeAtomic, writeSeal } from './consult/seal.js';
 import type { SealFile } from './consult/seal.js';
 import { assertNpmInstall, LedgerError, readLedger } from './lockfile.js';
@@ -359,6 +359,9 @@ async function prepareConsults(args: CliArgs, io: CliIo, dir: string, cwd: strin
     const client = createAdvisoryClient({ ...(osvUrl ? { url: osvUrl } : {}), ...(io.fetch ? { fetch: io.fetch } : {}) });
     const ledger = readLedger(dir);
     const scope = advisoryScope(ledger, publicRegistryHosts(io.env));
+    for (const host of unnamedPorts(ledger, scope.hosts)) {
+      io.stderr.write(`depguard: DEPGUARD_ADVISORY_REGISTRIES names ${clean(host.slice(0, host.lastIndexOf(':')))}, which means port 443, but the lockfile resolves from ${clean(host)}; name ${clean(host)} to look those packages up\n`);
+    }
     // Nothing is sent for a tree the scan is about to refuse (no node_modules at all).
     if (existsSync(path.join(dir, 'node_modules'))) {
       try {
@@ -378,9 +381,9 @@ async function prepareConsults(args: CliArgs, io: CliIo, dir: string, cwd: strin
         throw new GateError(`--advisories: could not look up ${tally.failures[0]}${more}; retry, or drop --advisories`);
       }
       // A gate that was asked for must not pass having checked nothing (a lockfile that resolves through a mirror).
-      if (tally.lookedUp.size === 0 && tally.ledgerSkipped.size > 0) {
+      if (lookedNothingUp(tally)) {
         throw new GateError(
-          `--advisories looked nothing up: none of the ${tally.ledgerSkipped.size} installed packages of the lockfile resolves from the public npm registry, and names from other registries are never sent. If your registry mirrors registry.npmjs.org, name it in DEPGUARD_ADVISORY_REGISTRIES (its host, or on a server that also hosts private packages the proxy repository's URL prefix); otherwise drop --advisories`,
+          `--advisories looked nothing up: none of the ${tally.ledgerSkipped.size || tally.skipped.size} installed packages resolves from the public npm registry, and names from other registries are never sent. If your registry mirrors registry.npmjs.org, name it in DEPGUARD_ADVISORY_REGISTRIES (its host, or on a server that also hosts private packages the proxy repository's URL prefix); otherwise drop --advisories`,
         );
       }
       const releases = new Set(result.patients.filter((p) => tally.flagged.has(p.id)).map((p) => `${p.name}@${p.version}`));
