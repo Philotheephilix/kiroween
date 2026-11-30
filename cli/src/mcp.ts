@@ -7,6 +7,7 @@ import { createStyle } from './render/ansi.js';
 import { clean, formatBlock, formatReport, formatVerdict, isScarred } from './render/report.js';
 import { scan } from './scan.js';
 import type { PatientResult, ScanOptions, ScanResult } from './types.js';
+import { overallVerdict } from './verdict.js';
 import { VERSION } from './version.js';
 
 /**
@@ -352,8 +353,9 @@ async function autopsyProject(args: Record<string, unknown>, deps: HandlerDeps):
 async function autopsyPackage(args: Record<string, unknown>, deps: HandlerDeps): Promise<ToolResult> {
   const name = (args['name'] as string).trim();
   const { dir, note } = projectDir(args, deps);
-  // One package: an install path that could not be verified is not a pass (gateResult), whatever the others say.
-  const result = gateResult(await (deps.scan ?? scan)({ dir, offline: args['offline'] === true, only: [name] }));
+  const scanned = await (deps.scan ?? scan)({ dir, offline: args['offline'] === true, only: [name] });
+  // One package: an install path that could not be verified is not a pass, whatever the other paths say.
+  const result = { ...scanned, verdict: overallVerdict(scanned.patients, true) };
   deps.log?.(`autopsy_package ${name} in ${result.root}: ${result.verdict}`);
   if (result.patients.length === 0) {
     const absent = result.absent.filter((a) => a.name === name);

@@ -104,7 +104,7 @@ function DownloadPanel({ release }: { release: Release | null }) {
         {'\ncurl -fsSLo dependency-guard.tgz '}
         <DownloadUrl file={release.file} />
         {'\nsri="sha512-$(openssl dgst -sha512 -binary dependency-guard.tgz | openssl base64 -A)"'}
-        {`\nif [ "$sri" = "${release.integrity}" ]; then npm i -g ./dependency-guard.tgz; else echo "sha512 mismatch: got $sri" >&2; fi`}
+        {`\nif [ "$sri" = "${release.integrity}" ]; then npm i -g ./dependency-guard.tgz; else echo "sha512 mismatch: got $sri" >&2; false; fi`}
       </CodeBlock>
       <dl className="facts">
         <div>

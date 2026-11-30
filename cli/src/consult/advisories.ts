@@ -1,6 +1,6 @@
 import { defineExaminer, finding, printable } from '../crew/shared.js';
-import type { Examiner, Finding, Ledger, Patient } from '../types.js';
-import { proxyHint } from '../registry.js';
+import type { Examiner, Finding, Ledger, LedgerEntry, Patient } from '../types.js';
+import { isNetworkError, proxyHint } from '../registry.js';
 import { VERSION } from '../version.js';
 
 /**
@@ -123,14 +123,19 @@ export function createAdvisoryClient(opts: AdvisoryClientOptions = {}): Advisory
         }
         const declared = Number(response.headers.get('content-length') ?? '0');
         if (declared > MAX_RESPONSE_BYTES) throw new AdvisoryError(`${url} answered with ${declared} bytes; refused`);
-        return JSON.parse(await readCapped(response, url)) as unknown;
+        const text = await readCapped(response, url);
+        try {
+          return JSON.parse(text) as unknown;
+        } catch {
+          throw new AdvisoryError(`${url} answered with something that is not JSON`);
+        }
       } catch (error) {
         if (error instanceof AdvisoryError) throw error;
         last = error;
       }
     }
     const reason = last instanceof Error ? (last.cause instanceof Error ? last.cause.message : last.message) : String(last);
-    throw new AdvisoryError(`could not reach the OSV advisory database at ${root}: ${reason}${last instanceof Error && !/^HTTP \d/.test(last.message) ? proxyHint() : ''}`);
+    throw new AdvisoryError(`could not reach the OSV advisory database at ${root}: ${reason}${isNetworkError(last) ? proxyHint() : ''}`);
   };
 
   const key = (name: string, version: string): string => JSON.stringify([name, version]);
@@ -207,22 +212,61 @@ export function createAdvisoryClient(opts: AdvisoryClientOptions = {}): Advisory
  * Registries whose packages OSV knows. A package resolved anywhere else (a
  * company registry) is never looked up, so its name never leaves the machine.
  */
-const PUBLIC_REGISTRIES = new Set(['registry.npmjs.org', 'registry.yarnpkg.com']);
+const PUBLIC_REGISTRIES = ['registry.npmjs.org', 'registry.yarnpkg.com'];
+
+/** The public registries, plus the mirrors of it that DEPGUARD_ADVISORY_REGISTRIES names (comma-separated hosts). */
+export function publicRegistryHosts(env: NodeJS.ProcessEnv = process.env): Set<string> {
+  const extra = (env['DEPGUARD_ADVISORY_REGISTRIES'] ?? '').split(',').map((h) => h.trim().toLowerCase()).filter((h) => h !== '');
+  return new Set([...PUBLIC_REGISTRIES, ...extra]);
+}
 
 /** Resolved from the public npm registry (or with no resolved URL, as npm writes for it in some lockfiles). */
-export function isPublicRegistry(resolved: string | undefined): boolean {
+export function isPublicRegistry(resolved: string | undefined, hosts: ReadonlySet<string> = publicRegistryHosts()): boolean {
   if (resolved === undefined) return true;
   try {
     const url = new URL(resolved);
-    return url.protocol === 'https:' && PUBLIC_REGISTRIES.has(url.hostname);
+    return url.protocol === 'https:' && hosts.has(url.hostname);
   } catch {
     return false;
   }
 }
 
+/** The lockfile key of the package that holds this one in its node_modules, if any. */
+function parentPath(key: string): string | undefined {
+  const at = key.lastIndexOf('/node_modules/');
+  return at < 0 ? undefined : key.slice(0, at);
+}
+
+/**
+ * Ledger entries whose names may be sent: installed under a node_modules folder (never a
+ * workspace or file: folder of the project itself), from the public registry; a bundled
+ * entry, which records no URL, only when the package that bundles it is public too.
+ */
+export function publicLedgerPaths(ledger: Ledger, hosts: ReadonlySet<string> = publicRegistryHosts()): Set<string> {
+  const byPath = new Map(ledger.entries.map((e) => [e.path, e]));
+  const memo = new Map<string, boolean>();
+  const isPublic = (e: LedgerEntry): boolean => {
+    const known = memo.get(e.path);
+    if (known !== undefined) return known;
+    memo.set(e.path, false);
+    let answer = false;
+    if (!e.link && e.version !== '' && (e.path.startsWith('node_modules/') || e.path.includes('/node_modules/'))) {
+      if (e.resolved !== undefined) answer = isPublicRegistry(e.resolved, hosts);
+      else if (!e.inBundle) answer = true;
+      else {
+        const parent = byPath.get(parentPath(e.path) ?? '');
+        answer = parent !== undefined && isPublic(parent);
+      }
+    }
+    memo.set(e.path, answer);
+    return answer;
+  };
+  return new Set(ledger.entries.filter(isPublic).map((e) => e.path));
+}
+
 /** Public-registry packages of a ledger, as name@version pairs worth looking up. */
-export function ledgerPairs(ledger: Ledger): [string, string][] {
-  return ledger.entries.filter((e) => !e.link && e.version !== '' && isPublicRegistry(e.resolved)).map((e) => [e.name, e.version]);
+export function ledgerPairs(ledger: Ledger, paths: ReadonlySet<string> = publicLedgerPaths(ledger)): [string, string][] {
+  return ledger.entries.filter((e) => paths.has(e.path)).map((e) => [e.name, e.version]);
 }
 
 /** The identities a patient may be: the one examined, and the one its package.json claims when it differs. */
@@ -234,18 +278,27 @@ function identities(p: Patient): [string, string][] {
   return out.filter(([n, v]) => n !== '' && v !== '');
 }
 
-function isRegistrySource(p: Patient): boolean {
-  return !p.ledger?.link && isPublicRegistry(p.ledger?.resolved);
+export interface AdvisoryTally {
+  /** Patients condemned by an advisory. */
+  flagged: Set<string>;
+  /** Lookups that failed mid-scan ("name@version: why"); the CLI refuses the scan when any did. */
+  failures: string[];
+  /** Patients not looked up because they do not come from the public registry. */
+  skipped: Set<string>;
 }
 
 /**
- * The consultant behind `--advisories`. A lookup that fails is pushed to
- * `failures` (and the examiner abstains), so the CLI can refuse the scan.
+ * The consultant behind `--advisories`. `publicPaths` (from publicLedgerPaths) says
+ * which ledger entries may be looked up; a patient with no ledger entry never is.
  */
-export function advisoryExaminer(client: AdvisoryClient, flagged: Set<string> = new Set(), failures: string[] = []): Examiner {
+export function advisoryExaminer(client: AdvisoryClient, publicPaths: ReadonlySet<string>, tally: AdvisoryTally = { flagged: new Set(), failures: [], skipped: new Set() }): Examiner {
+  const { flagged, failures, skipped } = tally;
   return defineExaminer('advisories', 'Advisories', async ({ patient }) => {
     if (patient.anomaly) return { examined: false, summary: 'not a package; nothing to look up', findings: [] };
-    if (!isRegistrySource(patient)) return { examined: false, summary: 'not from the public npm registry; not looked up', findings: [] };
+    if (!patient.ledger || !publicPaths.has(patient.ledger.path)) {
+      skipped.add(patient.id);
+      return { examined: false, summary: 'not from the public npm registry; not looked up', findings: [] };
+    }
     const pairs = identities(patient);
     if (pairs.length === 0) return { examined: false, summary: 'no version to look up', findings: [] };
     const findings: Finding[] = [];

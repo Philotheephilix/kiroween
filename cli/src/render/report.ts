@@ -277,7 +277,8 @@ export function formatConsults(result: ScanResult, o: ReportOptions): string[] {
   if (result.advisories) {
     const a = result.advisories;
     const found = a.malicious > 0 ? style.red(`${a.malicious} known malicious`) : '0 known malicious';
-    lines.push(`${style.dim(`⚑ advisories OSV · ${plural(a.checked, 'release')} looked up ·`)} ${found}`);
+    const skipped = a.notLookedUp ? style.yellow(` · ${a.notLookedUp} not from the public registry, not looked up`) : '';
+    lines.push(`${style.dim(`⚑ advisories OSV · ${plural(a.checked, 'release')} looked up ·`)} ${found}${skipped}`);
   }
   return lines;
 }

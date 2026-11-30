@@ -159,6 +159,13 @@ describe('handleMessage: tools', () => {
     expect(res.content[0]!.text).toContain('VERDICT UNKNOWN for lodash');
   });
 
+  it('autopsy_package is UNKNOWN when any install path could not be verified, even beside an ALIVE one', async () => {
+    const d = deps({ scan: async () => fakeResult([patient('lodash', 'ALIVE'), { ...patient('lodash', 'UNKNOWN'), id: 'node_modules/a/node_modules/lodash' }]) });
+    const res = (await call(d, 'autopsy_package', { path: '/abs', name: 'lodash' }))['result'] as { structuredContent: { verdict: string; patients: PatientResult[] } };
+    expect(res.structuredContent.patients).toHaveLength(2);
+    expect(res.structuredContent.verdict).toBe('UNKNOWN');
+  });
+
   it('refuses inherited property names as arguments, like any other unknown argument', async () => {
     for (const key of ['constructor', 'toString', '__proto__']) {
       const res = (await call(deps(), 'autopsy_project', JSON.parse(`{"path": ".", "${key}": true}`) as Record<string, unknown>))['result'] as { isError: boolean; content: { text: string }[] };

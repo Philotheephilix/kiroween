@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createRegistryClient, defaultRegistry, encodeName, isInternalHost, proxyHint, RegistryHttpError, RegistryRefusal, tarballUrl } from '../src/registry.js';
+import { createRegistryClient, defaultRegistry, encodeName, isInternalHost, isNetworkError, proxyHint, RegistryHttpError, RegistryRefusal, tarballUrl } from '../src/registry.js';
 import { USER_AGENT } from '../src/version.js';
 
 const live = process.env.DEPGUARD_OFFLINE_TESTS === '1' ? describe.skip : describe;
@@ -307,5 +307,22 @@ describe('proxyHint', () => {
     expect(proxyHint({ HTTPS_PROXY: 'http://proxy:3128' })).toContain('NODE_USE_ENV_PROXY=1');
     expect(proxyHint({ https_proxy: 'http://proxy:3128' })).toContain('NODE_USE_ENV_PROXY=1');
     expect(proxyHint({ HTTPS_PROXY: 'http://proxy:3128', NODE_USE_ENV_PROXY: '1' })).toBe('');
+  });
+
+  it('names the variable that is actually set', () => {
+    expect(proxyHint({ https_proxy: 'http://proxy:3128' })).toContain('a proxy is set in https_proxy');
+    expect(proxyHint({ HTTP_PROXY: 'http://proxy:3128' })).toContain('a proxy is set in HTTP_PROXY');
+  });
+});
+
+describe('isNetworkError', () => {
+  it('finds a network code anywhere in the cause chain, and nothing else', () => {
+    const dns = Object.assign(new Error('getaddrinfo ENOTFOUND x'), { code: 'ENOTFOUND' });
+    expect(isNetworkError(new TypeError('fetch failed', { cause: dns }))).toBe(true);
+    expect(isNetworkError(new TypeError('fetch failed', { cause: new TypeError('wrapped', { cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }) }) }))).toBe(true);
+    expect(isNetworkError(Object.assign(new Error('timed out'), { name: 'TimeoutError' }))).toBe(true);
+    expect(isNetworkError(new Error('HTTP 503'))).toBe(false);
+    expect(isNetworkError(new SyntaxError('Unexpected token < in JSON'))).toBe(false);
+    expect(isNetworkError(undefined)).toBe(false);
   });
 });

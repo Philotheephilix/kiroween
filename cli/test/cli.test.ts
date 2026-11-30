@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -81,6 +82,14 @@ describe('parseCli', () => {
     // A mistyped command is named as one, not taken for a missing folder.
     expect(() => parseCli(['seel', 'app'])).toThrow('unknown command "seel" (did you mean seal?)');
     expect(() => parseCli(['scna'])).toThrow('unknown command "scna" (did you mean scan?)');
+    // `scan scan`: the folder is named scan, not a typo; --help wins; a folder that exists where the CLI runs is a folder.
+    expect(parseCli(['scan', 'scna']).dir).toBe('scna');
+    expect(parseCli(['seel', '--help']).command).toBe('help');
+    const here = mkdtempSync(path.join(tmpdir(), 'dg-typo-'));
+    mkdirSync(path.join(here, 'seed'));
+    expect(parseCli(['seed'], here).dir).toBe('seed');
+    expect(() => parseCli(['seed'], REPO)).toThrow('did you mean seal?');
+    rmSync(here, { recursive: true });
     expect(parseCli(['app']).dir).toBe('app');
     expect(parseCli(['.']).dir).toBe('.');
     expect(parseCli(['app']).dir).toBe('app');
@@ -571,6 +580,9 @@ describe('what ships', () => {
       expect(outputs('0')).toContain('verdict=ALIVE');
       expect(outputs('2')).toContain('verdict=ERROR');
       expect(outputs('2')).toContain('report=\n');
+      // Killed by a signal or out of memory after the report was written: still not a verdict.
+      for (const code of ['130', '134', '137', '143']) expect(outputs(code)).toContain('verdict=ERROR');
+      expect(outputs('3')).toContain('verdict=ALIVE');
     } finally {
       await removeDir(dir);
     }

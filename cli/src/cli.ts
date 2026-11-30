@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkCacheDir, checkLauncher, currentLauncher, emptyScanError, GateError, gateResult, levenshtein, locateProject, onlyError } from './gate.js';
 import type { Launcher, ProjectLocation } from './gate.js';
-import { advisoryExaminer, AdvisoryError, createAdvisoryClient, ledgerPairs } from './consult/advisories.js';
+import { advisoryExaminer, AdvisoryError, createAdvisoryClient, ledgerPairs, publicLedgerPaths, publicRegistryHosts } from './consult/advisories.js';
 import { buildSeal, DEFAULT_SEAL_FILE, readSeal, sealExaminer, sealRecorder, sealReference, writeAtomic, writeSeal } from './consult/seal.js';
 import type { SealFile } from './consult/seal.js';
-import { LedgerError, readLedger } from './lockfile.js';
+import { assertNpmInstall, LedgerError, readLedger } from './lockfile.js';
 import { startMcpServer } from './mcp.js';
 import { colorEnabled, createStyle } from './render/ansi.js';
 import { githubAnnotations, githubError, githubStepSummary } from './render/github.js';
@@ -169,8 +169,8 @@ function commandTypo(word: string): string | undefined {
   });
 }
 
-/** Parses argv (without node and the script). Throws UsageError. */
-export function parseCli(argv: readonly string[]): CliArgs {
+/** Parses argv (without node and the script); `cwd` is where a bare folder argument is looked for. Throws UsageError. */
+export function parseCli(argv: readonly string[], cwd: string = process.cwd()): CliArgs {
   let parsed;
   try {
     parsed = parseArgs({
@@ -205,14 +205,15 @@ export function parseCli(argv: readonly string[]): CliArgs {
   const { values, positionals } = parsed;
   const rest = [...positionals];
   let command: CliArgs['command'] = 'scan';
-  if (rest[0] === 'scan' || rest[0] === 'seal' || rest[0] === 'mcp') command = rest.shift() as 'scan' | 'seal' | 'mcp';
+  const named = rest[0] === 'scan' || rest[0] === 'seal' || rest[0] === 'mcp';
+  if (named) command = rest.shift() as 'scan' | 'seal' | 'mcp';
   else if (rest[0] === 'help' || rest[0] === 'version') return { ...defaults(), command: rest[0] };
   if (command === 'mcp' && (rest.length > 0 || Object.keys(values).some((k) => k !== 'help'))) {
     throw new UsageError('`depguard mcp` takes no arguments; tools receive their options from the client');
   }
   // `depguard seel app`: a mistyped command reads as a path, so name the command it was probably meant to be.
-  const typo = command === 'scan' && positionals[0] === rest[0] && rest[0] !== undefined ? commandTypo(rest[0]) : undefined;
-  if (typo !== undefined && (rest.length > 1 || !existsSync(path.resolve(rest[0] as string)))) {
+  const typo = !named && !values.help && rest[0] !== undefined ? commandTypo(rest[0]) : undefined;
+  if (typo !== undefined && (rest.length > 1 || !existsSync(path.resolve(cwd, rest[0] as string)))) {
     throw new UsageError(`unknown command "${rest[0] as string}" (did you mean ${typo}?)`);
   }
   if (rest.length > 1) throw new UsageError(`unexpected argument: ${rest[1]}`);
@@ -356,24 +357,34 @@ async function prepareConsults(args: CliArgs, io: CliIo, dir: string, cwd: strin
     const osvUrl = io.env['DEPGUARD_OSV_URL'];
     if (osvUrl !== undefined && osvUrl !== '' && !/^https?:\/\/\S+$/i.test(osvUrl)) throw new GateError(`DEPGUARD_OSV_URL must be an http(s) URL, got "${clean(osvUrl)}"`);
     const client = createAdvisoryClient({ ...(osvUrl ? { url: osvUrl } : {}), ...(io.fetch ? { fetch: io.fetch } : {}) });
-    try {
-      const only = new Set(args.only);
-      await client.prefetch(ledgerPairs(readLedger(dir)).filter(([name]) => only.size === 0 || only.has(name)));
-    } catch (error) {
-      if (error instanceof AdvisoryError) throw new GateError(`--advisories: ${error.message}; retry, or drop --advisories`);
-      throw error;
+    const ledger = readLedger(dir);
+    const publicPaths = publicLedgerPaths(ledger, publicRegistryHosts(io.env));
+    // Nothing is sent for a tree the scan is about to refuse (no node_modules at all).
+    if (existsSync(path.join(dir, 'node_modules'))) {
+      try {
+        const only = new Set(args.only);
+        await client.prefetch(ledgerPairs(ledger, publicPaths).filter(([name]) => only.size === 0 || only.has(name)));
+      } catch (error) {
+        if (error instanceof AdvisoryError) throw new GateError(`--advisories: ${error.message}; retry, or drop --advisories`);
+        throw error;
+      }
     }
-    const flagged = new Set<string>();
-    const failures: string[] = [];
-    consultants.push(advisoryExaminer(client, flagged, failures));
+    const tally = { flagged: new Set<string>(), failures: [] as string[], skipped: new Set<string>() };
+    consultants.push(advisoryExaminer(client, publicPaths, tally));
     marks.push((result) => {
       // A lookup that failed mid-scan (a stray, a drifted version) must not let its release pass unchecked.
-      if (failures.length > 0) {
-        const more = failures.length > 1 ? ` (+${failures.length - 1} more)` : '';
-        throw new GateError(`--advisories: could not look up ${failures[0]}${more}; retry, or drop --advisories`);
+      if (tally.failures.length > 0) {
+        const more = tally.failures.length > 1 ? ` (+${tally.failures.length - 1} more)` : '';
+        throw new GateError(`--advisories: could not look up ${tally.failures[0]}${more}; retry, or drop --advisories`);
       }
-      const releases = new Set(result.patients.filter((p) => flagged.has(p.id)).map((p) => `${p.name}@${p.version}`));
-      return { ...result, advisories: { source: 'osv', checked: client.checked, malicious: releases.size } };
+      // A gate that was asked for must not pass having checked nothing (a lockfile that resolves through a mirror).
+      if (client.checked === 0 && tally.skipped.size > 0) {
+        throw new GateError(
+          `--advisories looked nothing up: none of the ${tally.skipped.size} installed packages resolves from the public npm registry, and names from other registries are never sent. If your registry mirrors registry.npmjs.org, name its host in DEPGUARD_ADVISORY_REGISTRIES; otherwise drop --advisories`,
+        );
+      }
+      const releases = new Set(result.patients.filter((p) => tally.flagged.has(p.id)).map((p) => `${p.name}@${p.version}`));
+      return { ...result, advisories: { source: 'osv', checked: client.checked, malicious: releases.size, ...(tally.skipped.size > 0 ? { notLookedUp: tally.skipped.size } : {}) } };
     });
   }
   return { consultants, decorate: (result) => marks.reduce((r, mark) => mark(r), result) };
@@ -394,12 +405,14 @@ async function runScan(args: CliArgs, io: CliIo): Promise<number> {
     options.cache = path.resolve(cwd, args.cache);
     checkCacheDir(options.cache);
   }
+  // Local refusals first: nothing is looked up for a run that is refused anyway.
+  const sealFile = args.command === 'seal' ? path.resolve(cwd, args.out ?? path.join(located.dir, DEFAULT_SEAL_FILE)) : undefined;
+  if (sealFile !== undefined) checkSealTarget(sealFile, located.dir);
+  if (args.advisories) assertNpmInstall(located.dir);
   const consults = await prepareConsults(args, io, located.dir, cwd);
   const recorder = args.command === 'seal' ? sealRecorder() : undefined;
   const consultants = recorder ? [recorder.examiner, ...consults.consultants] : consults.consultants;
   if (consultants.length > 0) options.consultants = consultants;
-  const sealFile = args.command === 'seal' ? path.resolve(cwd, args.out ?? path.join(located.dir, DEFAULT_SEAL_FILE)) : undefined;
-  if (sealFile !== undefined) checkSealTarget(sealFile, located.dir);
   const run = io.scan ?? scan;
   const live = wantsLiveView(io, args);
 
@@ -413,11 +426,34 @@ async function runScan(args: CliArgs, io: CliIo): Promise<number> {
   try {
     result = await examine(args, io, options, report, live, run, cwd, consults.decorate);
     if (recorder && sealFile !== undefined) sealIt(result, recorder.snapshots, sealFile, args, io, report);
+    writeReport(result, args, cwd);
   } finally {
     if (github) io.stdout.write(`::${token}::\n`);
   }
   reportGithub(result, io, args);
   return exitCodeFor(result.verdict);
+}
+
+/**
+ * The report goes last, after the SARIF file and the seal: the GitHub Action (and any script)
+ * reads its verdict, so it must not exist when an earlier write failed.
+ */
+function writeReport(result: ScanResult, args: CliArgs, cwd: string): void {
+  if (args.report === undefined) return;
+  const file = path.resolve(cwd, args.report);
+  try {
+    writeAtomic(file, `${safeJson(result)}\n`);
+  } catch (error) {
+    throw new GateError(`could not write the --report file ${file}: ${(error as Error).message}`);
+  }
+}
+
+function removeRegularFile(file: string): void {
+  try {
+    if (lstatSync(file).isFile()) rmSync(file);
+  } catch {
+    // Nothing there, or nothing we may remove: the write itself will say so.
+  }
 }
 
 /** The seal must not live in the tree it vouches for. */
@@ -507,6 +543,8 @@ async function examine(
   if (refusal !== undefined) throw new GateError(refusal);
   const result = decorate(gateResult(scanned));
 
+  // A report left by an earlier run must not outlive a failure of this one (see writeReport).
+  if (args.report !== undefined) removeRegularFile(path.resolve(cwd, args.report));
   if (args.sarif !== undefined) {
     const file = path.resolve(cwd, args.sarif);
     let lockfileText: string | undefined;
@@ -521,15 +559,6 @@ async function examine(
       writeAtomic(file, `${safeJson(toSarif({ ...result, root: realPath(result.root), lockfile: realPath(result.lockfile) }, { base, ...(lockfileText === undefined ? {} : { lockfileText }) }))}\n`);
     } catch (error) {
       throw new GateError(`could not write the --sarif file ${file}: ${(error as Error).message}`);
-    }
-  }
-  // The report goes last: the GitHub Action reads its verdict, so it must not exist when a later write failed.
-  if (args.report !== undefined) {
-    const file = path.resolve(cwd, args.report);
-    try {
-      writeAtomic(file, `${safeJson(result)}\n`);
-    } catch (error) {
-      throw new GateError(`could not write the --report file ${file}: ${(error as Error).message}`);
     }
   }
   if (args.json) {
@@ -555,7 +584,7 @@ function fail(io: CliIo, message: string, json: boolean): number {
 export async function main(argv: readonly string[], io: CliIo = defaultIo()): Promise<number> {
   let args: CliArgs;
   try {
-    args = parseCli(argv);
+    args = parseCli(argv, io.cwd ?? process.cwd());
   } catch (error) {
     return fail(io, `${(error as Error).message} (run depguard --help)`, argv.includes('--json'));
   }

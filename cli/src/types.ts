@@ -383,6 +383,8 @@ export interface AdvisoryReference {
   checked: number;
   /** Known-malicious releases found among them. */
   malicious: number;
+  /** Installed packages not looked up: not from the public npm registry (or a mirror DEPGUARD_ADVISORY_REGISTRIES names). */
+  notLookedUp?: number;
 }
 
 export interface ScanOptions {

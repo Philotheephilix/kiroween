@@ -96,12 +96,18 @@ function cut(text: string): string {
   return text.length <= MAX_MESSAGE ? text : `${text.slice(0, MAX_MESSAGE - 1)}…`;
 }
 
-function rules(): unknown[] {
-  const out: unknown[] = FINDING_CODES.map((code) => {
+/**
+ * Every catalogue code as a rule at its catalogue severity, plus one variant rule
+ * (`CODE/warn`) for each code an organ reported at a lower severity: GitHub takes an
+ * alert's security severity from its rule, so a scar must not borrow a MONSTER's 9.5.
+ */
+function rules(variants: ReadonlyMap<string, Severity>): unknown[] {
+  const rule = (code: string, severity?: Severity): unknown => {
     const entry = CATALOGUE[code];
     if (!entry) throw new Error(`no catalogue entry for ${code}`);
+    const level = severity ?? entry.severity;
     return {
-      id: code,
+      id: severity === undefined ? code : `${code}/${severity}`,
       name: code
         .toLowerCase()
         .split('_')
@@ -111,10 +117,12 @@ function rules(): unknown[] {
       fullDescription: { text: entry.meaning },
       help: { text: entry.remedy, markdown: `${entry.meaning}\n\n**What to do:** ${entry.remedy}` },
       helpUri: HELP_URI,
-      defaultConfiguration: { level: LEVEL[entry.severity] },
-      properties: { tags: ['security', 'supply-chain', entry.organ], 'security-severity': SECURITY_SEVERITY[entry.severity] },
+      defaultConfiguration: { level: LEVEL[level] },
+      properties: { tags: ['security', 'supply-chain', entry.organ], 'security-severity': SECURITY_SEVERITY[level] },
     };
-  });
+  };
+  const out: unknown[] = FINDING_CODES.map((code) => rule(code));
+  for (const [id, severity] of variants) out.push(rule(id.slice(0, id.lastIndexOf('/')), severity));
   out.push({
     id: UNKNOWN_RULE,
     name: 'unknownBody',
@@ -136,6 +144,7 @@ export function toSarif(result: ScanResult, opts: SarifOptions = {}): unknown {
   const results: unknown[] = [];
   // Two findings with the same code, package, file and organ (two MAL advisories, say) need distinct fingerprints, or code scanning merges them.
   const seen = new Map<string, number>();
+  const variants = new Map<string, Severity>();
   const findingResult = (r: PatientResult, f: Finding): unknown => {
     const parts = [f.code, r.id, f.file ?? '', f.organ];
     const key = parts.join('\0');
@@ -144,13 +153,16 @@ export function toSarif(result: ScanResult, opts: SarifOptions = {}): unknown {
     const who = visible(`${r.name}${r.version === '' ? '' : `@${r.version}`}`);
     const where = visible(f.file === undefined ? r.id : `${r.id}/${f.file}`);
     const text = cut(`${f.severity === 'critical' ? 'MONSTER' : 'Scar'} ${who} (${where}): ${visible(f.message)}${f.detail ? `\n${f.detail.split('\n').slice(0, 12).map(visible).join('\n')}` : ''}`);
+    const downgraded = CATALOGUE[f.code] !== undefined && CATALOGUE[f.code]?.severity !== f.severity;
+    const ruleId = downgraded ? `${f.code}/${f.severity}` : f.code;
+    if (downgraded) variants.set(ruleId, f.severity);
     const out: Record<string, unknown> = {
-      ruleId: f.code,
+      ruleId,
       level: LEVEL[f.severity],
       message: { text },
       locations: [at(r)],
       partialFingerprints: { 'dependencyGuard/v1': n === 0 ? fingerprint(...parts) : fingerprint(...parts, String(n)) },
-      properties: { organ: f.organ, package: `${r.name}@${r.version}`, installPath: r.id, verdict: r.verdict },
+      properties: { organ: f.organ, package: visible(`${r.name}@${r.version}`), installPath: visible(r.id), verdict: r.verdict },
     };
     if (f.file !== undefined) {
       out['relatedLocations'] = [{ id: 1, physicalLocation: { artifactLocation: artifact(path.join(result.root, ...r.id.split('/'), ...f.file.split('/')), base) }, message: { text: 'the file on disk' } }];
@@ -170,7 +182,7 @@ export function toSarif(result: ScanResult, opts: SarifOptions = {}): unknown {
         message: { text: cut(`UNKNOWN ${visible(`${r.name}@${r.version}`)} (${visible(r.id)}): ${visible(why)}`) },
         locations: [at(r)],
         partialFingerprints: { 'dependencyGuard/v1': fingerprint(UNKNOWN_RULE, r.id) },
-        properties: { package: `${r.name}@${r.version}`, installPath: r.id, verdict: r.verdict },
+        properties: { package: visible(`${r.name}@${r.version}`), installPath: visible(r.id), verdict: r.verdict },
       });
     }
   }
@@ -185,7 +197,7 @@ export function toSarif(result: ScanResult, opts: SarifOptions = {}): unknown {
             semanticVersion: result.tool.version,
             version: result.tool.version,
             informationUri: INFORMATION_URI,
-            rules: rules(),
+            rules: rules(new Map([...variants].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))),
           },
         },
         automationDetails: { id: `dependency-guard/${automationPath(base, result.root)}/` },

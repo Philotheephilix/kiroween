@@ -1,17 +1,17 @@
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { chmod, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cachePathFor } from '../src/cache.js';
 import { main, parseCli, UsageError } from '../src/cli.js';
 import type { CliIo } from '../src/cli.js';
-import { AdvisoryError, createAdvisoryClient, isMalwareId, isPublicRegistry } from '../src/consult/advisories.js';
-import { canonicalJson, compareWithSeal, readSeal, sealDigest, sealPackage, SEAL_FORMAT } from '../src/consult/seal.js';
+import { AdvisoryError, createAdvisoryClient, isMalwareId, isPublicRegistry, publicLedgerPaths, publicRegistryHosts } from '../src/consult/advisories.js';
+import { canonicalJson, compareWithSeal, readSeal, sealDigest, sealPackage, SEAL_FORMAT, writeAtomic } from '../src/consult/seal.js';
 import type { Snapshot } from '../src/consult/seal.js';
 import type { SealFile } from '../src/consult/seal.js';
 import { GateError } from '../src/gate.js';
 import { parseSri, sriOf } from '../src/sri.js';
-import type { Finding, ScanResult } from '../src/types.js';
+import type { Finding, Ledger, ScanResult } from '../src/types.js';
 import { buildTgz, makeTempDir, removeDir, writeTree } from './helpers/tarballs.js';
 import type { FileTree } from './helpers/tarballs.js';
 
@@ -169,6 +169,39 @@ describe('depguard seal and --against', () => {
     expect(scar[0]?.detail).toBe('~ index.js');
   });
 
+  it('condemns changed files under a bumped version when no published body can vouch for the new one', async () => {
+    await add('local', '0.1.0', { resolved: 'file:vendor/local-0.1.0.tgz', cached: false });
+    await writeLock();
+    expect((await depguard(['seal', ...OFFLINE])).code).toBe(0);
+    lock['node_modules/local'] = { ...lock['node_modules/local'], version: '0.1.1' };
+    await writeLock();
+    await writeFile(path.join(root, 'node_modules/local/index.js'), '// stitched\n');
+    const { code, result } = await jsonScan([...OFFLINE, '--against', SEAL]);
+    expect(code).toBe(1);
+    const broken = findings(result, 'node_modules/local', 'seal');
+    expect(broken.map((f) => [f.code, f.severity])).toEqual([['SEAL_BROKEN', 'critical']]);
+    expect(broken[0]?.message).toMatch(/1 file changed since the seal of .*, which records local@0\.1\.0 here; no published body can vouch for local@0\.1\.1/);
+    expect(broken[0]?.detail).toBe('~ index.js');
+  });
+
+  it('writes no report when the seal cannot be written, and leaves no stale one behind', async () => {
+    await mkdir(path.join(root, 'taken'));
+    await writeFile(path.join(root, 'report.json'), '{"verdict":"ALIVE"}\n');
+    const run = await depguard(['seal', ...OFFLINE, '--out', 'taken', '--report', 'report.json']);
+    expect(run.code).toBe(2);
+    expect(run.err).toMatch(/could not write the seal/);
+    expect(existsSync(path.join(root, 'report.json'))).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('writes through a symlink in place, as the user named it', async () => {
+    await writeFile(path.join(work, 'target.json'), 'old\n');
+    await symlink(path.join(work, 'target.json'), path.join(work, 'link.json'));
+    writeAtomic(path.join(work, 'link.json'), 'new\n');
+    expect(lstatSync(path.join(work, 'link.json')).isSymbolicLink()).toBe(true);
+    expect(readFileSync(path.join(work, 'target.json'), 'utf8')).toBe('new\n');
+    expect(() => writeAtomic(path.join(work, 'nowhere', 'x.json'), '1')).toThrow(/the folder .*nowhere does not exist/);
+  });
+
   it('marks packages installed or upgraded after the seal, without condemning them', async () => {
     await sealProject();
     await add('gamma', '1.0.0');
@@ -302,9 +335,9 @@ describe('--advisories', () => {
     vi.stubEnv('NODE_USE_ENV_PROXY', '');
     try {
       const unreachable = (async () => {
-        throw new TypeError('fetch failed', { cause: new Error('getaddrinfo ENOTFOUND osv.test') });
+        throw new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo ENOTFOUND osv.test'), { code: 'ENOTFOUND' }) });
       }) as typeof fetch;
-      await expect(createAdvisoryClient({ url: 'https://osv.test', fetch: unreachable }).prefetch([['a', '1.0.0']])).rejects.toThrow(/ENOTFOUND osv\.test \(a proxy is set in HTTPS_PROXY, but Node\.js only uses it with NODE_USE_ENV_PROXY=1\)/);
+      await expect(createAdvisoryClient({ url: 'https://osv.test', fetch: unreachable }).prefetch([['a', '1.0.0']])).rejects.toThrow(/ENOTFOUND osv\.test \(a proxy is set in HTTPS_PROXY, but Node\.js only uses it with NODE_USE_ENV_PROXY=1, on 22\.21 or newer\)/);
       const busy = fakeOsv({}, { fail: 99 });
       await expect(createAdvisoryClient({ url: 'https://osv.test', fetch: busy.fetch }).prefetch([['a', '1.0.0']])).rejects.toThrow(/HTTP \d+$/);
     } finally {
@@ -330,11 +363,12 @@ describe('--advisories', () => {
     for (const t of timers) expect(t.hasRef()).toBe(true);
   });
 
-  it('refuses the scan (exit 2) when a lookup fails mid-scan, so a stray is never passed unchecked', async () => {
+  it('refuses the scan (exit 2) when a lookup fails mid-scan, so a drifted identity is never passed unchecked', async () => {
     await add('alpha', '1.0.0');
-    await add('stray', '6.6.6');
-    delete lock['node_modules/stray'];
+    await add('beta', '1.0.0');
     await writeLock();
+    // The installed manifest claims another identity than the lockfile: only the scan itself looks that one up.
+    await writeFile(path.join(root, 'node_modules', 'beta', 'package.json'), `${JSON.stringify({ name: 'stray', version: '6.6.6', main: 'index.js' })}\n`);
     const osv = fakeOsv({});
     const flaky = (async (input: string | URL | Request, init?: RequestInit) =>
       String(init?.body ?? '').includes('"stray"') ? new Response('busy', { status: 503 }) : osv.fetch(input, init)) as typeof fetch;
@@ -342,6 +376,66 @@ describe('--advisories', () => {
     expect(run.code).toBe(2);
     expect(run.err).toMatch(/--advisories: could not look up stray@6\.6\.6: .*retry, or drop --advisories/);
   }, 15_000);
+
+  it('refuses (exit 2) when nothing at all could be looked up, and names the setting for a mirror', async () => {
+    await add('billing', '3.1.0', { resolved: 'https://npm.internal.example/billing/-/billing-3.1.0.tgz' });
+    await writeLock();
+    const osv = fakeOsv({});
+    const refused = await depguard(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: osv.fetch, env: { DEPGUARD_OSV_URL: 'https://osv.test' } });
+    expect(refused.code).toBe(2);
+    expect(refused.err).toMatch(/--advisories looked nothing up: .*DEPGUARD_ADVISORY_REGISTRIES/);
+    expect(osv.batches).toEqual([]);
+
+    const mirrored = await jsonScan(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: osv.fetch, env: { DEPGUARD_OSV_URL: 'https://osv.test', DEPGUARD_ADVISORY_REGISTRIES: 'npm.internal.example' } });
+    expect(mirrored.result.advisories).toMatchObject({ checked: 1 });
+    expect(mirrored.result.advisories?.notLookedUp).toBeUndefined();
+  });
+
+  it('says how many packages were not looked up', async () => {
+    await add('alpha', '1.0.0');
+    await add('billing', '3.1.0', { resolved: 'https://npm.internal.example/billing/-/billing-3.1.0.tgz' });
+    await writeLock();
+    const osv = fakeOsv({});
+    const { result } = await jsonScan(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: osv.fetch, env: { DEPGUARD_OSV_URL: 'https://osv.test' } });
+    expect(result.advisories).toMatchObject({ checked: 1, notLookedUp: 1 });
+    const text = await depguard(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: osv.fetch, env: { DEPGUARD_OSV_URL: 'https://osv.test' } });
+    expect(text.out).toMatch(/1 not from the public registry, not looked up/);
+  });
+
+  it('refuses an OSV answer that is not JSON, without a network hint', async () => {
+    const html = (async () => new Response('<html>proxy login</html>', { status: 200 })) as typeof fetch;
+    vi.stubEnv('HTTPS_PROXY', 'http://proxy.test:3128');
+    try {
+      const rejected = createAdvisoryClient({ url: 'https://osv.test', fetch: html }).prefetch([['a', '1.0.0']]);
+      await expect(rejected).rejects.toThrow(/answered with something that is not JSON/);
+      await expect(createAdvisoryClient({ url: 'https://osv.test', fetch: html }).prefetch([['a', '1.0.0']])).rejects.not.toThrow(/NODE_USE_ENV_PROXY/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('looks up only installed packages that come from the public registry', () => {
+    const entry = (p: string, extra: Partial<Ledger['entries'][number]> = {}): Ledger['entries'][number] => ({ path: p, name: p.split('node_modules/').pop() ?? p, version: '1.0.0', ...extra });
+    const ledger: Ledger = {
+      lockfilePath: '/p/package-lock.json',
+      lockfileVersion: 3,
+      root: '/p',
+      entries: [
+        entry('node_modules/pub', { resolved: 'https://registry.npmjs.org/pub/-/pub-1.0.0.tgz' }),
+        entry('node_modules/pub/node_modules/kid', { inBundle: true }),
+        entry('node_modules/priv', { resolved: 'https://npm.internal.example/priv/-/priv-1.0.0.tgz' }),
+        entry('node_modules/priv/node_modules/hidden', { inBundle: true }),
+        entry('node_modules/ws', { link: true, resolved: 'packages/ws' }),
+        entry('packages/ws', { name: 'ws' }),
+        entry('node_modules/local', { resolved: 'file:vendor/local.tgz' }),
+        entry('node_modules/old'),
+      ],
+    };
+    expect([...publicLedgerPaths(ledger, publicRegistryHosts({}))].sort()).toEqual(['node_modules/old', 'node_modules/pub', 'node_modules/pub/node_modules/kid']);
+    const mirror = publicRegistryHosts({ DEPGUARD_ADVISORY_REGISTRIES: ' npm.internal.example , ' });
+    expect(publicLedgerPaths(ledger, mirror).has('node_modules/priv/node_modules/hidden')).toBe(true);
+    expect(isPublicRegistry('https://npm.internal.example/a.tgz', mirror)).toBe(true);
+  });
 
   it('never sends the name of a package from a private registry', async () => {
     await add('alpha', '1.0.0');

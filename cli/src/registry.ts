@@ -57,16 +57,27 @@ function stripTrailingSlashes(url: string): string {
   return url.slice(0, end);
 }
 
-/** `npm_config_registry`, else https://registry.npmjs.org; never a trailing slash. */
-/**
- * A hint for a request that never got an answer: Node's fetch ignores HTTPS_PROXY unless
- * NODE_USE_ENV_PROXY=1, so behind a proxy every lookup fails with a DNS or connect error.
- */
-export function proxyHint(env: NodeJS.ProcessEnv = process.env): string {
-  const proxy = env['HTTPS_PROXY'] || env['https_proxy'] || env['HTTP_PROXY'] || env['http_proxy'];
-  return proxy && env['NODE_USE_ENV_PROXY'] !== '1' ? ' (a proxy is set in HTTPS_PROXY, but Node.js only uses it with NODE_USE_ENV_PROXY=1)' : '';
+const NETWORK_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']);
+
+/** A request that got no HTTP answer at all: DNS, connect, reset or timeout (fetch wraps the cause). */
+export function isNetworkError(error: unknown): boolean {
+  for (let e: unknown = error, depth = 0; e instanceof Error && depth < 4; e = e.cause, depth++) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if ((code !== undefined && NETWORK_CODES.has(code)) || e.name === 'TimeoutError' || e.name === 'ConnectTimeoutError') return true;
+  }
+  return false;
 }
 
+/**
+ * A hint for a request that never got an answer: Node's fetch ignores a proxy set in the
+ * environment unless NODE_USE_ENV_PROXY=1 (Node.js 22.21 or newer), so behind one every lookup fails.
+ */
+export function proxyHint(env: NodeJS.ProcessEnv = process.env): string {
+  const name = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'].find((n) => env[n]);
+  return name !== undefined && env['NODE_USE_ENV_PROXY'] !== '1' ? ` (a proxy is set in ${name}, but Node.js only uses it with NODE_USE_ENV_PROXY=1, on 22.21 or newer)` : '';
+}
+
+/** `npm_config_registry`, else https://registry.npmjs.org; never a trailing slash. */
 export function defaultRegistry(env: NodeJS.ProcessEnv = process.env): string {
   const configured = env.npm_config_registry || env.NPM_CONFIG_REGISTRY;
   return stripTrailingSlashes(configured || NPM_REGISTRY);
