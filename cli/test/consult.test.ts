@@ -1,12 +1,12 @@
 import { chmod, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
-import { closeSync, existsSync, lstatSync, openSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, statSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cachePathFor } from '../src/cache.js';
 import { main, parseCli, UsageError } from '../src/cli.js';
 import type { CliIo } from '../src/cli.js';
 import { AdvisoryError, createAdvisoryClient, isMalwareId, isPublicRegistry, publicLedgerPaths, publicRegistryHosts } from '../src/consult/advisories.js';
-import { canonicalJson, compareWithSeal, readSeal, sealDigest, sealPackage, SEAL_FORMAT, writeAtomic } from '../src/consult/seal.js';
+import { canonicalJson, compareWithSeal, isDescriptorPath, readSeal, sealDigest, sealPackage, SEAL_FORMAT, writeAtomic } from '../src/consult/seal.js';
 import type { Snapshot } from '../src/consult/seal.js';
 import type { SealFile } from '../src/consult/seal.js';
 import { GateError } from '../src/gate.js';
@@ -228,13 +228,17 @@ describe('depguard seal and --against', () => {
     const fd = openSync(out, 'w');
     try {
       const inode = statSync(out).ino;
+      writeSync(fd, 'the human report\n');
       writeAtomic(`/dev/fd/${fd}`, '{"ok":true}\n');
-      expect(readFileSync(out, 'utf8')).toBe('{"ok":true}\n');
+      writeSync(fd, 'more output\n');
+      expect(readFileSync(out, 'utf8')).toBe('the human report\n{"ok":true}\nmore output\n');
       expect(statSync(out).ino).toBe(inode);
       expect(lstatSync(`/dev/fd/${fd}`).isSymbolicLink()).toBe(true);
     } finally {
       closeSync(fd);
     }
+    expect(['/dev/stdout', '/dev/stderr', '/dev/fd/3', '/proc/self/fd/1', '/proc/42/fd/7'].every(isDescriptorPath)).toBe(true);
+    expect(['/dev/shm/report.json', '/dev/null', '/proc/self/environ', '/devx/stdout'].some(isDescriptorPath)).toBe(false);
   });
 
   it('prints no JSON verdict, and writes no report, when the --report file cannot be written', async () => {
@@ -475,21 +479,23 @@ describe('--advisories', () => {
     expect(result.advisories?.notLookedUp).toBeUndefined();
   }, 15_000);
 
-  it('never sends a stray that sits in a private package\'s folder or says it came from a private registry', async () => {
+  it('never sends a stray that sits in a private package\'s folder, but does look up one in a workspace\'s node_modules', async () => {
     await add('alpha', '1.0.0');
     await add('billing', '3.1.0', { resolved: 'https://npm.internal.example/billing/-/billing-3.1.0.tgz' });
     await writeLock();
     await writeTree(path.join(root, 'node_modules/billing/node_modules/secret-helper'), pkgTree('secret-helper', '1.0.0'));
-    await writeTree(path.join(root, 'node_modules/ledger-less'), {
-      'package.json': `${JSON.stringify({ name: 'ledger-less', version: '2.0.0', _resolved: 'https://npm.internal.example/ledger-less/-/ledger-less-2.0.0.tgz' })}\n`,
-    });
+    lock['packages/app'] = { name: 'app', version: '1.0.0' };
+    lock['node_modules/app'] = { resolved: 'packages/app', link: true };
+    await writeLock();
+    await writeTree(path.join(root, 'packages/app'), { 'package.json': '{"name":"app","version":"1.0.0"}\n' });
+    await writeTree(path.join(root, 'packages/app/node_modules/evil'), pkgTree('evil', '6.6.6'));
     const sent: string[] = [];
     const osv = fakeOsv({});
     const spy = (async (input: string | URL | Request, init?: RequestInit) => (sent.push(String(init?.body ?? '')), osv.fetch(input, init))) as typeof fetch;
     await jsonScan(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: spy, env: { DEPGUARD_OSV_URL: 'https://osv.test' } });
     expect(sent.join('')).toContain('"alpha"');
     expect(sent.join('')).not.toContain('secret-helper');
-    expect(sent.join('')).not.toContain('ledger-less');
+    expect(sent.join('')).toContain('"evil"');
   }, 15_000);
 
   it('retries an answer that is not JSON (a passing proxy page), then succeeds', async () => {
@@ -533,7 +539,7 @@ describe('--advisories', () => {
     const mirror = publicRegistryHosts({ DEPGUARD_ADVISORY_REGISTRIES: ' npm.internal.example , ' });
     expect(publicLedgerPaths(ledger, mirror).has('node_modules/priv/node_modules/hidden')).toBe(true);
     expect(isPublicRegistry('https://npm.internal.example/a.tgz', mirror)).toBe(true);
-    expect(isPublicRegistry('https://npm.internal.example:8443/a.tgz', mirror)).toBe(true);
+    expect(isPublicRegistry('https://npm.internal.example:8443/a.tgz', mirror)).toBe(false);
     expect(isPublicRegistry('https://npm.example/a.tgz', publicRegistryHosts({ DEPGUARD_ADVISORY_REGISTRIES: 'npm.example:443' }))).toBe(true);
     const ported = publicRegistryHosts({ DEPGUARD_ADVISORY_REGISTRIES: 'nexus.example:8443' });
     expect(isPublicRegistry('https://nexus.example:8443/repository/npm-proxy/a/-/a-1.0.0.tgz', ported)).toBe(true);

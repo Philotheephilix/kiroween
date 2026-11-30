@@ -425,6 +425,7 @@ async function examine(lab: Lab, patient: Patient, planned: readonly string[], e
         return id === undefined ? undefined : lab.known.get(lab.links.get(id) ?? id);
       },
       patches: lab.patches.forPatient(patient.id),
+      patientAt: (id) => lab.known.get(id),
     };
     if (own.body) ctx.body = own.body;
     if (own.failure) ctx.reanimationError = own.failure;

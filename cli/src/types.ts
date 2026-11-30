@@ -279,6 +279,8 @@ export interface ExamContext {
    * script copied from a package the patient's published manifest declares.
    */
   publishedBody(name: string, version: string): Promise<Body | undefined>;
+  /** The patient at an install path, if the scan knows one (to judge a bundled package by its bundler). */
+  patientAt?(id: string): Patient | undefined;
 }
 
 export interface Examiner {

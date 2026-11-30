@@ -1,9 +1,9 @@
-import { existsSync, lstatSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, fstatSync, lstatSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { defineExaminer, finding, printable, trueBodyOf } from '../crew/shared.js';
+import { ancestorIds, defineExaminer, finding, printable, trueBodyOf } from '../crew/shared.js';
 import { GateError } from '../gate.js';
 import { sriOf } from '../sri.js';
-import type { Examiner, Finding, InstalledBody, Patient, ScanResult, SealReference, Verdict } from '../types.js';
+import type { ExamContext, Examiner, Finding, InstalledBody, LedgerEntry, Patient, ScanResult, SealReference, Verdict } from '../types.js';
 import { VERSION } from '../version.js';
 
 /**
@@ -173,12 +173,21 @@ export function buildSeal(result: ScanResult, snapshots: ReadonlyMap<string, Sna
 
 /**
  * Writes through a temporary file and a rename, so a reader never sees half a file; the temporary file
- * never stays behind. A path under /dev or /proc (/dev/stdout, /dev/fd/3), or one that leads to a device
- * or a pipe, is written in place, where a rename would fail or replace the descriptor's link. A symlink to a file is replaced, never written through: it could
+ * never stays behind. A descriptor path (/dev/stdout, /dev/fd/3) is written to the descriptor itself, and a path that leads to a
+ * device or a pipe is written in place, where a rename would fail or replace the descriptor's link. A symlink to a file is replaced, never written through: it could
  * point anywhere, node_modules included.
  */
 export function writeAtomic(file: string, text: string): void {
-  if (writesInPlace(file)) {
+  if (isDescriptorPath(file)) {
+    // Written to this process's own descriptor, at its offset: reopening it would truncate a redirected file
+    // (`> out.json`, after the human report) or write where later output then overwrites it.
+    // A pipe or a terminal is reopened (blocking), as before: Node keeps its own end of a pipe non-blocking.
+    const fd = ownDescriptor(file);
+    if (fd !== undefined && fstatSync(fd).isFile()) writeFileSync(fd, text);
+    else writeFileSync(file, text, { flag: 'a' });
+    return;
+  }
+  if (isDeviceOrPipe(file)) {
     writeFileSync(file, text);
     return;
   }
@@ -196,9 +205,21 @@ export function writeAtomic(file: string, text: string): void {
   }
 }
 
-function writesInPlace(file: string): boolean {
-  // /dev/stdout and /dev/fd/N are links to whatever the descriptor is, a regular file too when output is redirected.
-  if (process.platform !== 'win32' && /^\/(dev|proc)\//.test(path.resolve(file))) return true;
+/** /dev/stdout, /dev/fd/N, /proc/self/fd/N: links to whatever a descriptor is, a regular file too when output is redirected. */
+export function isDescriptorPath(file: string): boolean {
+  return process.platform !== 'win32' && /^\/(?:dev\/(?:stdout|stderr|fd\/\d+)|proc\/(?:self|\d+)\/fd\/\d+)$/.test(path.resolve(file));
+}
+
+function ownDescriptor(file: string): number | undefined {
+  const resolved = path.resolve(file);
+  if (resolved === '/dev/stdout') return 1;
+  if (resolved === '/dev/stderr') return 2;
+  const match = /^\/(?:dev\/fd|proc\/(?:self|(\d+))\/fd)\/(\d+)$/.exec(resolved);
+  if (!match || (match[1] !== undefined && Number(match[1]) !== process.pid)) return undefined;
+  return Number(match[2]);
+}
+
+function isDeviceOrPipe(file: string): boolean {
   try {
     const target = statSync(file);
     return !target.isFile() && !target.isDirectory();
@@ -365,7 +386,7 @@ function plural(n: number, noun: string): string {
 export function sealExaminer(seal: SealFile): Examiner {
   const sealedOn = day(seal.sealedAt);
   return defineExaminer('seal', 'Seal', async (ctx) => {
-    const { patient, reanimationError } = ctx;
+    const { patient } = ctx;
     if (patient.anomaly || !patient.installed) return { examined: false, summary: 'nothing installed here to hold to the seal', findings: [] };
     const sealed = Object.hasOwn(seal.packages, patient.id) ? seal.packages[patient.id] : undefined;
     if (!sealed) {
@@ -377,16 +398,11 @@ export function sealExaminer(seal: SealFile): Examiner {
     }
     if (sealed.name !== patient.name || sealed.version !== patient.version) {
       const was = `${sealed.name}@${sealed.version}`;
-      // With no published body at all (git, file:, a link, a version the registry does not have), the seal is
-      // the only check: a changed lockfile entry must not excuse changed files, or bumping its version would hide
-      // any edit. A body that only could not be fetched this run (offline, a network failure) is just stale.
+      // With no published body at all, the seal is the only check: a changed lockfile entry must not excuse
+      // changed files, or bumping its version would hide any edit. A body that only could not be fetched this
+      // run (offline, a network failure, a private registry depguard cannot sign in to) is just stale.
       const truth = await trueBodyOf(ctx);
-      const bundled = patient.ledger?.inBundle === true && !patient.ledger.integrity;
-      const unpublished = bundled
-        ? // Bundled: its body is its bundler's; none now, and none when sealed, means none to be had.
-          truth.body === undefined && sealed.verdict === 'UNKNOWN'
-        : reanimationError?.reason === 'NOT_REGISTRY_SOURCE' || reanimationError?.reason === 'NOT_FOUND' || patient.ledger?.link === true;
-      if (!truth.body && unpublished) {
+      if (!truth.body && hasNoPublishedBody(ctx)) {
         const now = snapshotOf(patient.installed);
         const diff = compareWithSeal(sealed, now);
         const changed = diff.changed.length + diff.added.length + diff.removed.length;
@@ -434,6 +450,24 @@ export function sealExaminer(seal: SealFile): Examiner {
     const summary = content > 0 || diff.modes.length === 0 ? `broken since the seal of ${sealedOn}` : `executable bits changed since ${sealedOn}`;
     return { examined: true, summary, findings };
   });
+}
+
+/**
+ * True when the lockfile itself says no published body exists: a git or file: source, or a link; for a
+ * bundled package, the same of the package that bundles it; for a stray, which no lockfile describes, a
+ * registry that has no such version. Never a fetch that merely failed.
+ */
+function hasNoPublishedBody(ctx: ExamContext): boolean {
+  const unpublished = (entry: LedgerEntry | undefined): boolean => entry !== undefined && (entry.link === true || (entry.resolved !== undefined && !/^https?:\/\//i.test(entry.resolved)));
+  const { patient } = ctx;
+  if (!patient.ledger) return ctx.reanimationError?.reason === 'NOT_FOUND';
+  if (!patient.ledger.inBundle || patient.ledger.integrity) return unpublished(patient.ledger);
+  // The nearest package above it that is not itself bundled is the one whose tarball carries it.
+  for (const ancestor of ancestorIds(patient.id).reverse()) {
+    const holder = ctx.patientAt?.(ancestor)?.ledger;
+    if (holder && (!holder.inBundle || holder.integrity)) return unpublished(holder);
+  }
+  return false;
 }
 
 /**
