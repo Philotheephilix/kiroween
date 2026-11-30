@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import {
   ACTION_STEPS,
   ACTION_WORKFLOW,
+  CONSULTS,
   CREW,
   KIRO,
   LIMITS,
@@ -132,8 +133,28 @@ describe('facts', () => {
     }
   });
 
+  it('the consultants are the seal, advisories and SARIF, and their codes are in the catalogue', () => {
+    assert.deepEqual(
+      CONSULTS.map((c) => c.kind),
+      ['seal', 'advisories', 'sarif'],
+    );
+    const catalogue = read('cli/src/catalogue.ts');
+    for (const { kind, example } of CONSULTS) {
+      if (!example) continue;
+      const entry = new RegExp(`${example.code}: \\{[^}]*?organ: '([^']+)'[^}]*?severity: '([^']+)'`).exec(catalogue);
+      assert.ok(entry, `${example.code} is not in cli/src/catalogue.ts`);
+      assert.equal(entry[1], kind);
+      assert.equal(entry[2], example.severity);
+    }
+    const cli = read('cli/src/cli.ts');
+    for (const flag of ['--sarif', '--advisories', 'depguard seal']) assert.ok(cli.includes(flag), flag);
+  });
+
   it('checkAgainstCatalogue fails the build on a missing code or a wrong organ or severity', () => {
-    const good: CatalogueEntry[] = CREW.map(({ organ, example }) => ({ code: example.code, organ, severity: example.severity, meaning: '', remedy: '' }));
+    const good: CatalogueEntry[] = [
+      ...CREW.map(({ organ, example }) => ({ code: example.code, organ, severity: example.severity, meaning: '', remedy: '' })),
+      ...CONSULTS.flatMap(({ kind, example }) => (example ? [{ code: example.code, organ: kind, severity: example.severity, meaning: '', remedy: '' }] : [])),
+    ];
     assert.doesNotThrow(() => checkAgainstCatalogue(good));
     assert.doesNotThrow(() => checkAgainstCatalogue([]));
     assert.throws(() => checkAgainstCatalogue(good.slice(1)), /does not define/);

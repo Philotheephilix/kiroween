@@ -19,8 +19,18 @@ export type OrganId = 'byte-diff' | 'script-sniffer' | 'provenance' | 'graph-dri
 
 export const ORGANS: readonly OrganId[] = ['byte-diff', 'script-sniffer', 'provenance', 'graph-drift'];
 
+/**
+ * Consultants: examiners called in on request, after the crew (`--against`
+ * a seal, `--advisories`). They vote exactly like an organ, but are not part
+ * of the crew, so a scan without them is unchanged.
+ */
+export type ConsultId = 'seal' | 'advisories';
+export const CONSULTS: readonly ConsultId[] = ['seal', 'advisories'];
+/** An organ of the crew or a consultant. */
+export type ExaminerId = OrganId | ConsultId;
+
 export interface Finding {
-  organ: OrganId;
+  organ: ExaminerId;
   severity: Severity;
   /** Stable machine-readable code, e.g. FILE_MODIFIED. Catalogue: .kiro/specs/autopsy-crew/design.md */
   code: string;
@@ -33,7 +43,7 @@ export interface Finding {
 }
 
 export interface OrganReport {
-  organ: OrganId;
+  organ: ExaminerId;
   vote: Vote;
   /** One short line shown next to the organ in the report. */
   summary: string;
@@ -272,7 +282,7 @@ export interface ExamContext {
 }
 
 export interface Examiner {
-  organ: OrganId;
+  organ: ExaminerId;
   /** Human title shown in the report, e.g. "Byte-diff". */
   title: string;
   examine(ctx: ExamContext): Promise<OrganReport>;
@@ -348,6 +358,31 @@ export interface ScanResult {
   /** Sorted: MONSTER first, then UNKNOWN, then ALIVE; ties by id. */
   patients: PatientResult[];
   absent: AbsentPackage[];
+  /** Set by `--against`: the seal every patient was also compared with. */
+  seal?: SealReference;
+  /** Set by `--advisories`: the malware advisory database every patient was looked up in. */
+  advisories?: AdvisoryReference;
+}
+
+export interface SealReference {
+  /** Absolute path of the seal file. */
+  file: string;
+  /** sha512 SRI of the seal's canonical content (what `--seal-digest` pins). */
+  digest: string;
+  /** When it was sealed (ISO 8601). */
+  sealedAt: string;
+  /** Packages the seal holds. */
+  packages: number;
+  /** The lockfile changed since the seal was made. */
+  lockfileChanged: boolean;
+}
+
+export interface AdvisoryReference {
+  source: 'osv';
+  /** Distinct name@version pairs looked up. */
+  checked: number;
+  /** Known-malicious releases found among them. */
+  malicious: number;
 }
 
 export interface ScanOptions {
@@ -366,6 +401,8 @@ export interface ScanOptions {
   registryClient?: RegistryClient;
   /** Progress events for live rendering. */
   onEvent?: (event: ScanEvent) => void;
+  /** Consultants that examine every patient after the crew (seal, advisories). Their votes count like an organ's. */
+  consultants?: readonly Examiner[];
 }
 
 export type ScanEvent =

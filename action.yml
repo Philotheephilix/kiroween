@@ -19,6 +19,22 @@ inputs:
     description: '"true" also fails the job (exit 3) when any body is UNKNOWN, not only on a MONSTER (exit 1). A scan that verified no body at all fails with exit 3 either way.'
     required: false
     default: "false"
+  sarif:
+    description: '"true" also writes SARIF 2.1.0 for GitHub code scanning; its path is the `sarif` output. Upload it with github/codeql-action/upload-sarif (that step needs `permissions: security-events: write`).'
+    required: false
+    default: "false"
+  against:
+    description: Path of a seal made by `depguard seal` after a trusted install (relative to the workspace). Every package is also held to it, so tampering is caught even where no published body exists (git dependencies, private registries).
+    required: false
+    default: ""
+  seal-digest:
+    description: The digest `depguard seal` printed (sha512-…). With `against`, the job fails unless the seal carries exactly this digest, so the seal cannot be rewritten together with node_modules.
+    required: false
+    default: ""
+  advisories:
+    description: '"true" also looks every release up in the OSV malware advisories (MAL-*) and fails on a known malicious one. Sends package names and versions to api.osv.dev.'
+    required: false
+    default: "false"
   args:
     description: Extra command-line arguments, split on whitespace and never evaluated by a shell, for example "--only lodash --verbose".
     required: false
@@ -37,6 +53,9 @@ outputs:
   unknown:
     description: Number of UNKNOWN bodies (empty on ERROR).
     value: ${{ steps.autopsy.outputs.unknown }}
+  sarif:
+    description: Path of the SARIF file under $RUNNER_TEMP when the `sarif` input is "true"; empty otherwise or on ERROR.
+    value: ${{ steps.autopsy.outputs.sarif }}
   report:
     description: Path of the JSON report (the ScanResult, as `depguard --json` prints it) under $RUNNER_TEMP; empty on ERROR. Upload it with actions/upload-artifact, for example.
     value: ${{ steps.autopsy.outputs.report }}
@@ -71,6 +90,10 @@ runs:
         INPUT_OFFLINE: ${{ inputs.offline }}
         INPUT_STRICT: ${{ inputs.strict }}
         INPUT_ARGS: ${{ inputs.args }}
+        INPUT_SARIF: ${{ inputs.sarif }}
+        INPUT_AGAINST: ${{ inputs.against }}
+        INPUT_SEAL_DIGEST: ${{ inputs.seal-digest }}
+        INPUT_ADVISORIES: ${{ inputs.advisories }}
       run: |
         set -euo pipefail
         # See the build step: no NODE_OPTIONS, NODE_PATH or preload library from $GITHUB_ENV.
@@ -90,6 +113,22 @@ runs:
           false | False | FALSE | "") ;;
           *) echo "::error title=Dependency Guard::The strict input must be true or false."; exit 2 ;;
         esac
+        sarif=""
+        case "$INPUT_SARIF" in
+          true | True | TRUE)
+            sarif="${RUNNER_TEMP:-$(mktemp -d)}/dependency-guard.sarif"
+            rm -f "$sarif"
+            set -- "$@" --sarif "$sarif" ;;
+          false | False | FALSE | "") ;;
+          *) echo "::error title=Dependency Guard::The sarif input must be true or false."; exit 2 ;;
+        esac
+        if [ -n "$INPUT_AGAINST" ]; then set -- "$@" --against "$INPUT_AGAINST"; fi
+        if [ -n "$INPUT_SEAL_DIGEST" ]; then set -- "$@" --seal-digest "$INPUT_SEAL_DIGEST"; fi
+        case "$INPUT_ADVISORIES" in
+          true | True | TRUE) set -- "$@" --advisories ;;
+          false | False | FALSE | "") ;;
+          *) echo "::error title=Dependency Guard::The advisories input must be true or false."; exit 2 ;;
+        esac
         # Split args on whitespace with globbing off: no eval, no command substitution.
         set -f
         # shellcheck disable=SC2086
@@ -104,14 +143,14 @@ runs:
         # Outputs for later steps; the exit code still decides the job.
         clean "$NODE" -e '
           const fs = require("node:fs");
-          const file = process.argv[1];
-          let lines = ["verdict=ERROR", "monster=", "alive=", "unknown=", "report="];
+          const [file, sarif] = process.argv.slice(1);
+          let lines = ["verdict=ERROR", "monster=", "alive=", "unknown=", "report=", "sarif="];
           if (fs.existsSync(file)) {
             const r = JSON.parse(fs.readFileSync(file, "utf8"));
             const s = r.summary;
             const verdict = r.verdict === "ALIVE" && s.unknown > 0 ? "UNVERIFIED" : r.verdict;
-            lines = [`verdict=${verdict}`, `monster=${s.monster}`, `alive=${s.alive}`, `unknown=${s.unknown}`, `report=${file}`];
+            lines = [`verdict=${verdict}`, `monster=${s.monster}`, `alive=${s.alive}`, `unknown=${s.unknown}`, `report=${file}`, `sarif=${sarif && fs.existsSync(sarif) ? sarif : ""}`];
           }
           fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n");
-        ' "$report" || echo "::warning title=Dependency Guard::could not write the step outputs"
+        ' "$report" "$sarif" || echo "::warning title=Dependency Guard::could not write the step outputs"
         exit "$code"

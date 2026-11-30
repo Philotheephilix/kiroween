@@ -73,7 +73,7 @@ const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
 describe('parseCli', () => {
   it('defaults to a scan of "."', () => {
-    expect(parseCli([])).toEqual({ command: 'scan', dir: '.', offline: false, strict: false, json: false, all: false, verbose: false, only: [] });
+    expect(parseCli([])).toEqual({ command: 'scan', dir: '.', offline: false, strict: false, json: false, all: false, verbose: false, only: [], advisories: false });
   });
 
   it('accepts `scan [dir]`, a bare dir, and every flag', () => {
@@ -93,6 +93,7 @@ describe('parseCli', () => {
       registry: 'https://r.example/',
       cache: 'c',
       color: false,
+      advisories: false,
     });
     expect(parseCli(['--color']).color).toBe(true);
   });
@@ -488,6 +489,19 @@ describe('guardProcess', () => {
     const proc = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr, exit: (code: number) => void exits.push(code) });
     return { proc, exits, err };
   }
+
+  it('says whether the run was decided: settled, or ended by the guard itself (never the drained-loop message twice)', () => {
+    const settled = fakeProcess();
+    const a = guardProcess(settled.proc);
+    expect(a.decided).toBe(false);
+    a.settle(0);
+    expect(a.decided).toBe(true);
+    const crashed = fakeProcess();
+    const b = guardProcess(crashed.proc);
+    crashed.proc.emit('uncaughtException', new Error('boom'));
+    expect(crashed.exits).toEqual([2]);
+    expect(b.decided).toBe(true);
+  });
 
   // UX-07
   it('exits quietly with the verdict code when the reader goes away', () => {

@@ -1,4 +1,4 @@
-import type { OrganId, ScanEvent, Vote } from '../types.js';
+import type { ExaminerId, OrganId, ScanEvent, Vote } from '../types.js';
 import { ORGANS } from '../types.js';
 import { truncate } from './ansi.js';
 import type { Style } from './ansi.js';
@@ -44,7 +44,7 @@ const SHOW_CURSOR = '\x1b[?25h';
 
 interface OnTable {
   label: string;
-  lights: Map<OrganId, Vote>;
+  lights: Map<ExaminerId, Vote>;
 }
 
 function light(vote: Vote | undefined, style: Style): string {

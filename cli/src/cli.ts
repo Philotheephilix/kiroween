@@ -1,22 +1,26 @@
 #!/usr/bin/env node
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkCacheDir, checkLauncher, currentLauncher, emptyScanError, GateError, gateResult, locateProject, onlyError } from './gate.js';
 import type { Launcher, ProjectLocation } from './gate.js';
-import { LedgerError } from './lockfile.js';
+import { advisoryExaminer, AdvisoryError, createAdvisoryClient, ledgerPairs } from './consult/advisories.js';
+import { buildSeal, DEFAULT_SEAL_FILE, readSeal, sealExaminer, sealRecorder, sealReference, writeSeal } from './consult/seal.js';
+import type { SealFile } from './consult/seal.js';
+import { LedgerError, readLedger } from './lockfile.js';
 import { startMcpServer } from './mcp.js';
 import { colorEnabled, createStyle } from './render/ansi.js';
 import { githubAnnotations, githubError, githubStepSummary } from './render/github.js';
 import { createLiveView } from './render/live.js';
 import type { LiveView } from './render/live.js';
-import { formatReport, formatTail, formatVerdict } from './render/report.js';
+import { clean, formatReport, formatTail, formatVerdict } from './render/report.js';
+import { toSarif } from './render/sarif.js';
 import type { ReportOptions } from './render/report.js';
 import { DEFAULT_CONCURRENCY, scan } from './scan.js';
 import { EXIT } from './types.js';
-import type { ScanOptions, ScanResult } from './types.js';
+import type { Examiner, ScanOptions, ScanResult } from './types.js';
 import { exitCodeFor } from './verdict.js';
 import { VERSION } from './version.js';
 
@@ -45,6 +49,8 @@ export interface CliIo {
   locate?: (dir: string) => ProjectLocation;
   /** Who is running (default: this process). */
   launcher?: Launcher;
+  /** Replaces fetch for the advisory database (tests). */
+  fetch?: typeof fetch;
 }
 
 
@@ -61,6 +67,7 @@ export function safeJson(value: unknown): string {
 }
 
 export const USAGE = `Usage: depguard [scan] [dir] [options]
+       depguard seal [dir] [--out <file>] [options]
        depguard mcp
 
 Reanimates every package in node_modules from its published tarball and
@@ -75,6 +82,11 @@ Options:
   --only <name>       examine only this package, at every install path (repeatable)
   --json              print the ScanResult as JSON and nothing else
   --report <file>     also write the ScanResult as JSON to <file>
+  --sarif <file>      also write SARIF 2.1.0 to <file>, for GitHub code scanning
+  --against <seal>    also hold node_modules to a seal made by \`depguard seal\`
+  --seal-digest <sri> refuse the seal unless its digest is exactly this
+  --advisories        also look every release up in the OSV malware advisories
+                      (sends package names and versions to api.osv.dev)
   --all               list every ALIVE body, however many
   --verbose           also show info findings of the bodies listed; beyond 40
                       examined, unscarred ALIVE bodies are listed only with --all
@@ -87,6 +99,9 @@ Options:
 
 Commands:
   scan                the autopsy (default)
+  seal                the autopsy, then a seal of node_modules as it is now
+                      (--out, default ${DEFAULT_SEAL_FILE} in the project); refused
+                      when a body is a MONSTER. Run it right after a trusted install.
   mcp                 serve the autopsy as MCP tools over stdio
 
 Exit codes: 0 ALIVE · 1 MONSTER · 2 error · 3 UNKNOWN (under --strict, or
@@ -100,7 +115,7 @@ export class UsageError extends Error {
 }
 
 export interface CliArgs {
-  command: 'scan' | 'mcp' | 'help' | 'version';
+  command: 'scan' | 'seal' | 'mcp' | 'help' | 'version';
   dir: string;
   offline: boolean;
   strict: boolean;
@@ -115,6 +130,16 @@ export interface CliArgs {
   cache?: string;
   /** true: --color, false: --no-color, undefined: detect. */
   color?: boolean;
+  /** --sarif: also write SARIF 2.1.0 here. */
+  sarif?: string;
+  /** --against: hold node_modules to this seal. */
+  against?: string;
+  /** --seal-digest: the digest the seal must carry. */
+  sealDigest?: string;
+  /** --out (seal): where the seal is written. */
+  out?: string;
+  /** --advisories: look every release up in OSV's malware advisories. */
+  advisories: boolean;
 }
 
 const MAX_CONCURRENCY = 256;
@@ -152,6 +177,11 @@ export function parseCli(argv: readonly string[]): CliArgs {
         registry: { type: 'string' },
         cache: { type: 'string' },
         report: { type: 'string' },
+        sarif: { type: 'string' },
+        against: { type: 'string' },
+        'seal-digest': { type: 'string' },
+        out: { type: 'string' },
+        advisories: { type: 'boolean' },
         color: { type: 'boolean' },
         'no-color': { type: 'boolean' },
         version: { type: 'boolean', short: 'v' },
@@ -164,7 +194,7 @@ export function parseCli(argv: readonly string[]): CliArgs {
   const { values, positionals } = parsed;
   const rest = [...positionals];
   let command: CliArgs['command'] = 'scan';
-  if (rest[0] === 'scan' || rest[0] === 'mcp') command = rest.shift() as 'scan' | 'mcp';
+  if (rest[0] === 'scan' || rest[0] === 'seal' || rest[0] === 'mcp') command = rest.shift() as 'scan' | 'seal' | 'mcp';
   else if (rest[0] === 'help' || rest[0] === 'version') return { ...defaults(), command: rest[0] };
   if (command === 'mcp' && (rest.length > 0 || Object.keys(values).some((k) => k !== 'help'))) {
     throw new UsageError('`depguard mcp` takes no arguments; tools receive their options from the client');
@@ -204,13 +234,37 @@ export function parseCli(argv: readonly string[]): CliArgs {
     if (values.report === '') throw new UsageError('--report needs a file');
     args.report = values.report;
   }
+  for (const [flag, value] of [
+    ['--sarif', values.sarif],
+    ['--against', values.against],
+    ['--out', values.out],
+  ] as const) {
+    if (value === '') throw new UsageError(`${flag} needs a file`);
+  }
+  if (values.sarif !== undefined) args.sarif = values.sarif;
+  if (values.against !== undefined) args.against = values.against;
+  if (values.out !== undefined) args.out = values.out;
+  if (values['seal-digest'] !== undefined) {
+    if (!/^sha512-[A-Za-z0-9+/]{86}==$/.test(values['seal-digest'])) throw new UsageError(`--seal-digest must be a sha512 SRI as \`depguard seal\` prints it (sha512-…), got "${values['seal-digest']}"`);
+    if (values.against === undefined) throw new UsageError('--seal-digest pins the seal given with --against; pass --against <seal> too');
+    args.sealDigest = values['seal-digest'];
+  }
+  args.advisories = values.advisories === true;
+  if (args.advisories && args.offline) throw new UsageError('--advisories asks the OSV database online; it cannot be combined with --offline');
+  if (command === 'seal') {
+    if (args.only.length > 0) throw new UsageError('`depguard seal` seals every package; --only is for scan');
+    if (args.against !== undefined) throw new UsageError('`depguard seal` makes a seal; --against is for scan');
+    if (args.sarif !== undefined) throw new UsageError('`depguard seal` writes a seal; --sarif is for scan');
+  } else if (args.out !== undefined && command === 'scan') {
+    throw new UsageError('--out names the file `depguard seal` writes; for the scan\'s JSON use --report');
+  }
   if (values['no-color']) args.color = false;
   else if (values.color) args.color = true;
   return args;
 }
 
 function defaults(): CliArgs {
-  return { command: 'scan', dir: '.', offline: false, strict: false, json: false, all: false, verbose: false, only: [] };
+  return { command: 'scan', dir: '.', offline: false, strict: false, json: false, all: false, verbose: false, only: [], advisories: false };
 }
 
 function defaultIo(): CliIo {
@@ -267,6 +321,48 @@ function reportGithub(result: ScanResult, io: CliIo, args: CliArgs): void {
   }
 }
 
+/** What `--against` and `--advisories` call in, and how they mark the result afterwards. */
+interface Consults {
+  consultants: Examiner[];
+  decorate(result: ScanResult): ScanResult;
+}
+
+async function prepareConsults(args: CliArgs, io: CliIo, dir: string, cwd: string): Promise<Consults> {
+  const consultants: Examiner[] = [];
+  const marks: ((result: ScanResult) => ScanResult)[] = [];
+  if (args.against !== undefined) {
+    const file = path.resolve(cwd, args.against);
+    const seal: SealFile = readSeal(file, args.sealDigest);
+    consultants.push(sealExaminer(seal));
+    marks.push((result) => ({ ...result, seal: sealReference(file, seal, result.root) }));
+  }
+  if (args.advisories) {
+    const osvUrl = io.env['DEPGUARD_OSV_URL'];
+    if (osvUrl !== undefined && osvUrl !== '' && !/^https?:\/\/\S+$/i.test(osvUrl)) throw new GateError(`DEPGUARD_OSV_URL must be an http(s) URL, got "${clean(osvUrl)}"`);
+    const client = createAdvisoryClient({ ...(osvUrl ? { url: osvUrl } : {}), ...(io.fetch ? { fetch: io.fetch } : {}) });
+    try {
+      const only = new Set(args.only);
+      await client.prefetch(ledgerPairs(readLedger(dir)).filter(([name]) => only.size === 0 || only.has(name)));
+    } catch (error) {
+      if (error instanceof AdvisoryError) throw new GateError(`--advisories: ${error.message}; retry, or drop --advisories`);
+      throw error;
+    }
+    const flagged = new Set<string>();
+    const failures: string[] = [];
+    consultants.push(advisoryExaminer(client, flagged, failures));
+    marks.push((result) => {
+      // A lookup that failed mid-scan (a stray, a drifted version) must not let its release pass unchecked.
+      if (failures.length > 0) {
+        const more = failures.length > 1 ? ` (+${failures.length - 1} more)` : '';
+        throw new GateError(`--advisories: could not look up ${failures[0]}${more}; retry, or drop --advisories`);
+      }
+      const releases = new Set(result.patients.filter((p) => flagged.has(p.id)).map((p) => `${p.name}@${p.version}`));
+      return { ...result, advisories: { source: 'osv', checked: client.checked, malicious: releases.size } };
+    });
+  }
+  return { consultants, decorate: (result) => marks.reduce((r, mark) => mark(r), result) };
+}
+
 async function runScan(args: CliArgs, io: CliIo): Promise<number> {
   const cwd = io.cwd ?? process.cwd();
   const style = createStyle(args.color ?? colorEnabled(io.stdout, undefined, io.env));
@@ -282,6 +378,12 @@ async function runScan(args: CliArgs, io: CliIo): Promise<number> {
     options.cache = path.resolve(cwd, args.cache);
     checkCacheDir(options.cache);
   }
+  const consults = await prepareConsults(args, io, located.dir, cwd);
+  const recorder = args.command === 'seal' ? sealRecorder() : undefined;
+  const consultants = recorder ? [recorder.examiner, ...consults.consultants] : consults.consultants;
+  if (consultants.length > 0) options.consultants = consultants;
+  const sealFile = args.command === 'seal' ? path.resolve(cwd, args.out ?? path.join(located.dir, DEFAULT_SEAL_FILE)) : undefined;
+  if (sealFile !== undefined) checkSealTarget(sealFile, located.dir);
   const run = io.scan ?? scan;
   const live = wantsLiveView(io, args);
 
@@ -293,12 +395,65 @@ async function runScan(args: CliArgs, io: CliIo): Promise<number> {
   if (github) io.stdout.write(`::stop-commands::${token}\n`);
   let result: ScanResult;
   try {
-    result = await examine(args, io, options, report, live, run, cwd);
+    result = await examine(args, io, options, report, live, run, cwd, consults.decorate);
+    if (recorder && sealFile !== undefined) sealIt(result, recorder.snapshots, sealFile, args, io, report);
   } finally {
     if (github) io.stdout.write(`::${token}::\n`);
   }
   reportGithub(result, io, args);
   return exitCodeFor(result.verdict);
+}
+
+/** The seal must not live in the tree it vouches for. */
+function checkSealTarget(file: string, root: string): void {
+  const modules = realPath(path.join(realPath(root), 'node_modules'));
+  const relative = path.relative(modules, path.join(realPath(path.dirname(file)), path.basename(file)));
+  if (relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))) {
+    throw new GateError(`refusing to write the seal inside ${modules}, the tree it vouches for; pass --out with a path outside node_modules`);
+  }
+}
+
+/** A path as the user would type it: relative when inside cwd, else absolute. */
+function shownPath(cwd: string, file: string): string {
+  const relative = path.relative(cwd, file);
+  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative) ? relative : path.resolve(file);
+}
+
+/** Quotes a word for a POSIX shell when it needs it. */
+function shellWord(word: string): string {
+  return /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
+}
+
+/** `depguard seal`, after the scan: refuse a MONSTER, else write the seal and say how to pin it. */
+function sealIt(result: ScanResult, snapshots: Parameters<typeof buildSeal>[1], file: string, args: CliArgs, io: CliIo, o: ReportOptions): void {
+  const { style } = o;
+  const say = (line: string): void => {
+    (args.json ? io.stderr : io.stdout).write(`${line}\n`);
+  };
+  if (result.verdict === 'MONSTER') {
+    say(`\n${style.bold(style.red('⚱ Not sealed:'))} a seal records a trusted install, and ${result.summary.monster} ${result.summary.monster === 1 ? 'body is a MONSTER' : 'bodies are MONSTERS'}. Reinstall with \`npm ci\`, scan again, then seal.`);
+    return;
+  }
+  if (result.verdict === 'UNKNOWN' && args.strict) {
+    say(`\n${style.bold(style.yellow('⚱ Not sealed:'))} --strict, and ${result.summary.unknown} ${result.summary.unknown === 1 ? 'body' : 'bodies'} could not be verified.`);
+    return;
+  }
+  let seal: SealFile;
+  try {
+    seal = buildSeal(result, snapshots);
+    writeSeal(file, seal);
+  } catch (error) {
+    throw new GateError(`could not write the seal ${file}: ${(error as Error).message}`);
+  }
+  const count = Object.keys(seal.packages).length;
+  const cwd = io.cwd ?? process.cwd();
+  const shown = shownPath(cwd, file);
+  const project = path.resolve(result.root) === path.resolve(cwd) ? '' : ` ${shellWord(shownPath(cwd, result.root))}`;
+  const unknown = result.summary.unknown;
+  say('');
+  say(`${style.magenta('⚱')}  ${style.bold(`Sealed ${count} ${count === 1 ? 'body' : 'bodies'}`)} into ${clean(shown)}${unknown > 0 ? style.yellow(` (${unknown} UNKNOWN, sealed as found)`) : ''}`);
+  say(style.dim(`   digest ${seal.digest}`));
+  say(style.dim(`   later: depguard scan${clean(project)} --against ${clean(shellWord(shown))} --seal-digest ${seal.digest}`));
 }
 
 /** The scan, the gate and everything printed about it (but not the annotations). */
@@ -310,6 +465,7 @@ async function examine(
   live: boolean,
   run: (opts: ScanOptions) => Promise<ScanResult>,
   cwd: string,
+  decorate: (result: ScanResult) => ScanResult = (r) => r,
 ): Promise<ScanResult> {
   let scanned: ScanResult;
   if (live) {
@@ -330,7 +486,7 @@ async function examine(
   // Req 1.7–1.9: a scan that examined nothing is refused, never passed.
   const refusal = (args.only.length > 0 ? onlyError(scanned, args.only) : undefined) ?? emptyScanError(scanned);
   if (refusal !== undefined) throw new GateError(refusal);
-  const result = gateResult(scanned);
+  const result = decorate(gateResult(scanned));
 
   if (args.report !== undefined) {
     const file = path.resolve(cwd, args.report);
@@ -338,6 +494,22 @@ async function examine(
       writeFileSync(file, `${safeJson(result)}\n`);
     } catch (error) {
       throw new GateError(`could not write the --report file ${file}: ${(error as Error).message}`);
+    }
+  }
+  if (args.sarif !== undefined) {
+    const file = path.resolve(cwd, args.sarif);
+    let lockfileText: string | undefined;
+    try {
+      lockfileText = readFileSync(result.lockfile, 'utf8');
+    } catch {
+      // Results then point at the lockfile's first line.
+    }
+    const workspace = io.env['GITHUB_WORKSPACE'];
+    const base = realPath(workspace !== undefined && workspace !== '' ? workspace : cwd);
+    try {
+      writeFileSync(file, `${safeJson(toSarif({ ...result, root: realPath(result.root), lockfile: realPath(result.lockfile) }, { base, ...(lockfileText === undefined ? {} : { lockfileText }) }))}\n`);
+    } catch (error) {
+      throw new GateError(`could not write the --sarif file ${file}: ${(error as Error).message}`);
     }
   }
   if (args.json) {
@@ -385,6 +557,7 @@ export async function main(argv: readonly string[], io: CliIo = defaultIo()): Pr
         return EXIT.ALIVE;
       }
       case 'scan':
+      case 'seal':
         return await runScan(args, io);
     }
   } catch (error) {
@@ -418,9 +591,11 @@ export interface GuardedProcess {
  * quietly with the verdict's code once it is known. Any other write failure
  * (a full disk) is one line and exit 2. Nothing ever prints a stack trace.
  */
-export function guardProcess(proc: GuardedProcess = process): { settle(code: number): void } {
+export function guardProcess(proc: GuardedProcess = process): { settle(code: number): void; readonly decided: boolean } {
   let settled: number | undefined;
   let readerGone = false;
+  /** Set when the guard itself ends the run with a message (a crash, a failed write). */
+  let stopped = false;
   const say = (line: string): void => {
     try {
       proc.stderr.write(`depguard: ${line}\n`);
@@ -435,11 +610,13 @@ export function guardProcess(proc: GuardedProcess = process): { settle(code: num
       if (settled !== undefined) proc.exit(settled);
       return;
     }
+    stopped = true;
     say(`cannot write to stdout: ${error.message}`);
     proc.exit(EXIT.ERROR);
   });
   proc.stderr.on('error', () => undefined);
   const crash = (error: unknown): void => {
+    stopped = true;
     say(`unexpected error: ${error instanceof Error ? error.message : String(error)}`);
     proc.exit(EXIT.ERROR);
   };
@@ -450,11 +627,19 @@ export function guardProcess(proc: GuardedProcess = process): { settle(code: num
       settled = code;
       if (readerGone) proc.exit(code);
     },
+    get decided() {
+      return settled !== undefined || stopped;
+    },
   };
 }
 
 if (isEntryPoint()) {
   const guard = guardProcess();
+  // Should the event loop ever drain before main settles (a lost promise), that is an error, never a pass.
+  process.exitCode = EXIT.ERROR;
+  process.on('exit', () => {
+    if (!guard.decided) process.stderr.write('depguard: the run stopped before it finished; nothing was decided, so this is not a pass\n');
+  });
   void main(process.argv.slice(2)).then((code) => {
     process.exitCode = code;
     guard.settle(code);

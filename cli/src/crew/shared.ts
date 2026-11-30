@@ -11,6 +11,7 @@ import type {
   Examiner,
   Finding,
   FileFingerprint,
+  ExaminerId,
   OrganId,
   OrganReport,
   PackageManifest,
@@ -938,7 +939,7 @@ export function pathList(paths: readonly string[], max = 10): string {
 
 /** Build a finding; severity comes from the catalogue unless a documented downgrade applies. */
 export function finding(
-  organ: OrganId,
+  organ: ExaminerId,
   code: FindingCode,
   message: string,
   extra: { file?: string; detail?: string; severity?: Severity } = {},
@@ -971,7 +972,7 @@ function errorText(err: unknown): string {
  * unexpected error becomes an ORGAN_ERROR (warn) finding and an abstain.
  * Findings are sorted and the vote always comes from `voteFrom`.
  */
-export function defineExaminer(organ: OrganId, title: string, run: (ctx: ExamContext) => Promise<Examination>): Examiner {
+export function defineExaminer(organ: ExaminerId, title: string, run: (ctx: ExamContext) => Promise<Examination>): Examiner {
   return {
     organ,
     title,

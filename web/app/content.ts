@@ -56,6 +56,42 @@ export const CREW: OrganSpec[] = [
   },
 ];
 
+export type ConsultKind = 'seal' | 'advisories' | 'sarif';
+
+export interface ConsultSpec {
+  kind: ConsultKind;
+  title: string;
+  /** The command or flag that turns it on, set in mono. */
+  command: string;
+  text: string;
+  /** A finding it raises (catalogue organ = kind), or none for an output format. */
+  example?: { code: string; severity: Severity };
+}
+
+/** Opt-in additions beyond the four organs (README.md "Seal, SARIF and advisories"). */
+export const CONSULTS: ConsultSpec[] = [
+  {
+    kind: 'seal',
+    title: 'Seal',
+    command: `${BINARY} seal`,
+    text: 'Records a trusted install, file by file, with a digest to pin. Later scans hold node_modules to it: git and file: bodies, and the executable bit, included.',
+    example: { code: 'SEAL_BROKEN', severity: 'critical' },
+  },
+  {
+    kind: 'advisories',
+    title: 'Advisories',
+    command: '--advisories',
+    text: 'Looks every release up in OSV’s malware advisories, for the one case the crew cannot see: a release that was malicious as published. Sends names and versions only.',
+    example: { code: 'KNOWN_MALWARE', severity: 'critical' },
+  },
+  {
+    kind: 'sarif',
+    title: 'SARIF',
+    command: '--sarif <file>',
+    text: 'Writes SARIF 2.1.0 for GitHub code scanning. Each alert lands on the package’s line in package-lock.json, with the file in node_modules beside it.',
+  },
+];
+
 export type Outcome = 'alive' | 'unverified' | 'monster' | 'error' | 'unknown';
 
 /** The headline verdicts and their exit codes (cli/src/verdict.ts, cli/src/render/report.ts). */
@@ -71,7 +107,7 @@ export const VERDICTS: { outcome: Outcome; label: string; exit: number }[] = [
 export const LIMITS: { lead: string; text: string }[] = [
   {
     lead: 'Malicious as published.',
-    text: 'A typosquat or a hijacked maintainer’s release matches its own hash. Dependency Guard catches tampering after publication.',
+    text: 'A typosquat or a hijacked maintainer’s release matches its own hash. The crew catches tampering after publication; `--advisories` catches such a release once an OSV malware advisory names it.',
   },
   {
     lead: 'Code that runs first.',
@@ -83,7 +119,7 @@ export const LIMITS: { lead: string; text: string }[] = [
   },
   {
     lead: 'Some corners of node_modules.',
-    text: 'Dot entries other than `.bin` and `.store`, Windows cmd-shims, file modes, and packages resolved from outside the project are not verified.',
+    text: 'Dot entries other than `.bin` and `.store`, Windows cmd-shims, and packages resolved from outside the project are not verified. File modes are checked only against a seal.',
   },
   {
     lead: 'Part of the provenance chain.',
@@ -107,7 +143,7 @@ export const KIRO: KiroTile[] = [
   {
     path: '.kiro/specs/',
     href: '.kiro/specs',
-    items: ['reanimation-engine', 'autopsy-crew', 'cli-and-ci', 'mcp-server', 'landing-site'],
+    items: ['reanimation-engine', 'autopsy-crew', 'cli-and-ci', 'mcp-server', 'landing-site', 'post-mortem'],
   },
   { path: '.kiro/steering/', href: '.kiro/steering', items: ['product', 'tech', 'structure', 'crew-organs'] },
   {
@@ -191,9 +227,10 @@ export function dataUrl(text: string, type: string): string {
 export function checkAgainstCatalogue(catalogue: CatalogueEntry[]): void {
   if (catalogue.length === 0) return;
   const byCode = new Map(catalogue.map((entry) => [entry.code, entry]));
-  for (const { organ, example } of CREW) {
+  const examples = [...CREW.map(({ organ, example }) => ({ organ: organ as string, example })), ...CONSULTS.flatMap(({ kind, example }) => (example ? [{ organ: kind as string, example }] : []))];
+  for (const { organ, example } of examples) {
     const entry = byCode.get(example.code);
-    if (!entry) throw new Error(`The crew card for ${organ} names ${example.code}, which the CLI's finding catalogue does not define`);
+    if (!entry) throw new Error(`The card for ${organ} names ${example.code}, which the CLI's finding catalogue does not define`);
     if (entry.organ !== organ) throw new Error(`The page puts ${example.code} under ${organ}; the catalogue says ${entry.organ}`);
     if (entry.severity !== example.severity) {
       throw new Error(`The page shows ${example.code} as ${example.severity}; the catalogue says ${entry.severity}`);

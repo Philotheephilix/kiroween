@@ -76,10 +76,26 @@ jobs:
         working-directory: cli
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Autopsy of cli/node_modules
+        id: autopsy
         uses: ./
         with:
           path: cli
           strict: "true"
+          sarif: "true"
+      - name: The SARIF file is SARIF 2.1.0 with a rule per finding code
+        env:
+          SARIF: ${{ steps.autopsy.outputs.sarif }}
+        run: |
+          node -e '
+            const s = JSON.parse(require("fs").readFileSync(process.env.SARIF, "utf8"));
+            if (s.version !== "2.1.0" || s.runs[0].tool.driver.rules.length < 50) process.exit(1);
+            console.log(`SARIF ok: ${s.runs[0].results.length} results`);
+          '
+      - name: Seal cli/node_modules, then hold it to the seal
+        run: |
+          node cli/dist/cli.js seal cli --no-color --out "$RUNNER_TEMP/cli.seal.json" | tee "$RUNNER_TEMP/seal.out"
+          digest=$(sed -n 's/^ *digest //p' "$RUNNER_TEMP/seal.out")
+          node cli/dist/cli.js scan cli --against "$RUNNER_TEMP/cli.seal.json" --seal-digest "$digest"
 
   web:
     name: Landing site build
