@@ -23,5 +23,7 @@
   - _Requirements: 1.4_
 - [x] 8. Hooks and docs: `.kiro/hooks/guard-shell-commands.json`; copy-paste Kiro hook file in the power's skill; Kiro and Claude Code snippets, fail-open choice and cache caveat in `README.md` and `cli/README.md`; steering `structure.md`
   - _Requirements: 7.1–7.3_
-- [ ] 9. Live check in a Kiro CLI V3 session and a Claude Code session: a tampered project's `npm test` is blocked and the agent reads the reason; an `npm install` runs rewritten; PostToolUse output reaches the agent
-  - _Requirements: 3.2, 4.2, 5.1, 5.2_
+- [x] 9. Live check in a Kiro CLI V3 session (Kiro CLI 3.8.0, headless, `--trust-all-tools`): a tampered project's `npm test` is blocked before it runs and the agent reads and relays the reason; the agent's `npm install is-even` runs as `npm install --ignore-scripts is-even` (rewrite applied under the `ask` decision); on a clean project `npm test` is allowed and runs
+  - _Requirements: 3.2, 4.2, 5.1_
+- [ ] 10. Live check that PostToolUse output reaches the agent in Kiro CLI V3, and the same checks in a Claude Code session
+  - _Requirements: 5.2_
