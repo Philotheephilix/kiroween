@@ -31,9 +31,32 @@ function log(message) {
   process.stderr.write(`pack-cli: ${message}\n`);
 }
 
+/**
+ * The environment for npm in cli/. Hosts such as Vercel build with NODE_ENV=production, which makes
+ * npm omit devDependencies, and cli/ needs its own (typescript, @types/node) to build dist/ on prepack.
+ */
+function devEnv() {
+  const env = { ...process.env, NODE_ENV: 'development', npm_config_include: 'dev' };
+  for (const key of Object.keys(env)) {
+    if (/^npm_config_(omit|production|only)$/i.test(key)) delete env[key];
+  }
+  return env;
+}
+
 function npm(args, cwd) {
   const isWindows = process.platform === 'win32';
-  execFileSync(isWindows ? 'npm.cmd' : 'npm', args, { cwd, stdio: ['ignore', process.stderr, process.stderr], shell: isWindows });
+  execFileSync(isWindows ? 'npm.cmd' : 'npm', args, {
+    cwd,
+    env: devEnv(),
+    stdio: ['ignore', process.stderr, process.stderr],
+    shell: isWindows,
+  });
+}
+
+/** Dependencies of cli/ (devDependencies included) that cli/node_modules lacks. */
+function missingDependencies(manifest) {
+  const names = Object.keys({ ...manifest.dependencies, ...manifest.devDependencies });
+  return names.filter((name) => !existsSync(join(cli, 'node_modules', ...name.split('/'), 'package.json')));
 }
 
 function writeJson(file, value) {
@@ -87,9 +110,16 @@ async function onRegistry(name, version, integrity) {
 async function pack() {
   const manifest = JSON.parse(readFileSync(join(cli, 'package.json'), 'utf8'));
   if (manifest.name !== PACKAGE) throw new Error(`cli/package.json names ${manifest.name}, expected ${PACKAGE}`);
-  if (!existsSync(join(cli, 'node_modules'))) {
-    log('cli/node_modules is missing; running npm ci in cli/');
-    npm(['ci', '--no-audit', '--no-fund'], cli);
+  const absent = missingDependencies(manifest);
+  if (absent.length > 0) {
+    log(
+      existsSync(join(cli, 'node_modules'))
+        ? `cli/node_modules lacks ${absent.join(', ')}; running npm ci (with devDependencies) in cli/`
+        : 'cli/node_modules is missing; running npm ci (with devDependencies) in cli/',
+    );
+    npm(['ci', '--include=dev', '--no-audit', '--no-fund'], cli);
+    const stillMissing = missingDependencies(manifest);
+    if (stillMissing.length > 0) throw new Error(`npm ci in cli/ did not install ${stillMissing.join(', ')}`);
   }
 
   mkdirSync(downloads, { recursive: true });
