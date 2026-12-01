@@ -416,7 +416,7 @@ describe('main: untrusted text in CI', () => {
     const base = { execPath: '/usr/bin/node', self: '/opt/autopsy/dist/gate.js', pathEnv: '' };
     const mine = capture({ result: result([patient('a', 'ALIVE')]) });
     expect(await main([], { ...mine.io, launcher: { ...base, self: '/work/node_modules/autopsy-cli/dist/gate.js' } })).toBe(2);
-    expect(mine.err()).toMatch(/^autopsy: refusing to run: Autopsy itself \(\/work\/node_modules\/autopsy\/dist\/gate.js\) lives in \/work\/node_modules, the tree under examination/);
+    expect(mine.err()).toMatch(/^autopsy: refusing to run: Autopsy itself \(\/work\/node_modules\/autopsy-cli\/dist\/gate.js\) lives in \/work\/node_modules, the tree under examination/);
     expect(mine.err()).toContain(`npx --yes autopsy-cli@${VERSION} scan /work`);
     expect(mine.calls).toEqual([]);
     const node = capture({ result: result([patient('a', 'ALIVE')]) });
@@ -476,7 +476,7 @@ describe('main: which project', () => {
     const c = real(deep);
     expect(await main(['--offline'], c.io)).toBe(0);
     expect(c.err()).toBe(`autopsy: no lockfile in ${deep}; scanning the project at ${work}\n`);
-    expect(c.out()).toContain(`autopsy of ${work}\n`);
+    expect(c.out()).toContain(`examining ${work}\n`);
     expect(c.err() + c.out()).not.toContain('--package-lock-only');
   });
 
@@ -484,7 +484,7 @@ describe('main: which project', () => {
   it('accepts the lockfile itself, and explains a missing path or a file in one line', async () => {
     const lock = real(work);
     expect(await main([path.join(work, 'package-lock.json'), '--offline'], lock.io)).toBe(0);
-    expect(lock.out()).toContain(`autopsy of ${work}\n`);
+    expect(lock.out()).toContain(`examining ${work}\n`);
     const missing = real(work);
     expect(await main(['nope'], missing.io)).toBe(2);
     expect(missing.err()).toBe(`autopsy: ${path.join(work, 'nope')} does not exist\n`);
