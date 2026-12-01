@@ -1,4 +1,4 @@
-# Dependency Guard
+# Autopsy
 
 > **Kiroween 2026 · Frankenstein category** · [Live site](https://philotheephilix.github.io/kiroween/) · [MIT](LICENSE)
 
@@ -6,7 +6,7 @@
 
 `npm install` checks a tarball's integrity once, at download time. After that, nothing re-checks `node_modules`. One appended line, or a stitched-in `postinstall`, runs on every build until someone deletes the folder.
 
-Dependency Guard rebuilds every installed package from its published sources (the *true body*). An autopsy crew then rules each copy on disk **ALIVE** (it matches what was published) or a **MONSTER** (something was stitched in after publication).
+Autopsy, an autopsy for `node_modules`, rebuilds every installed package from its published sources (the *true body*). An autopsy crew then rules each copy on disk **ALIVE** (it matches what was published) or a **MONSTER** (something was stitched in after publication).
 
 ## At a glance
 
@@ -14,21 +14,21 @@ Dependency Guard rebuilds every installed package from its published sources (th
 |---|---|
 | **Problem** | Your lockfile verifies the download. Nothing verifies what is on your disk now. |
 | **What it does** | Rebuilds each installed npm package from its verified published tarball and compares it with `node_modules`: four examiners vote ALIVE, MONSTER or UNKNOWN; a MONSTER exits 1. |
-| **Try it** | `npm i -g dependency-guard@0.1.0` (not on npm yet: [install from a clone](#install)), then `depguard scan` in a project with a `package-lock.json` (never `npx` from inside the project: [why](#install)), or the [tamper demo](#30-second-demo) from a clone. |
+| **Try it** | `npm i -g autopsy-cli@0.1.0` (not on npm yet: [install from a clone](#install)), then `autopsy scan` in a project with a `package-lock.json` (never `npx` from inside the project: [why](#install)), or the [tamper demo](#30-second-demo) from a clone. |
 | **Runs in** | A terminal, CI (a GitHub Action, with SARIF for code scanning), any MCP client, and Kiro (MCP settings and a Kiro power). |
-| **Beyond the crew** | `depguard seal` records a trusted install and `--against` holds `node_modules` to it (git and `file:` bodies, file modes); `--advisories` looks every release up in OSV's malware advisories; `--sarif` writes alerts for GitHub code scanning ([more](#seal-sarif-and-advisories)). |
+| **Beyond the crew** | `autopsy seal` records a trusted install and `--against` holds `node_modules` to it (git and `file:` bodies, file modes); `--advisories` looks every release up in OSV's malware advisories; `--sarif` writes alerts for GitHub code scanning ([more](#seal-sarif-and-advisories)). |
 | **Frankenstein fit** | It stitches dead sources into a true body, and the tool is itself stitched from parts never meant to meet ([below](#why-it-is-a-frankenstein)). |
 | **Built with Kiro** | Six specs (EARS requirements, designs with numbered correctness properties, tasks), steering, hooks, custom agents, MCP settings and a power ([how](#how-kiro-is-used)). |
 | **Limits** | Catches tampering *after* publication. A release malicious as published is caught only when an OSV malware advisory names it (`--advisories`). npm lockfiles only ([all limits](#honest-limits)). |
 
 ## Why it is a Frankenstein
 
-The product is the theme. Dependency Guard stitches a true body together from dead sources (the lockfile's integrity, the tarball from the npm cache or the registry, the registry's signature and SLSA provenance) and lays it beside the body in `node_modules`. The tool is stitched the same way, from parts that were never meant to work together: npm's lockfile ledger, npm's cacache content store, registry tarballs opened by a hand-written tar reader, the registry's ECDSA keys, Sigstore DSSE envelopes carrying in-toto SLSA statements, an MCP server, a GitHub Action and a Kiro power, on one runtime dependency. The irony is deliberate: the product calls anything stitched in after publication a monster, while the category rewards the stitching.
+The product is the theme. Autopsy stitches a true body together from dead sources (the lockfile's integrity, the tarball from the npm cache or the registry, the registry's signature and SLSA provenance) and lays it beside the body in `node_modules`. The tool is stitched the same way, from parts that were never meant to work together: npm's lockfile ledger, npm's cacache content store, registry tarballs opened by a hand-written tar reader, the registry's ECDSA keys, Sigstore DSSE envelopes carrying in-toto SLSA statements, an MCP server, a GitHub Action and a Kiro power, on one runtime dependency. The irony is deliberate: the product calls anything stitched in after publication a monster, while the category rewards the stitching.
 
 ## 30-second demo
 
 ```sh
-npm i -g dependency-guard@0.1.0 && depguard scan    # in any project with a package-lock.json
+npm i -g autopsy-cli@0.1.0 && autopsy scan    # in any project with a package-lock.json
 ```
 
 The tamper demo, from a clone. It runs a clean install, then appends one line to `node_modules/is-odd/index.js` and scans again:
@@ -41,7 +41,7 @@ bash cli/scripts/demo.sh
 The clean scan is ALIVE (exit 0). After the tamper, the scan prints this and exits 1:
 
 ```
-⚰  Dependency Guard 0.1.0 · autopsy of /tmp/tmp.xfEFZIbl4e/depguard-demo
+⚰  Autopsy 0.1.0 · examining /tmp/tmp.xfEFZIbl4e/autopsy-demo
    ledger package-lock.json (v3) · 2 bodies · online
 
 ☠ MONSTER  is-odd@3.0.1  node_modules/is-odd
@@ -87,22 +87,22 @@ Patch-package patches and esbuild's binary hard-link are recognised and reported
 Node.js 22 or newer.
 
 ```sh
-npm i -g dependency-guard@0.1.0                                      # then, in a project: depguard scan
-cd ~ && npx --yes dependency-guard@0.1.0 scan /abs/path/to/project   # without installing
+npm i -g autopsy-cli@0.1.0                                      # then, in a project: autopsy scan
+cd ~ && npx --yes autopsy-cli@0.1.0 scan /abs/path/to/project   # without installing
 ```
 
-> Never run `npx dependency-guard` from inside the project you are checking. npx puts that project's `node_modules/.bin` first on `PATH`, so a tampered `node_modules` could replace the scanner, or the `node` its shebang asks for, before a single byte is verified. Run it from a neutral directory with an absolute path, or install it globally. Dependency Guard refuses (exit 2) when it sees that node, itself, or a `node` on `PATH` lives in the `node_modules` it is about to examine.
+> Never run `npx autopsy-cli` from inside the project you are checking. npx puts that project's `node_modules/.bin` first on `PATH`, so a tampered `node_modules` could replace the scanner, or the `node` its shebang asks for, before a single byte is verified. Run it from a neutral directory with an absolute path, or install it globally. Autopsy refuses (exit 2) when it sees that node, itself, or a `node` on `PATH` lives in the `node_modules` it is about to examine.
 
-The project site also serves the packed tarball, with its version, size and sha512 SRI: `npm i -g https://philotheephilix.github.io/kiroween/downloads/dependency-guard-latest.tgz`.
+The project site also serves the packed tarball, with its version, size and sha512 SRI: `npm i -g https://philotheephilix.github.io/kiroween/downloads/autopsy-cli-latest.tgz`.
 
-> Until `dependency-guard@0.1.0` is published on npm (`npm view dependency-guard` answers E404 until then), both commands above fail with E404. Install it from a clone instead: `git clone https://github.com/Philotheephilix/kiroween && cd kiroween/cli && npm ci && npm i -g "$(npm pack --silent | tail -n 1)"`.
+> Until `autopsy-cli@0.1.0` is published on npm (`npm view autopsy-cli` answers E404 until then), both commands above fail with E404. Install it from a clone instead: `git clone https://github.com/Philotheephilix/kiroween && cd kiroween/cli && npm ci && npm i -g "$(npm pack --silent | tail -n 1)"`.
 
-> `npx depguard` runs a different, unrelated npm package. Use `npx dependency-guard`. `depguard` is this tool's command only after a global install.
+> `npx autopsy` runs a different, unrelated npm package. Use `npx --yes autopsy-cli@0.1.0`. `autopsy` is this tool's command only after a global install.
 
 ## Use
 
 ```sh
-depguard scan [dir]       # autopsy of dir (default: .)
+autopsy scan [dir]       # examine dir (default: .)
   --offline               # npm cache only, no network; unrebuildable bodies are UNKNOWN
   --strict                # UNKNOWN fails too (exit 3)
   --only <name>           # examine one package (repeatable)
@@ -112,7 +112,7 @@ depguard scan [dir]       # autopsy of dir (default: .)
   --against <seal>        # also hold node_modules to a seal (see below)
   --seal-digest <sri>     #   and refuse a seal whose digest is not this one
   --advisories            # also look releases up in OSV's malware advisories
-depguard seal [dir]       # scan, then record the trusted install in depguard.seal.json
+autopsy seal [dir]       # scan, then record the trusted install in autopsy.seal.json
   --out <file>            # write the seal somewhere else
 ```
 
@@ -125,17 +125,17 @@ Three opt-in additions. The four organs and their vote are unchanged: the seal a
 **The seal** records a trusted install, file by file, so a later scan can hold `node_modules` to it. It covers what the crew cannot compare with a published body (git, `file:` and vendored tarballs) and what it does not compare at all (the executable bit).
 
 ```sh
-depguard seal                      # refuses a MONSTER; prints the digest to pin
-⚱  Sealed 3 bodies into depguard.seal.json
+autopsy seal                      # refuses a MONSTER; prints the digest to pin
+⚱  Sealed 3 bodies into autopsy.seal.json
    digest sha512-mBs1…Kw==
-   later: depguard scan --against depguard.seal.json --seal-digest sha512-mBs1…Kw==
+   later: autopsy scan --against autopsy.seal.json --seal-digest sha512-mBs1…Kw==
 
-depguard scan --against depguard.seal.json --seal-digest sha512-mBs1…Kw==
+autopsy scan --against autopsy.seal.json --seal-digest sha512-mBs1…Kw==
 ```
 
-A changed file is `SEAL_BROKEN` (critical, with the changed, added and removed files), a mode change alone is `SEAL_MODE_CHANGED`, and a body the seal does not know is `SEAL_UNSEALED` or `SEAL_STALE` (warn). A body with no published body for its new version (git, `file:`, a link, a version the registry it names never published, or bundled inside one of those) whose version changed since the seal is still compared: changed files are `SEAL_BROKEN`, because nothing else can vouch for them. A seal edited by hand no longer matches its digest and is refused (exit 2). Commit the seal and pin its digest in CI, so that whoever can rewrite `node_modules` and the seal in one checkout still cannot pass. Seal the install the way CI will scan it (`npm ci --ignore-scripts && depguard seal`, on the same OS): files written by install scripts or native builds are part of what the seal records, so a seal made after a full `npm ci` breaks on a CI install without them.
+A changed file is `SEAL_BROKEN` (critical, with the changed, added and removed files), a mode change alone is `SEAL_MODE_CHANGED`, and a body the seal does not know is `SEAL_UNSEALED` or `SEAL_STALE` (warn). A body with no published body for its new version (git, `file:`, a link, a version the registry it names never published, or bundled inside one of those) whose version changed since the seal is still compared: changed files are `SEAL_BROKEN`, because nothing else can vouch for them. A seal edited by hand no longer matches its digest and is refused (exit 2). Commit the seal and pin its digest in CI, so that whoever can rewrite `node_modules` and the seal in one checkout still cannot pass. Seal the install the way CI will scan it (`npm ci --ignore-scripts && autopsy seal`, on the same OS): files written by install scripts or native builds are part of what the seal records, so a seal made after a full `npm ci` breaks on a CI install without them.
 
-**Advisories.** `--advisories` sends the name and version of every package from the public npm registry (nothing else; packages the lockfile resolves from a private registry are never sent) to [OSV](https://osv.dev), in batches, and condemns a release that a malware advisory (`MAL-…`) names with `KNOWN_MALWARE`. That is the one case the crew cannot see: a release malicious as published matches its own hash, signature and provenance. Ordinary CVEs are not findings: that is `npm audit`'s job. Packages that are not looked up are counted in the report. A run that could look nothing up at all is refused (exit 2). If OSV cannot be reached, the scan fails (exit 2) rather than passing silently. `DEPGUARD_OSV_URL` points it at a mirror, and `DEPGUARD_ADVISORY_REGISTRIES` (comma-separated) names a registry that mirrors registry.npmjs.org, so its packages are looked up too: a host (`npm.example`, or `npm.example:8443` for another port) or, on a server that also hosts private packages, the proxy repository's URL prefix (`https://nexus.example/repository/npm-proxy/`). A stray (installed, but not in the lockfile) is looked up by the name and version it claims, so its name is sent, unless it sits in a private package's folder.
+**Advisories.** `--advisories` sends the name and version of every package from the public npm registry (nothing else; packages the lockfile resolves from a private registry are never sent) to [OSV](https://osv.dev), in batches, and condemns a release that a malware advisory (`MAL-…`) names with `KNOWN_MALWARE`. That is the one case the crew cannot see: a release malicious as published matches its own hash, signature and provenance. Ordinary CVEs are not findings: that is `npm audit`'s job. Packages that are not looked up are counted in the report. A run that could look nothing up at all is refused (exit 2). If OSV cannot be reached, the scan fails (exit 2) rather than passing silently. `AUTOPSY_OSV_URL` points it at a mirror, and `AUTOPSY_ADVISORY_REGISTRIES` (comma-separated) names a registry that mirrors registry.npmjs.org, so its packages are looked up too: a host (`npm.example`, or `npm.example:8443` for another port) or, on a server that also hosts private packages, the proxy repository's URL prefix (`https://nexus.example/repository/npm-proxy/`). A stray (installed, but not in the lockfile) is looked up by the name and version it claims, so its name is sent, unless it sits in a private package's folder.
 
 **SARIF.** `--sarif <file>` writes one SARIF 2.1.0 document: a rule per finding code, a result per critical or warn finding and per UNKNOWN body. Each alert lands on the package's line in `package-lock.json` (the one piece of the evidence that is in the repository), with the file in `node_modules` as a related location.
 
@@ -162,9 +162,9 @@ With code scanning, a pinned seal and advisories:
 - uses: Philotheephilix/kiroween@v0.1.0
   id: autopsy
   with:
-    sarif: true                      # writes $RUNNER_TEMP/dependency-guard.sarif
-    against: depguard.seal.json      # a committed seal
-    seal-digest: sha512-mBs1…Kw==    # the digest depguard seal printed
+    sarif: true                      # writes $RUNNER_TEMP/autopsy.sarif
+    against: autopsy.seal.json      # a committed seal
+    seal-digest: sha512-mBs1…Kw==    # the digest autopsy seal printed
     advisories: true                 # OSV malware advisories (sends names and versions)
 - if: always() && steps.autopsy.outputs.sarif != ''
   uses: github/codeql-action/upload-sarif@v4   # needs permissions: security-events: write
@@ -176,15 +176,15 @@ The action builds the CLI from its own source, fails the job on a MONSTER, write
 
 ## MCP and Kiro
 
-`depguard mcp` serves the autopsy over the Model Context Protocol (stdio). It has three read-only tools: `autopsy_project`, `autopsy_package` and `explain_finding`.
+`autopsy mcp` serves the autopsy over the Model Context Protocol (stdio). It has three read-only tools: `autopsy_project`, `autopsy_package` and `explain_finding`.
 
 - **In this repository**, Kiro picks up [`.kiro/settings/mcp.json`](.kiro/settings/mcp.json), which runs `node cli/dist/cli.js mcp`. Build the CLI first.
-- **In any project**, install the Kiro power in [`kiro-power/`](kiro-power). Open the Powers panel, choose **Add Custom Power**, then **Import power from a repository URL** with `https://github.com/Philotheephilix/kiroween/tree/main/kiro-power`, or **Import power from a folder**. The power adds the MCP server (`depguard mcp`: install it first with `npm i -g dependency-guard@0.1.0`) and an `autopsy` skill.
+- **In any project**, install the Kiro power in [`kiro-power/`](kiro-power). Open the Powers panel, choose **Add Custom Power**, then **Import power from a repository URL** with `https://github.com/Philotheephilix/kiroween/tree/main/kiro-power`, or **Import power from a folder**. The power adds the MCP server (`autopsy mcp`: install it first with `npm i -g autopsy-cli@0.1.0`) and an `autopsy` skill.
 - **Other MCP clients:**
   ```json
-  { "mcpServers": { "dependency-guard": { "command": "depguard", "args": ["mcp"] } } }
+  { "mcpServers": { "autopsy": { "command": "autopsy", "args": ["mcp"] } } }
   ```
-  after `npm i -g dependency-guard@0.1.0`. Do not launch it with `npx` from the workspace: the client starts it there, and npx would run whatever that workspace's `node_modules/.bin` holds.
+  after `npm i -g autopsy-cli@0.1.0`. Do not launch it with `npx` from the workspace: the client starts it there, and npx would run whatever that workspace's `node_modules/.bin` holds.
 
 ## Finding codes
 
@@ -232,7 +232,7 @@ Besides comparing each package with its true body, graph-drift takes a census of
 
 ```
 .kiro/               specs, steering, hooks, custom agents, MCP settings
-cli/                 the npm package dependency-guard (binary: depguard)
+cli/                 the npm package autopsy-cli (binary: autopsy)
   src/               types; engine (sri, tarball, lockfile, disk, census, cache, registry, reanimate, patches);
                      crew/ (the four organs), consult/ (seal, advisories), catalogue, verdict, scan, gate, render/, mcp, cli, index (API)
   test/              unit tests; test/crew/ per organ, test/properties/ the property-based tests
@@ -249,7 +249,7 @@ action.yml           GitHub Action (composite)
 cd cli
 npm ci
 npm run typecheck
-npm test                          # DEPGUARD_OFFLINE_TESTS=1 skips the registry tests
+npm test                          # AUTOPSY_OFFLINE_TESTS=1 skips the registry tests
 npm run build                     # dist/cli.js
 DEMO_NONINTERACTIVE=1 bash scripts/demo.sh
 ```
@@ -266,8 +266,8 @@ Built spec-first: the first five specs and the steering were committed before th
 | **4 steering files** in [`.kiro/steering/`](.kiro/steering) | `product.md` (vocabulary, verdict rules, honest limits), `tech.md`, `structure.md` (always included) and `crew-organs.md` (included only for files under `cli/src/crew/`, the crew's tests and `cli/src/verdict.ts`). | Nothing to do: Kiro adds them to the agent's context. Edit them when a rule changes. |
 | **3 hooks** in [`.kiro/hooks/`](.kiro/hooks) | [`cli-checks-on-save`](.kiro/hooks/cli-checks-on-save.json): typecheck and offline tests when a `.ts` file under `cli/src` or `cli/test` is saved. [`autopsy-on-lockfile-save`](.kiro/hooks/autopsy-on-lockfile-save.json): an agent prompt that runs `autopsy_project` over MCP when a lockfile is saved and lists every MONSTER and UNKNOWN with its evidence. [`spec-drift-on-stop`](.kiro/hooks/spec-drift-on-stop.json): when the agent stops after editing `cli/src`, compares task checkboxes and the finding table with the code. | Each fires on its trigger once Kiro loads `.kiro/hooks/`; set `"enabled": false` to turn one off. The lockfile hook needs the MCP server below (build the CLI first). |
 | **5 custom agents** in [`.kiro/agents/`](.kiro/agents) | [`coroner`](.kiro/agents/coroner.json): runs autopsies over MCP and explains verdicts; file writes and shell are denied. One maintainer per organ ([`byte-diff`](.kiro/agents/byte-diff.json), `script-sniffer`, `provenance`, `graph-drift`): each may write only its organ source and its tests, and runs those tests at session start. Prompts are in [`prompts/`](.kiro/agents/prompts). | Start a Kiro session with one of them: ask the coroner whether `node_modules` in a path was tampered with, or ask an organ's maintainer to change what that organ flags. |
-| **MCP settings** [`.kiro/settings/mcp.json`](.kiro/settings/mcp.json) | This workspace's `dependency-guard` server, run from the local build (`node cli/dist/cli.js mcp`), with its three read-only tools auto-approved. | `npm --prefix cli ci && npm --prefix cli run build`, then the tools are available to Kiro's agent in this repo. In your own project use the global `depguard mcp` from [MCP and Kiro](#mcp-and-kiro). |
-| **Kiro power** [`kiro-power/`](kiro-power) | [`plugin.json`](kiro-power/plugin.json) (name and the keywords that activate it), [`mcp.json`](kiro-power/mcp.json) (`depguard mcp`, after `npm i -g dependency-guard@0.1.0`) and the [`autopsy` skill](kiro-power/skills/autopsy/SKILL.md) (when to run an autopsy and how to read each verdict). | Powers panel → **Add Custom Power** → import from the repository URL or from the `kiro-power/` folder, then ask whether `node_modules` has been tampered with. |
+| **MCP settings** [`.kiro/settings/mcp.json`](.kiro/settings/mcp.json) | This workspace's `autopsy` server, run from the local build (`node cli/dist/cli.js mcp`), with its three read-only tools auto-approved. | `npm --prefix cli ci && npm --prefix cli run build`, then the tools are available to Kiro's agent in this repo. In your own project use the global `autopsy mcp` from [MCP and Kiro](#mcp-and-kiro). |
+| **Kiro power** [`kiro-power/`](kiro-power) | [`plugin.json`](kiro-power/plugin.json) (name and the keywords that activate it), [`mcp.json`](kiro-power/mcp.json) (`autopsy mcp`, after `npm i -g autopsy-cli@0.1.0`) and the [`autopsy` skill](kiro-power/skills/autopsy/SKILL.md) (when to run an autopsy and how to read each verdict). | Powers panel → **Add Custom Power** → import from the repository URL or from the `kiro-power/` folder, then ask whether `node_modules` has been tampered with. |
 
 ## License
 

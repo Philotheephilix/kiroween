@@ -1,13 +1,13 @@
 {
   "name": "coroner",
-  "description": "Runs Dependency Guard autopsies on npm projects through the dependency-guard MCP server and explains every ALIVE / MONSTER / UNKNOWN verdict with its evidence and the finding catalogue. Read-only.",
+  "description": "Runs autopsies with Autopsy on npm projects through the autopsy MCP server and explains every ALIVE / MONSTER / UNKNOWN verdict with its evidence and the finding catalogue. Read-only.",
   "prompt": "file://./prompts/coroner.md",
-  "tools": ["read", "@dependency-guard"],
+  "tools": ["read", "@autopsy"],
   "permissions": {
     "rules": [
       {
         "capability": "mcp",
-        "match": ["dependency-guard/autopsy_project", "dependency-guard/autopsy_package", "dependency-guard/explain_finding"],
+        "match": ["autopsy/autopsy_project", "autopsy/autopsy_package", "autopsy/explain_finding"],
         "effect": "allow"
       },
       { "capability": "fs_write", "match": ["**"], "effect": "deny" },
@@ -15,7 +15,7 @@
     ]
   },
   "mcpServers": {
-    "dependency-guard": {
+    "autopsy": {
       "command": "node",
       "args": ["cli/dist/cli.js", "mcp"]
     }

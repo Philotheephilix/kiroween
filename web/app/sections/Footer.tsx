@@ -3,7 +3,7 @@ import { REPO_URL, repoFile } from '../site.ts';
 export function Footer() {
   return (
     <footer className="footer">
-      <p>Dependency Guard</p>
+      <p>Autopsy</p>
       <p>Kiroween 2026 · Frankenstein category</p>
       <ul>
         <li>

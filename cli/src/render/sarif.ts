@@ -6,7 +6,7 @@ import { visible } from './report.js';
 
 /**
  * SARIF 2.1.0 for GitHub code scanning (.kiro/specs/post-mortem,
- * Requirement 1): `depguard scan --sarif <file>`, then
+ * Requirement 1): `autopsy scan --sarif <file>`, then
  * github/codeql-action/upload-sarif. A pure function of a ScanResult.
  *
  * Every rule is a finding code from the catalogue. Each critical or warn
@@ -128,7 +128,7 @@ function rules(variants: ReadonlyMap<string, Severity>): unknown[] {
     name: 'unknownBody',
     shortDescription: { text: 'The true body could not be reanimated, so this package was not verified.' },
     fullDescription: { text: 'No published body could be rebuilt for this package (offline cache miss, git or file dependency, a registry that needs a login, a network failure). It is neither condemned nor passed.' },
-    help: { text: 'Run online or warm the npm cache (npm ci) and retry; use depguard seal for packages that have no published body.' },
+    help: { text: 'Run online or warm the npm cache (npm ci) and retry; use autopsy seal for packages that have no published body.' },
     helpUri: HELP_URI,
     defaultConfiguration: { level: 'note' },
     properties: { tags: ['security', 'supply-chain'], 'security-severity': SECURITY_SEVERITY.info },
@@ -161,7 +161,7 @@ export function toSarif(result: ScanResult, opts: SarifOptions = {}): unknown {
       level: LEVEL[f.severity],
       message: { text },
       locations: [at(r)],
-      partialFingerprints: { 'dependencyGuard/v1': n === 0 ? fingerprint(...parts) : fingerprint(...parts, String(n)) },
+      partialFingerprints: { 'autopsy/v1': n === 0 ? fingerprint(...parts) : fingerprint(...parts, String(n)) },
       properties: { organ: f.organ, package: visible(`${r.name}@${r.version}`), installPath: visible(r.id), verdict: r.verdict },
     };
     if (f.file !== undefined) {
@@ -181,7 +181,7 @@ export function toSarif(result: ScanResult, opts: SarifOptions = {}): unknown {
         level: 'note',
         message: { text: cut(`UNKNOWN ${visible(`${r.name}@${r.version}`)} (${visible(r.id)}): ${visible(why)}`) },
         locations: [at(r)],
-        partialFingerprints: { 'dependencyGuard/v1': fingerprint(UNKNOWN_RULE, r.id) },
+        partialFingerprints: { 'autopsy/v1': fingerprint(UNKNOWN_RULE, r.id) },
         properties: { package: visible(`${r.name}@${r.version}`), installPath: visible(r.id), verdict: r.verdict },
       });
     }
@@ -193,14 +193,14 @@ export function toSarif(result: ScanResult, opts: SarifOptions = {}): unknown {
       {
         tool: {
           driver: {
-            name: 'Dependency Guard',
+            name: 'Autopsy',
             semanticVersion: result.tool.version,
             version: result.tool.version,
             informationUri: INFORMATION_URI,
             rules: rules(new Map([...variants].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))),
           },
         },
-        automationDetails: { id: `dependency-guard/${automationPath(base, result.root)}/` },
+        automationDetails: { id: `autopsy/${automationPath(base, result.root)}/` },
         invocations: [{ executionSuccessful: true }],
         results,
         properties: { verdict: result.verdict, summary: result.summary },

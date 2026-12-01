@@ -1,8 +1,8 @@
 {
-  "name": "dependency-guard-site",
+  "name": "autopsy-site",
   "version": "0.1.0",
   "private": true,
-  "description": "Landing site and downloads for Dependency Guard (static export).",
+  "description": "Landing site and downloads for Autopsy (static export).",
   "license": "MIT",
   "type": "module",
   "engines": {

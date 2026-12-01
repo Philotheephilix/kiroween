@@ -318,7 +318,7 @@ describe('extractFile', () => {
  * (strip: 1, links filtered out), into a temp dir, then fingerprinted.
  */
 async function npmExtractedFiles(tgz: Buffer): Promise<Map<string, FileFingerprint>> {
-  const dir = await makeTempDir('depguard-untar-');
+  const dir = await makeTempDir('autopsy-untar-');
   try {
     await new Promise<void>((resolve, reject) => {
       const unpack = untar({ cwd: dir, strip: 1, filter: (_p, entry) => !/Link$/.test((entry as { type: string }).type), onwarn: () => {} });
@@ -453,7 +453,7 @@ describe('differential: every cached tarball of this project vs node-tar', () =>
     .filter((x): x is { key: string; file: string } => x.file !== undefined);
 
   it('finds cached tarballs to compare', () => {
-    if (process.env.DEPGUARD_REQUIRE_WARM_CACHE === '1') expect(cached.length).toBeGreaterThan(50);
+    if (process.env.AUTOPSY_REQUIRE_WARM_CACHE === '1') expect(cached.length).toBeGreaterThan(50);
   });
 
   it('lists exactly the regular files node-tar sees, with the same sha512', async () => {

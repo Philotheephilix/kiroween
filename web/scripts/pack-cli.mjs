@@ -2,8 +2,8 @@
 /**
  * Packs ../cli into public/downloads/ and records what was packed (predev, prebuild).
  *
- *   public/downloads/dependency-guard-<version>.tgz   npm pack output (prepack builds dist/)
- *   public/downloads/dependency-guard-latest.tgz      a byte-identical copy
+ *   public/downloads/autopsy-cli-<version>.tgz   npm pack output (prepack builds dist/)
+ *   public/downloads/autopsy-cli-latest.tgz      a byte-identical copy
  *   app/release.json    { version, file, latest, integrity, size, builtAt, onRegistry }
  *   app/catalogue.json  the finding catalogue, read from the built CLI
  *
@@ -22,7 +22,8 @@ const cli = resolve(web, '../cli');
 const downloads = join(web, 'public', 'downloads');
 const releaseFile = join(web, 'app', 'release.json');
 const catalogueFile = join(web, 'app', 'catalogue.json');
-const LATEST = 'dependency-guard-latest.tgz';
+const PACKAGE = 'autopsy-cli';
+const LATEST = 'autopsy-cli-latest.tgz';
 /** Files the packed CLI cannot work (or, for the MIT notice, be redistributed) without. */
 const REQUIRED = ['package/package.json', 'package/dist/cli.js', 'package/dist/index.js', 'package/LICENSE'];
 
@@ -85,6 +86,7 @@ async function onRegistry(name, version, integrity) {
 
 async function pack() {
   const manifest = JSON.parse(readFileSync(join(cli, 'package.json'), 'utf8'));
+  if (manifest.name !== PACKAGE) throw new Error(`cli/package.json names ${manifest.name}, expected ${PACKAGE}`);
   if (!existsSync(join(cli, 'node_modules'))) {
     log('cli/node_modules is missing; running npm ci in cli/');
     npm(['ci', '--no-audit', '--no-fund'], cli);
@@ -99,6 +101,7 @@ async function pack() {
   const packed = readdirSync(downloads).filter((f) => f.endsWith('.tgz'));
   const file = packed.length === 1 ? packed[0] : undefined;
   if (!file) throw new Error(`expected exactly one tarball in ${downloads}, found ${packed.length}`);
+  if (!file.startsWith(`${PACKAGE}-`)) throw new Error(`${file} is not named for ${PACKAGE}`);
 
   const tgz = readFileSync(join(downloads, file));
   const entries = tarballEntries(tgz);

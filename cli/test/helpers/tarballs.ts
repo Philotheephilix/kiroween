@@ -16,7 +16,7 @@ import type { FileFingerprint } from '../../src/types.js';
 /** Package-relative POSIX path → content. */
 export type FileTree = Record<string, string | Buffer>;
 
-export async function makeTempDir(prefix = 'depguard-test-'): Promise<string> {
+export async function makeTempDir(prefix = 'autopsy-test-'): Promise<string> {
   return mkdtemp(path.join(os.tmpdir(), prefix));
 }
 
@@ -43,7 +43,7 @@ export interface BuildTgzOptions {
 /** Packs the tree with node-tar (portable mode), like `npm pack` does. */
 export async function buildTgz(tree: FileTree, options: BuildTgzOptions = {}): Promise<Buffer> {
   const top = options.top ?? 'package';
-  const work = await makeTempDir('depguard-tgz-');
+  const work = await makeTempDir('autopsy-tgz-');
   try {
     await mkdir(path.join(work, top), { recursive: true });
     await writeTree(path.join(work, top), tree);

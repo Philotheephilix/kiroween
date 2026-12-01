@@ -282,6 +282,6 @@ describe('differential: this project\'s node_modules vs its cached tarballs', ()
       expect(installed.manifest, entry.path).toEqual(manifestOnDisk);
     }
     expect(differences).toEqual([]);
-    if (process.env.DEPGUARD_REQUIRE_WARM_CACHE === '1') expect(compared).toBeGreaterThan(50);
+    if (process.env.AUTOPSY_REQUIRE_WARM_CACHE === '1') expect(compared).toBeGreaterThan(50);
   });
 });

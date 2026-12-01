@@ -34,7 +34,7 @@ export function Hero({ release }: { release: Release | null }) {
           <span className="h1-soft">before it runs.</span>
         </h1>
         <p className="hero-sub">
-          Dependency Guard rebuilds every package’s published body from your lockfile, npm cache and registry. Then an autopsy crew rules
+          Autopsy rebuilds every package’s published body from your lockfile, npm cache and registry. Then an autopsy crew rules
           each copy in <code>node_modules</code>: ALIVE or MONSTER.
         </p>
         <div className="hero-actions">

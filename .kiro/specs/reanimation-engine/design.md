@@ -71,7 +71,7 @@ export function encodeName(name: string): string;                   // "@s/b" â†
 export function tarballUrl(registry: string, name: string, version: string): string; // {reg}/{name}/-/{base}-{version}.tgz
 export function createRegistryClient(opts?: { registry?: string; fetch?: typeof fetch; maxConcurrent?: number; retries?: number; timeoutMs?: number }): RegistryClient;
 ```
-JSON requests are memoised by URL. `publishTime(name, version)` reads `time[version]` from the full packument (`application/json`: the abbreviated one has no `time`), memoised per name, and keeps only the time map. Requests are limited to `maxConcurrent` (default 12) in flight. Bodies are streamed with caps `maxJsonBytes` 64 MiB, `maxPackumentBytes` 128 MiB and `maxTarballBytes` 512 MiB, and `Content-Length` is checked first. `tarball()` and `attestations()` refuse any URL outside the registry's origin. Redirects use `redirect: 'manual'`: at most 10 hops, http(s) only, and no internal address (`isInternalHost`: loopback, link-local, RFC 1918, CGNAT, ULA, multicast, `localhost`, or a name resolving there) unless the registry itself is internal. Every such refusal is a `RegistryRefusal` and is never retried. 5xx/429/network errors are retried with backoff (default 2 retries). 404 yields `undefined`. The User-Agent is `dependency-guard/<version>`.
+JSON requests are memoised by URL. `publishTime(name, version)` reads `time[version]` from the full packument (`application/json`: the abbreviated one has no `time`), memoised per name, and keeps only the time map. Requests are limited to `maxConcurrent` (default 12) in flight. Bodies are streamed with caps `maxJsonBytes` 64 MiB, `maxPackumentBytes` 128 MiB and `maxTarballBytes` 512 MiB, and `Content-Length` is checked first. `tarball()` and `attestations()` refuse any URL outside the registry's origin. Redirects use `redirect: 'manual'`: at most 10 hops, http(s) only, and no internal address (`isInternalHost`: loopback, link-local, RFC 1918, CGNAT, ULA, multicast, `localhost`, or a name resolving there) unless the registry itself is internal. Every such refusal is a `RegistryRefusal` and is never retried. 5xx/429/network errors are retried with backoff (default 2 retries). 404 yields `undefined`. The User-Agent is `autopsy/<version>`.
 
 ### `reanimate.ts`
 ```ts
@@ -113,7 +113,7 @@ Each property is implemented as a fast-check test in `cli/test/properties/` and 
 - `TarballError` is wrapped as `CORRUPT_TARBALL`.
 
 ## Testing strategy
-Unit tests use real tarballs built in-test with node-tar (a dev dependency only). Property tests cover the properties above. Integration tests that touch the network are skipped when `DEPGUARD_OFFLINE_TESTS=1`.
+Unit tests use real tarballs built in-test with node-tar (a dev dependency only). Property tests cover the properties above. Integration tests that touch the network are skipped when `AUTOPSY_OFFLINE_TESTS=1`.
 
 ## Implementation notes (deviations found while building)
 - **Global pax `g` headers:** their `size` is honoured but their `path` is ignored, matching node-tar (npm's extractor). Honouring it would give every later entry the same path.

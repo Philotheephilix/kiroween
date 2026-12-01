@@ -10,7 +10,7 @@ export function Demo({ lines }: { lines: DemoLine[] }) {
         A real run of <a href={repoFile('cli/scripts/demo.sh')}>cli/scripts/demo.sh</a>, replayed. The clean install is ALIVE. One line
         appended to <code>is-odd</code> makes it a MONSTER, and the scan exits 1.
       </p>
-      <Terminal id="demo" lines={lines} title="~/depguard-demo" label="Recorded terminal session: a clean scan, a tamper, and a second scan" />
+      <Terminal id="demo" lines={lines} title="~/autopsy-demo" label="Recorded terminal session: a clean scan, a tamper, and a second scan" />
     </section>
   );
 }

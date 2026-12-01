@@ -1,7 +1,7 @@
 {
-  "name": "dependency-guard",
+  "name": "autopsy-cli",
   "version": "0.1.0",
-  "description": "Reanimates every npm package from its published remains and runs an autopsy crew to tell you if the copy in node_modules is ALIVE or a MONSTER.",
+  "description": "Autopsy: an autopsy for node_modules. It reanimates every npm package from its published remains and tells you if the copy in node_modules is ALIVE or a MONSTER.",
   "license": "MIT",
   "author": "PhiloTheePhilix (https://github.com/Philotheephilix)",
   "homepage": "https://github.com/Philotheephilix/kiroween#readme",
@@ -12,6 +12,7 @@
   },
   "bugs": "https://github.com/Philotheephilix/kiroween/issues",
   "keywords": [
+    "autopsy",
     "npm",
     "supply-chain",
     "security",
@@ -25,7 +26,7 @@
   ],
   "type": "module",
   "bin": {
-    "depguard": "dist/cli.js"
+    "autopsy": "dist/cli.js"
   },
   "exports": {
     ".": "./dist/index.js"

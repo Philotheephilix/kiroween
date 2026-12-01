@@ -5,7 +5,7 @@
 - [x] 2. `render/sarif.ts` and `--sarif`
   - Tests in `test/sarif.test.ts`
   - _Requirements: 1.1–1.6_
-- [x] 3. `consult/seal.ts`, `depguard seal`, `--against`, `--seal-digest`
+- [x] 3. `consult/seal.ts`, `autopsy seal`, `--against`, `--seal-digest`
   - Tests in `test/consult.test.ts` (round trip, broken, chmod, unsealed, stale, hand edit, pin, MONSTER refusal, `file:` body never acquitted)
   - _Requirements: 2.1–2.8_
 - [x] 4. `consult/advisories.ts` and `--advisories`

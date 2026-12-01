@@ -1,1 +1,1 @@
-Dependency Guard: "Verify what's installed, before it runs." Over a green dot-matrix field, the command npm i -g dependency-guard@0.1.0 && depguard scan, and the verdicts ALIVE (exit 0), MONSTER (exit 1) and UNKNOWN (exit 3).
+Autopsy: "Verify what's installed, before it runs." Over a green dot-matrix field, the command npm i -g autopsy-cli@0.1.0 && autopsy scan, and the verdicts ALIVE (exit 0), MONSTER (exit 1) and UNKNOWN (exit 3).

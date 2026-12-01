@@ -48,7 +48,7 @@ export async function main(argv: string[], io?: { stdout; stderr; env }): Promis
 
 ## Report format (plain, colour removed)
 ```
-⚰  Dependency Guard 0.1.0 · autopsy of /tmp/depguard-demo
+⚰  Autopsy 0.1.0 · examining /tmp/autopsy-demo
    ledger package-lock.json (v3) · 2 bodies · online
 
 ☠ MONSTER  is-odd@3.0.1  node_modules/is-odd
@@ -78,12 +78,12 @@ Next-step sentences:
 Header, then a redrawn region (≤ 8 lines): a progress bar `▰▰▰▱▱▱ 37/342 · ☠ 0 · ? 1`, then ≤ 6 rows `name@version   bytes ✓  scripts ◌  provenance ◌  graph ◌`. Pending is `◌` (dim). Redraws are throttled to 50 ms with `\r\x1b[nA\x1b[0J` (the `\r` undoes a `^C` echo or a stray keystroke). A scan with nothing to examine prints nothing live; `cli.ts` prints the plain report instead. Finished blocks print above the region (clear region → print block → redraw). `stop()` clears the region. The final verdict is printed by `cli.ts` via `formatVerdict`.
 
 ## CLI arguments
-Parsed with `node:util` `parseArgs`. The positional `scan` is optional, `mcp` switches to the MCP server, and `help`/`version` are commands too. Flags: `--offline --json --report --only (multiple) --strict --all --verbose --concurrency --registry --cache --no-color -v/--version -h/--help`. A usage error exits 2 with one line, `depguard: unknown option --bogus (run depguard --help)`; parseArgs error codes are mapped to short wording.
+Parsed with `node:util` `parseArgs`. The positional `scan` is optional, `mcp` switches to the MCP server, and `help`/`version` are commands too. Flags: `--offline --json --report --only (multiple) --strict --all --verbose --concurrency --registry --cache --no-color -v/--version -h/--help`. A usage error exits 2 with one line, `autopsy: unknown option --bogus (run autopsy --help)`; parseArgs error codes are mapped to short wording.
 
 After the scan, `cli.ts` refuses an unmatched `--only` and an empty install (`gate.ts`, exit 2), applies `gateResult`, writes `--report`, prints, then annotates GitHub. The entry point listens for stdout `error`: EPIPE waits for the exit code and exits with it; anything else is one line and exit 2. `uncaughtException`/`unhandledRejection` are one line and exit 2.
 
 ## GitHub Action (`action.yml`)
-Composite. Step 1 runs `npm ci --prefix "$GITHUB_ACTION_PATH/cli" --no-audit --no-fund --ignore-scripts` with the npm that sits beside the resolved `node` (never one from `PATH`), then builds with that node running `tsc -p tsconfig.build.json` directly, so no npm script shell is involved, all without `NODE_OPTIONS`, `NODE_PATH` or preload libraries. Step 2 (`id: autopsy`) runs `node "$GITHUB_ACTION_PATH/cli/dist/cli.js" scan "$INPUT_PATH" [--offline] [--strict] $ARGS --report "$RUNNER_TEMP/dependency-guard-report.json"`, then writes `verdict`, `monster`, `alive`, `unknown` and `report` to `$GITHUB_OUTPUT` from that report (`verdict=ERROR` and empty values when there is none) and exits with the CLI's code. Inputs are passed through `env`, never interpolated into the script.
+Composite. Step 1 runs `npm ci --prefix "$GITHUB_ACTION_PATH/cli" --no-audit --no-fund --ignore-scripts` with the npm that sits beside the resolved `node` (never one from `PATH`), then builds with that node running `tsc -p tsconfig.build.json` directly, so no npm script shell is involved, all without `NODE_OPTIONS`, `NODE_PATH` or preload libraries. Step 2 (`id: autopsy`) runs `node "$GITHUB_ACTION_PATH/cli/dist/cli.js" scan "$INPUT_PATH" [--offline] [--strict] $ARGS --report "$RUNNER_TEMP/autopsy-report.json"`, then writes `verdict`, `monster`, `alive`, `unknown` and `report` to `$GITHUB_OUTPUT` from that report (`verdict=ERROR` and empty values when there is none) and exits with the CLI's code. Inputs are passed through `env`, never interpolated into the script.
 
 ## Correctness properties
 - **Property 1: JSON mode is pure JSON.** *For any* scan result, `--json` output parses with `JSON.parse` and deep-equals `gateResult(result)`, or is empty with exit 2 when the scan is refused. **Validates: Requirement 2.6**

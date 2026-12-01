@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createRegistryClient, defaultRegistry, encodeName, isInternalHost, isNetworkError, proxyHint, RegistryHttpError, RegistryRefusal, tarballUrl } from '../src/registry.js';
 import { USER_AGENT } from '../src/version.js';
 
-const live = process.env.DEPGUARD_OFFLINE_TESTS === '1' ? describe.skip : describe;
+const live = process.env.AUTOPSY_OFFLINE_TESTS === '1' ? describe.skip : describe;
 
 interface Call {
   url: string;

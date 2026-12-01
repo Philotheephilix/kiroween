@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "dependency-guard": {
+    "autopsy": {
       "command": "node",
       "args": ["cli/dist/cli.js", "mcp"],
       "disabled": false,

@@ -82,7 +82,7 @@ function scanResultArb(name: fc.Arbitrary<string>, version: fc.Arbitrary<string>
     .map(({ patients, absent, strict, offline, durationMs, root }) => {
       const sorted = sortResults(patients);
       const result: ScanResult = {
-        tool: { name: 'dependency-guard', version: '0.1.0' },
+        tool: { name: 'autopsy', version: '0.1.0' },
         root,
         lockfile: `${root}/package-lock.json`,
         lockfileVersion: 3,

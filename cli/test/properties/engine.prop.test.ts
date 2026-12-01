@@ -201,7 +201,7 @@ describe('reanimation-engine properties', () => {
   it('Property 7: Disk fingerprint determinism', async () => {
     await fc.assert(
       fc.asyncProperty(fileTree(1), fc.nat(), fc.nat(), fc.integer({ min: 1, max: 255 }), async (tree, pick, position, delta) => {
-        const dir = await makeTempDir('depguard-prop7-');
+        const dir = await makeTempDir('autopsy-prop7-');
         try {
           await writeTree(dir, tree);
           const first = await readInstalled(dir);

@@ -5,7 +5,7 @@ inclusion: always
 # Tech steering
 
 ## Stack
-- **CLI** (`cli/`, npm package `dependency-guard`, binary `depguard`): TypeScript, ESM, Node ≥ 22, compiled with `tsc` to `dist/`.
+- **CLI** (`cli/`, npm package `autopsy-cli`, binary `autopsy`): TypeScript, ESM, Node ≥ 22, compiled with `tsc` to `dist/`.
 - **Runtime dependencies: exactly one (`diff`)**. A supply-chain tool must keep its own supply chain tiny. SRI hashing, tar parsing, npm-cache lookup, registry access (global `fetch`), signature verification (`node:crypto`) and the MCP server are all implemented in-house.
 - **Tests:** `vitest` + `fast-check` (property-based). Property tests live in `cli/test/properties/` and each one names the spec property it checks.
 - **Landing site** (`web/`): Next.js (App Router), static export, plain CSS, fonts via `@fontsource`. No UI framework.

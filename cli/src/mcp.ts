@@ -11,7 +11,7 @@ import { overallVerdict } from './verdict.js';
 import { VERSION } from './version.js';
 
 /**
- * `depguard mcp`: the autopsy as Model Context Protocol tools, JSON-RPC 2.0
+ * `autopsy mcp`: the autopsy as Model Context Protocol tools, JSON-RPC 2.0
  * over stdio, one message per line (.kiro/specs/mcp-server). Nothing but
  * JSON-RPC messages is ever written to the output; logs go to `log`.
  */
@@ -188,7 +188,7 @@ const TOOLS: readonly ToolDefinition[] = [
   {
     name: 'explain_finding',
     title: 'Explain a finding code',
-    description: 'Explain a Dependency Guard finding code (e.g. FILE_MODIFIED): which organ reports it, how severe it is, what it means and what to do about it.',
+    description: 'Explain a Autopsy finding code (e.g. FILE_MODIFIED): which organ reports it, how severe it is, what it means and what to do about it.',
     inputSchema: {
       type: 'object',
       properties: { code: { type: 'string', description: 'Finding code, e.g. FILE_MODIFIED or INSTALL_SCRIPT_ADDED' } },
@@ -418,9 +418,9 @@ async function dispatch(method: string, params: unknown, deps: HandlerDeps): Pro
       return {
         protocolVersion,
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'dependency-guard', title: 'Dependency Guard', version: deps.version ?? VERSION },
+        serverInfo: { name: 'autopsy', title: 'Autopsy', version: deps.version ?? VERSION },
         instructions:
-          'Dependency Guard verifies that installed npm packages still match what was published. Call autopsy_project before trusting or running a project\'s dependencies; any MONSTER verdict means node_modules was tampered with after installation. Use explain_finding for a finding code.',
+          'Autopsy verifies that installed npm packages still match what was published. Call autopsy_project before trusting or running a project\'s dependencies; any MONSTER verdict means node_modules was tampered with after installation. Use explain_finding for a finding code.',
       };
     }
     case 'ping':
@@ -582,6 +582,6 @@ export function startMcpServer(io: McpIo, deps: McpDeps = {}): { closed: Promise
       finish();
     });
   });
-  io.log?.(`Dependency Guard ${deps.version ?? VERSION} MCP server ready on stdio`);
+  io.log?.(`Autopsy ${deps.version ?? VERSION} MCP server ready on stdio`);
   return { closed };
 }

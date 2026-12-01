@@ -298,7 +298,7 @@ export interface SigningKey {
 }
 
 /** A fresh ECDSA P-256 key, shaped like an npm registry key. */
-export function makeSigningKey(keyid = 'SHA256:depguard-test-key', expires: string | null = null): SigningKey {
+export function makeSigningKey(keyid = 'SHA256:autopsy-test-key', expires: string | null = null): SigningKey {
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const der = publicKey.export({ type: 'spki', format: 'der' });
   return {
@@ -362,9 +362,9 @@ function oid(dotted: string): Buffer {
 const seq = (...content: Buffer[]): Buffer => tlv(0x30, ...content);
 
 /** A minimal self-signed X.509 v3 certificate (DER) for `key`, with a URI subjectAltName like Fulcio's. */
-export function selfSignedCertificate(key: SigningKey, sanUri = 'https://github.com/depguard/fixture/.github/workflows/release.yml@refs/heads/main'): Buffer {
+export function selfSignedCertificate(key: SigningKey, sanUri = 'https://github.com/autopsy/fixture/.github/workflows/release.yml@refs/heads/main'): Buffer {
   const algorithm = seq(oid('1.2.840.10045.4.3.2')); // ecdsa-with-SHA256
-  const name = seq(tlv(0x31, seq(oid('2.5.4.3'), tlv(0x0c, Buffer.from('depguard test')))));
+  const name = seq(tlv(0x31, seq(oid('2.5.4.3'), tlv(0x0c, Buffer.from('autopsy test')))));
   const validity = seq(tlv(0x17, Buffer.from('250101000000Z')), tlv(0x17, Buffer.from('350101000000Z')));
   const spki = key.publicKey.export({ type: 'spki', format: 'der' });
   const san = seq(oid('2.5.29.17'), tlv(0x04, seq(tlv(0x86, Buffer.from(sanUri)))));
@@ -397,9 +397,9 @@ export function slsaV1Statement(o: StatementOptions): object {
       buildDefinition: {
         buildType: 'https://slsa-framework.github.io/github-actions-buildtypes/workflow/v1',
         externalParameters: {
-          workflow: { ref: o.ref ?? 'refs/heads/main', repository: o.repository ?? 'https://github.com/depguard/fixture', path: o.workflow ?? '.github/workflows/release.yml' },
+          workflow: { ref: o.ref ?? 'refs/heads/main', repository: o.repository ?? 'https://github.com/autopsy/fixture', path: o.workflow ?? '.github/workflows/release.yml' },
         },
-        resolvedDependencies: [{ uri: 'git+https://github.com/depguard/fixture@refs/heads/main', digest: { gitCommit: o.commit ?? '0123456789abcdef0123456789abcdef01234567' } }],
+        resolvedDependencies: [{ uri: 'git+https://github.com/autopsy/fixture@refs/heads/main', digest: { gitCommit: o.commit ?? '0123456789abcdef0123456789abcdef01234567' } }],
       },
       runDetails: { builder: { id: 'https://github.com/actions/runner/github-hosted' } },
     },
@@ -435,7 +435,7 @@ export function provenanceAttestation(statement: object, key: SigningKey, opts: 
 
 // ───────────────────────────── live registry ─────────────────────────────
 
-export const OFFLINE_TESTS = process.env['DEPGUARD_OFFLINE_TESTS'] === '1';
+export const OFFLINE_TESTS = process.env['AUTOPSY_OFFLINE_TESTS'] === '1';
 
 /** A minimal fetch-based RegistryClient for integration tests (memoised, 404 ⇒ undefined). */
 export function liveRegistry(registryUrl = 'https://registry.npmjs.org'): RegistryClient {
@@ -443,7 +443,7 @@ export function liveRegistry(registryUrl = 'https://registry.npmjs.org'): Regist
   const getJson = (url: string): Promise<unknown> => {
     let pending = memo.get(url);
     if (!pending) {
-      pending = fetch(url, { headers: { accept: 'application/json', 'user-agent': 'dependency-guard-tests' } }).then(async (res) => {
+      pending = fetch(url, { headers: { accept: 'application/json', 'user-agent': 'autopsy-tests' } }).then(async (res) => {
         if (res.status === 404) return undefined;
         if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
         return res.json();
@@ -464,7 +464,7 @@ export function liveRegistry(registryUrl = 'https://registry.npmjs.org'): Regist
       return typeof time === 'string' ? time : undefined;
     },
     tarball: async (url) => {
-      const res = await fetch(url, { headers: { 'user-agent': 'dependency-guard-tests' } });
+      const res = await fetch(url, { headers: { 'user-agent': 'autopsy-tests' } });
       if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
       return Buffer.from(await res.arrayBuffer());
     },

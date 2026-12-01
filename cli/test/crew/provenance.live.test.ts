@@ -4,7 +4,7 @@ import type { Patient, RegistryClient } from '../../src/types.js';
 import { OFFLINE_TESTS, liveRegistry, makeContext, makeLedgerEntry } from '../helpers/bodies.js';
 
 /**
- * Against the real npm registry. Skipped with DEPGUARD_OFFLINE_TESTS=1.
+ * Against the real npm registry. Skipped with AUTOPSY_OFFLINE_TESTS=1.
  * sigstore@5.0.1 carries SLSA v1 provenance from GitHub Actions; is-odd@3.0.1
  * is signed with the registry key that was retired on 2025-01-29.
  */
@@ -80,7 +80,7 @@ describe.skipIf(OFFLINE_TESTS)('provenance against registry.npmjs.org', () => {
   });
 
   it('a version npm never published is VERSION_UNPUBLISHED', async () => {
-    const report = await provenance.examine(makeContext({ patient: patientOf('is-odd', '0.0.0-depguard-never', IS_ODD_INTEGRITY), registry }));
+    const report = await provenance.examine(makeContext({ patient: patientOf('is-odd', '0.0.0-autopsy-never', IS_ODD_INTEGRITY), registry }));
     expect(report.findings).toMatchObject([{ code: 'VERSION_UNPUBLISHED', severity: 'warn' }]);
   });
 });

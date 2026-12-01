@@ -42,7 +42,7 @@ export interface Lights {
   scanning: boolean;
 }
 
-const SCAN_COMMAND = /\b(?:dependency-guard|depguard)\b.*\bscan\b/;
+const SCAN_COMMAND = /\bautopsy\b.*\bscan\b/;
 const PATIENT_LINE = /^[✓☠?] (ALIVE|MONSTER|UNKNOWN)\s+(\S+)/;
 const ORGAN_LINE = /^\s+([✓✗·])\s+(byte-diff|script-sniffer|provenance|graph-drift)\b/;
 const VERDICT_LINE = /^VERDICT\s+[✓☠?]\s+(ALIVE|MONSTER|UNKNOWN)\b/;

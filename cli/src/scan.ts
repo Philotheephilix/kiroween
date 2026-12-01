@@ -567,7 +567,7 @@ export async function scan(opts: ScanOptions): Promise<ScanResult> {
   const strict = opts.strict === true;
   const sorted = sortResults(results);
   const result: ScanResult = {
-    tool: { name: 'dependency-guard', version: VERSION },
+    tool: { name: 'autopsy', version: VERSION },
     root: ledger.root,
     lockfile: ledger.lockfilePath,
     lockfileVersion: ledger.lockfileVersion,

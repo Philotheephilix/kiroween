@@ -6,7 +6,7 @@ inclusion: always
 
 ```
 .kiro/                 specs, steering, hooks, custom agents, MCP settings (this folder)
-cli/                   the npm package `dependency-guard` (binary: depguard)
+cli/                   the npm package `autopsy-cli` (binary: autopsy)
   src/types.ts         the shared contract; every module codes against it
   src/sri.ts           Subresource-Integrity parse/verify (sha512/384/256/1)
   src/tarball.ts       gunzip + tar reader (ustar, pax, GNU long names), path-safe, inflation caps
@@ -38,7 +38,7 @@ web/                   Next.js landing + downloads (static export)
   app/sections/        the page's plates; Crew.tsx checks the codes it names against the CLI catalogue at build time
   scripts/             pack-cli.mjs (tarball, release.json, catalogue.json), record-demo.mjs (demo-run.json)
   test/                node --test unit tests (replay, ansi)
-kiro-power/            Kiro power: install Dependency Guard's MCP + skill into Kiro
+kiro-power/            Kiro power: install Autopsy's MCP + skill into Kiro
 action.yml             GitHub Action (composite) running the autopsy in CI
 .github/workflows/     ci.yml (tests, tamper demo, dogfood, site build) and pages.yml (Pages deploy)
 ```

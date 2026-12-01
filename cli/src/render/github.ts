@@ -55,7 +55,7 @@ function insideWorkspace(absolute: string, workspace: string | undefined): strin
 
 /** One `::error` for a failure that stopped the scan (exit 2), so the run shows why. */
 export function githubError(message: string): string {
-  return command('error', { title: 'Dependency Guard' }, message);
+  return command('error', { title: 'Autopsy' }, message);
 }
 
 function filePath(result: ScanResult, r: PatientResult, f: Finding, opts: GithubOptions): string | undefined {
@@ -169,7 +169,7 @@ function unknownTable(unknown: readonly PatientResult[]): string[] {
   // In a table, a pipe ends the cell even inside a code span unless escaped.
   const span = (s: string): string => code(s).replace(/\|/g, '\\|');
   for (const r of unknown.slice(0, MAX_UNKNOWN_ROWS)) lines.push(`| ${span(`${r.name}@${r.version}`)} | ${span(r.id)} | ${cell(unknownReason(r))} |`);
-  if (unknown.length > MAX_UNKNOWN_ROWS) lines.push('', `+${unknown.length - MAX_UNKNOWN_ROWS} more; run \`depguard --json\` for all of them.`);
+  if (unknown.length > MAX_UNKNOWN_ROWS) lines.push('', `+${unknown.length - MAX_UNKNOWN_ROWS} more; run \`autopsy --json\` for all of them.`);
   lines.push('');
   return lines;
 }
@@ -194,9 +194,9 @@ export function githubStepSummary(result: ScanResult, opts: GithubOptions = {}):
   const where = insideWorkspace(opts.root ?? result.root, opts.workspace);
   const shown = where === undefined ? result.root : where === '' ? '.' : where;
   const lines = [
-    `## ⚰ Dependency Guard: ${VERDICT_TEXT[headline(result)]}`,
+    `## ⚰ Autopsy: ${VERDICT_TEXT[headline(result)]}`,
     '',
-    `Autopsy of ${code(shown)} (${code(path.basename(result.lockfile))}, ${result.offline ? 'offline' : 'online'}): ${s.examined} examined in ${(s.durationMs / 1000).toFixed(2)}s · Dependency Guard ${cell(result.tool.version)}.`,
+    `Autopsy of ${code(shown)} (${code(path.basename(result.lockfile))}, ${result.offline ? 'offline' : 'online'}): ${s.examined} examined in ${(s.durationMs / 1000).toFixed(2)}s · Autopsy ${cell(result.tool.version)}.`,
     '',
     '| ☠ monster | ? unknown | ✓ alive |',
     '|---:|---:|---:|',
@@ -208,7 +208,7 @@ export function githubStepSummary(result: ScanResult, opts: GithubOptions = {}):
   ];
   const monsters = result.patients.filter((r) => r.verdict === 'MONSTER');
   for (const r of monsters.slice(0, MAX_SUMMARY_PATIENTS)) lines.push(patientSection(r));
-  if (monsters.length > MAX_SUMMARY_PATIENTS) lines.push(`+${monsters.length - MAX_SUMMARY_PATIENTS} more MONSTER bodies; run \`depguard --json\` for all of them.`, '');
+  if (monsters.length > MAX_SUMMARY_PATIENTS) lines.push(`+${monsters.length - MAX_SUMMARY_PATIENTS} more MONSTER bodies; run \`autopsy --json\` for all of them.`, '');
   lines.push(...unknownTable(result.patients.filter((r) => r.verdict === 'UNKNOWN')));
   return `${lines.join('\n')}\n`;
 }

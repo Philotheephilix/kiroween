@@ -60,7 +60,7 @@ const ENTRIES = {
   FILE_REPLACED_BY_SPECIAL: {
     organ: 'byte-diff',
     severity: 'critical',
-    meaning: 'A published file (or directory of published files) is now a FIFO, socket or device. Node reads whatever another process writes into a FIFO; Dependency Guard never opens it.',
+    meaning: 'A published file (or directory of published files) is now a FIFO, socket or device. Node reads whatever another process writes into a FIFO; Autopsy never opens it.',
     remedy: `Find the process feeding it (\`ls -l\`, \`lsof\`) and stop it. ${REINSTALL}`,
   },
   PATCHED: {
@@ -223,7 +223,7 @@ const ENTRIES = {
   PACKAGE_DIR_SYMLINK: {
     organ: 'graph-drift',
     severity: 'critical',
-    meaning: 'A package folder in node_modules is a symbolic link the lockfile does not record (and not a link npm\'s linked install strategy made into node_modules/.store), or a scope folder, a package\'s own node_modules folder or a .bin folder is a symbolic link. Node loads whatever it points to; Dependency Guard never follows links, so those bytes are unverified.',
+    meaning: 'A package folder in node_modules is a symbolic link the lockfile does not record (and not a link npm\'s linked install strategy made into node_modules/.store), or a scope folder, a package\'s own node_modules folder or a .bin folder is a symbolic link. Node loads whatever it points to; Autopsy never follows links, so those bytes are unverified.',
     remedy: `If you ran \`npm link\` on purpose, unlink it before scanning. Otherwise: ${REINSTALL}`,
   },
   LINK_RETARGETED: {
@@ -307,7 +307,7 @@ const ENTRIES = {
   SEAL_INTACT: {
     organ: 'seal',
     severity: 'info',
-    meaning: 'Every file, link and executable bit of the installed package matches the seal recorded after a trusted install (`depguard seal`).',
+    meaning: 'Every file, link and executable bit of the installed package matches the seal recorded after a trusted install (`autopsy seal`).',
     remedy: 'Nothing to do. A seal adds evidence against a body, never for one: an UNKNOWN body stays UNKNOWN.',
   },
   SEAL_BROKEN: {
@@ -315,7 +315,7 @@ const ENTRIES = {
     severity: 'critical',
     meaning:
       'The installed package no longer matches the seal: a file was changed, added or removed, or a link was retargeted, since the trusted install the seal recorded. Catches tampering even where no published body exists (git dependencies, private registries, an offline cache miss).',
-    remedy: `Read the listed paths. If nobody reinstalled on purpose, treat the machine as compromised. ${REINSTALL} Reseal (\`depguard seal\`) only after a trusted install.`,
+    remedy: `Read the listed paths. If nobody reinstalled on purpose, treat the machine as compromised. ${REINSTALL} Reseal (\`autopsy seal\`) only after a trusted install.`,
   },
   SEAL_MODE_CHANGED: {
     organ: 'seal',
@@ -327,13 +327,13 @@ const ENTRIES = {
     organ: 'seal',
     severity: 'warn',
     meaning: 'The seal records another version of the package at this install path, so it cannot be compared (the dependency was upgraded or downgraded since the seal).',
-    remedy: 'Expected after a dependency update. Reseal (`depguard seal`) once the new install is trusted.',
+    remedy: 'Expected after a dependency update. Reseal (`autopsy seal`) once the new install is trusted.',
   },
   SEAL_UNSEALED: {
     organ: 'seal',
     severity: 'warn',
     meaning: 'The seal holds no package at this install path: it was installed after the seal was made.',
-    remedy: 'Expected after adding a dependency. Reseal (`depguard seal`) once the new install is trusted.',
+    remedy: 'Expected after adding a dependency. Reseal (`autopsy seal`) once the new install is trusted.',
   },
   KNOWN_MALWARE: {
     organ: 'advisories',

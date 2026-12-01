@@ -6,7 +6,7 @@
  * demo.sh prints each command it runs as "$ <command>"; those lines become
  * `cmd` entries (without the "$ "). Everything else is `out`, SGR colour codes
  * included. The only edit is the throwaway mktemp directory, which is shown as
- * ~/depguard-demo. The recording is rejected unless the clean scan was ALIVE
+ * ~/autopsy-demo. The recording is rejected unless the clean scan was ALIVE
  * and the tampered one a MONSTER (demo.sh exits 0 only then).
  *
  *   node scripts/record-demo.mjs     (cli/ must be installed: npm --prefix ../cli ci)
@@ -36,16 +36,16 @@ if (!existsSync(join(cli, 'dist', 'cli.js'))) {
 
 const env = { ...process.env, DEMO_NONINTERACTIVE: '1', FORCE_COLOR: '1' };
 delete env.NO_COLOR;
-delete env.DEPGUARD;
+delete env.AUTOPSY_BIN;
 
 // One pipe for stdout and stderr, so lines stay in the order they were written.
 const run = spawnSync('bash', ['-c', 'exec bash "$0" 2>&1', demo], { cwd: web, encoding: 'utf8', env, maxBuffer: 16 * 1024 * 1024 });
 if (run.error) fail(run.error.message);
 if (run.status !== 0) fail(`demo.sh exited ${run.status}:\n${run.stdout}`);
 
-/** The throwaway project lives in a mktemp directory; show it as ~/depguard-demo. */
+/** The throwaway project lives in a mktemp directory; show it as ~/autopsy-demo. */
 function scrubPaths(text) {
-  return text.replace(/(?:\/[^\s/'"`\u001b]+)+\/depguard-demo/g, '~/depguard-demo');
+  return text.replace(/(?:\/[^\s/'"`\u001b]+)+\/autopsy-demo/g, '~/autopsy-demo');
 }
 
 /** Only colour (SGR) sequences survive; any other control sequence is dropped. */
@@ -59,7 +59,7 @@ const recording = lines.map((line) => (line.startsWith('$ ') ? { kind: 'cmd', te
 
 // The recording must tell the story the page promises.
 const plain = recording.map((entry) => entry.text.replace(SGR_OR_CSI, ''));
-const scans = recording.filter((entry) => entry.kind === 'cmd' && /\b(?:dependency-guard|depguard) scan$/.test(entry.text)).length;
+const scans = recording.filter((entry) => entry.kind === 'cmd' && /\bautopsy scan$/.test(entry.text)).length;
 const verdicts = plain.filter((text) => text.startsWith('VERDICT '));
 if (scans !== 2) fail(`expected two scan commands, found ${scans}`);
 if (verdicts.length !== 2 || !verdicts[0]?.includes('ALIVE') || !verdicts[1]?.includes('MONSTER')) {

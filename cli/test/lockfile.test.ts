@@ -160,7 +160,7 @@ describe('readLedger / findLockfile', () => {
     await symlink(outside, path.join(project, 'package-lock.json'));
     expect(findLockfile(project)).toBe(path.join(project, 'package-lock.json'));
     expect(() => readLedger(project)).toThrow(LedgerError);
-    expect(() => readLedger(project)).toThrow('package-lock.json is a symbolic link; Dependency Guard reads only a real lockfile in the project. Replace the link with the file itself.');
+    expect(() => readLedger(project)).toThrow('package-lock.json is a symbolic link; Autopsy reads only a real lockfile in the project. Replace the link with the file itself.');
   });
 
   it('never quotes the lockfile in a JSON parse error, only where it failed', async () => {

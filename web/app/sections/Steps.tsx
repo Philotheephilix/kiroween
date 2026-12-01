@@ -4,7 +4,7 @@ export function Steps() {
   return (
     <section className="band" id="how" aria-labelledby="how-title">
       <h2 id="how-title">How it works</h2>
-      <p className="lede">Your lockfile verified each download once. Dependency Guard checks what is on disk now.</p>
+      <p className="lede">Your lockfile verified each download once. Autopsy checks what is on disk now.</p>
       <ol className="steps">
         {STEPS.map((step, i) => (
           <li key={step.title} className="step">

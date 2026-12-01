@@ -12,7 +12,7 @@ function patient(name: string, verdict: PatientResult['verdict'], id = `node_mod
 
 function result(patients: PatientResult[], absent: ScanResult['absent'] = []): ScanResult {
   return {
-    tool: { name: 'dependency-guard', version: '0.1.0' },
+    tool: { name: 'autopsy', version: '0.1.0' },
     root: '/nowhere/app',
     lockfile: '/nowhere/app/package-lock.json',
     lockfileVersion: 3,
@@ -27,7 +27,7 @@ function result(patients: PatientResult[], absent: ScanResult['absent'] = []): S
 describe('locateProject', () => {
   let work: string;
   beforeEach(async () => {
-    work = await makeTempDir('depguard-gate-');
+    work = await makeTempDir('autopsy-gate-');
   });
   afterEach(async () => {
     await removeDir(work);
@@ -110,7 +110,7 @@ describe('checkLauncher (DG-SEC-01)', () => {
     const cache = path.join(dir, 'cache-nm');
     const app = path.join(dir, 'app');
     mkdirSync(app);
-    const self = path.join(cache, 'dependency-guard', 'dist', 'cli.js');
+    const self = path.join(cache, 'autopsy-cli', 'dist', 'cli.js');
     mkdirSync(path.dirname(self), { recursive: true });
     writeFileSync(self, '');
     symlinkSync(cache, path.join(app, 'node_modules'));

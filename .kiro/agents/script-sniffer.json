@@ -73,7 +73,7 @@
       "trigger": "SessionStart",
       "action": {
         "type": "command",
-        "command": "DEPGUARD_OFFLINE_TESTS=1 npm --prefix cli test --silent -- --reporter=dot test/crew/script-sniffer.test.ts test/crew/catalogue.test.ts test/properties/crew.prop.test.ts"
+        "command": "AUTOPSY_OFFLINE_TESTS=1 npm --prefix cli test --silent -- --reporter=dot test/crew/script-sniffer.test.ts test/crew/catalogue.test.ts test/properties/crew.prop.test.ts"
       }
     }
   ],

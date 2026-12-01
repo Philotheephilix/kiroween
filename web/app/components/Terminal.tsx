@@ -19,13 +19,13 @@ import { CommandLine, TermLine } from './TermLine.tsx';
 type Phase = 'static' | 'ready' | 'playing' | 'paused' | 'done';
 
 /** Dispatched on window to replay the terminal from the tamper (see ReplayButton). */
-export const REPLAY_EVENT = 'depguard:replay';
+export const REPLAY_EVENT = 'autopsy:replay';
 
 interface TerminalProps {
   /** id of the figure, a target for in-page links. */
   id?: string;
   lines: DemoLine[];
-  /** Shown in the title bar, e.g. "~/depguard-demo". */
+  /** Shown in the title bar, e.g. "~/autopsy-demo". */
   title: string;
   /** Accessible name of the screen. */
   label: string;

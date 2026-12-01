@@ -16,7 +16,7 @@ import { buildTgz, makeTempDir, removeDir, writeTree } from './helpers/tarballs.
 import type { FileTree } from './helpers/tarballs.js';
 
 /**
- * The consultants (.kiro/specs/post-mortem): the seal (`depguard seal`,
+ * The consultants (.kiro/specs/post-mortem): the seal (`autopsy seal`,
  * `--against`, `--seal-digest`) and the advisories lookup (`--advisories`),
  * driven through the CLI against a real project on disk and a private npm
  * cache, offline except for a fake OSV server.
@@ -28,7 +28,7 @@ let cache: string;
 let lock: Record<string, Record<string, unknown>>;
 
 beforeEach(async () => {
-  work = await makeTempDir('depguard-consult-');
+  work = await makeTempDir('autopsy-consult-');
   root = path.join(work, 'project');
   cache = path.join(work, 'cache');
   lock = {};
@@ -72,7 +72,7 @@ interface Run {
   err: string;
 }
 
-async function depguard(argv: string[], extra: Partial<CliIo> = {}): Promise<Run> {
+async function autopsy(argv: string[], extra: Partial<CliIo> = {}): Promise<Run> {
   const out: string[] = [];
   const err: string[] = [];
   const io: CliIo = {
@@ -80,7 +80,7 @@ async function depguard(argv: string[], extra: Partial<CliIo> = {}): Promise<Run
     stderr: { write: (c) => (err.push(c), true) },
     env: {},
     cwd: root,
-    launcher: { execPath: '/usr/bin/node', self: '/opt/depguard/cli.js', pathEnv: '' },
+    launcher: { execPath: '/usr/bin/node', self: '/opt/autopsy/cli.js', pathEnv: '' },
     ...extra,
   };
   const code = await main(argv, io);
@@ -88,7 +88,7 @@ async function depguard(argv: string[], extra: Partial<CliIo> = {}): Promise<Run
 }
 
 async function jsonScan(argv: string[], extra: Partial<CliIo> = {}): Promise<{ code: number; result: ScanResult; err: string }> {
-  const run = await depguard([...argv, '--json'], extra);
+  const run = await autopsy([...argv, '--json'], extra);
   return { code: run.code, result: JSON.parse(run.out) as ScanResult, err: run.err };
 }
 
@@ -98,18 +98,18 @@ function findings(result: ScanResult, id: string, organ?: string): Finding[] {
 }
 
 const OFFLINE = ['--offline', '--cache', '../cache'];
-const SEAL = path.join('depguard.seal.json');
+const SEAL = path.join('autopsy.seal.json');
 
 async function sealProject(): Promise<SealFile> {
-  const run = await depguard(['seal', ...OFFLINE]);
+  const run = await autopsy(['seal', ...OFFLINE]);
   expect(run.code, run.err).toBe(0);
-  expect(run.out).toMatch(/Sealed 2 bodies into depguard\.seal\.json/);
+  expect(run.out).toMatch(/Sealed 2 bodies into autopsy\.seal\.json/);
   return JSON.parse(await readFile(path.join(root, SEAL), 'utf8')) as SealFile;
 }
 
 // ───────────────────────────── the seal ─────────────────────────────
 
-describe('depguard seal and --against', () => {
+describe('autopsy seal and --against', () => {
   beforeEach(async () => {
     await add('alpha', '1.0.0');
     await add('beta', '2.0.0');
@@ -144,7 +144,7 @@ describe('depguard seal and --against', () => {
   it('catches tampering where no published body exists, and never acquits an UNKNOWN body', async () => {
     await add('local', '0.1.0', { resolved: 'file:vendor/local-0.1.0.tgz', cached: false });
     await writeLock();
-    const sealed = await depguard(['seal', ...OFFLINE]);
+    const sealed = await autopsy(['seal', ...OFFLINE]);
     expect(sealed.code, sealed.err).toBe(0);
     expect(sealed.out).toMatch(/1 UNKNOWN, sealed as found/);
 
@@ -172,7 +172,7 @@ describe('depguard seal and --against', () => {
   it('condemns changed files under a bumped version when no published body can vouch for the new one', async () => {
     await add('local', '0.1.0', { resolved: 'file:vendor/local-0.1.0.tgz', cached: false });
     await writeLock();
-    expect((await depguard(['seal', ...OFFLINE])).code).toBe(0);
+    expect((await autopsy(['seal', ...OFFLINE])).code).toBe(0);
     lock['node_modules/local'] = { ...lock['node_modules/local'], version: '0.1.1' };
     await writeLock();
     await writeFile(path.join(root, 'node_modules/local/index.js'), '// stitched\n');
@@ -195,17 +195,17 @@ describe('depguard seal and --against', () => {
 
   it('prints no JSON verdict when the seal then fails to be written', async () => {
     await mkdir(path.join(root, 'taken'));
-    const run = await depguard(['seal', ...OFFLINE, '--out', 'taken', '--json']);
+    const run = await autopsy(['seal', ...OFFLINE, '--out', 'taken', '--json']);
     expect(run.code).toBe(2);
     expect(run.out).toBe('');
-    const ok = await depguard(['seal', ...OFFLINE, '--json']);
+    const ok = await autopsy(['seal', ...OFFLINE, '--json']);
     expect((JSON.parse(ok.out) as ScanResult).verdict).toBe('ALIVE');
   });
 
   it('writes no report when the seal cannot be written, and leaves no stale one behind', async () => {
     await mkdir(path.join(root, 'taken'));
     await writeFile(path.join(root, 'report.json'), '{"verdict":"ALIVE"}\n');
-    const run = await depguard(['seal', ...OFFLINE, '--out', 'taken', '--report', 'report.json']);
+    const run = await autopsy(['seal', ...OFFLINE, '--out', 'taken', '--report', 'report.json']);
     expect(run.code).toBe(2);
     expect(run.err).toMatch(/could not write the seal/);
     expect(existsSync(path.join(root, 'report.json'))).toBe(false);
@@ -213,9 +213,9 @@ describe('depguard seal and --against', () => {
 
   it.skipIf(process.platform === 'win32')('replaces a symlink rather than writing through it, so a seal never lands where the link points', async () => {
     await writeFile(path.join(work, 'target.json'), 'old\n');
-    await symlink(path.join(work, 'target.json'), path.join(root, 'depguard.seal.json'));
+    await symlink(path.join(work, 'target.json'), path.join(root, 'autopsy.seal.json'));
     await sealProject();
-    expect(lstatSync(path.join(root, 'depguard.seal.json')).isFile()).toBe(true);
+    expect(lstatSync(path.join(root, 'autopsy.seal.json')).isFile()).toBe(true);
     expect(readFileSync(path.join(work, 'target.json'), 'utf8')).toBe('old\n');
     await symlink(path.join(work, 'dangling.json'), path.join(work, 'link.json'));
     writeAtomic(path.join(work, 'link.json'), 'new\n');
@@ -244,7 +244,7 @@ describe('depguard seal and --against', () => {
 
   it('prints no JSON verdict, and writes no report, when the --report file cannot be written', async () => {
     for (const argv of [['seal', ...OFFLINE], [...OFFLINE]]) {
-      const run = await depguard([...argv, '--json', '--report', 'missing/r.json']);
+      const run = await autopsy([...argv, '--json', '--report', 'missing/r.json']);
       expect(run.code).toBe(2);
       expect(run.out).toBe('');
       expect(run.err).toMatch(/could not write the --report file .*the folder .*missing does not exist/);
@@ -266,7 +266,7 @@ describe('depguard seal and --against', () => {
   it('writes the --report last: a failed --sarif write leaves no report behind', async () => {
     await sealProject();
     await mkdir(path.join(root, 'taken.sarif'));
-    const run = await depguard([...OFFLINE, '--sarif', 'taken.sarif', '--report', 'report.json']);
+    const run = await autopsy([...OFFLINE, '--sarif', 'taken.sarif', '--report', 'report.json']);
     expect(run.code).toBe(2);
     expect(run.err).toMatch(/could not write the --sarif file/);
     expect(existsSync(path.join(root, 'report.json'))).toBe(false);
@@ -279,28 +279,28 @@ describe('depguard seal and --against', () => {
     const edited = { ...seal, packages: { ...seal.packages } };
     delete edited.packages['node_modules/beta'];
     await writeFile(file, JSON.stringify(edited, null, 2));
-    const run = await depguard([...OFFLINE, '--against', SEAL]);
+    const run = await autopsy([...OFFLINE, '--against', SEAL]);
     expect(run.code).toBe(2);
     expect(run.err).toMatch(/was changed after it was made/);
 
     // Rewritten with a fresh digest: only the pin can tell.
     const resealed = { ...edited, digest: sealDigest(edited) };
     await writeFile(file, JSON.stringify(resealed));
-    const pinned = await depguard([...OFFLINE, '--against', SEAL, '--seal-digest', seal.digest]);
+    const pinned = await autopsy([...OFFLINE, '--against', SEAL, '--seal-digest', seal.digest]);
     expect(pinned.code).toBe(2);
     expect(pinned.err).toMatch(/is not the pinned one/);
   });
 
   it('refuses to seal a MONSTER and writes nothing', async () => {
     await writeFile(path.join(root, 'node_modules/alpha/index.js'), '// stitched\n');
-    const run = await depguard(['seal', ...OFFLINE]);
+    const run = await autopsy(['seal', ...OFFLINE]);
     expect(run.code).toBe(1);
     expect(run.out).toMatch(/Not sealed: a seal records a trusted install/);
     expect(existsSync(path.join(root, SEAL))).toBe(false);
   });
 
   it('never writes the seal into node_modules', async () => {
-    const run = await depguard(['seal', ...OFFLINE, '--out', 'node_modules/seal.json']);
+    const run = await autopsy(['seal', ...OFFLINE, '--out', 'node_modules/seal.json']);
     expect(run.code).toBe(2);
     expect(run.err).toMatch(/refusing to write the seal inside/);
   });
@@ -421,7 +421,7 @@ describe('--advisories', () => {
     const osv = fakeOsv({});
     const flaky = (async (input: string | URL | Request, init?: RequestInit) =>
       String(init?.body ?? '').includes('"stray"') ? new Response('busy', { status: 503 }) : osv.fetch(input, init)) as typeof fetch;
-    const run = await depguard(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: flaky, env: { DEPGUARD_OSV_URL: 'https://osv.test' } });
+    const run = await autopsy(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: flaky, env: { AUTOPSY_OSV_URL: 'https://osv.test' } });
     expect(run.code).toBe(2);
     expect(run.err).toMatch(/--advisories: could not look up stray@6\.6\.6: .*retry, or drop --advisories/);
   }, 15_000);
@@ -430,16 +430,16 @@ describe('--advisories', () => {
     await add('billing', '3.1.0', { resolved: 'https://npm.internal.example/billing/-/billing-3.1.0.tgz' });
     await writeLock();
     const osv = fakeOsv({});
-    const refused = await depguard(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: osv.fetch, env: { DEPGUARD_OSV_URL: 'https://osv.test' } });
+    const refused = await autopsy(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: osv.fetch, env: { AUTOPSY_OSV_URL: 'https://osv.test' } });
     expect(refused.code).toBe(2);
-    expect(refused.err).toMatch(/--advisories looked nothing up: .*DEPGUARD_ADVISORY_REGISTRIES/);
+    expect(refused.err).toMatch(/--advisories looked nothing up: .*AUTOPSY_ADVISORY_REGISTRIES/);
     expect(osv.batches).toEqual([]);
     // A report from an earlier run does not survive the refusal, nor a link to one (its target stays).
     await writeFile(path.join(root, 'report.json'), '{"verdict":"ALIVE"}\n');
     await writeFile(path.join(work, 'old.json'), '{"verdict":"ALIVE"}\n');
     await symlink(path.join(work, 'old.json'), path.join(root, 'linked.json'));
     for (const report of ['report.json', 'linked.json']) {
-      expect((await depguard(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories', '--report', report], { fetch: osv.fetch, env: { DEPGUARD_OSV_URL: 'https://osv.test' } })).code).toBe(2);
+      expect((await autopsy(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories', '--report', report], { fetch: osv.fetch, env: { AUTOPSY_OSV_URL: 'https://osv.test' } })).code).toBe(2);
       expect(existsSync(path.join(root, report)) || lstatSync(path.join(root, report), { throwIfNoEntry: false }) !== undefined).toBe(false);
     }
     expect(existsSync(path.join(work, 'old.json'))).toBe(true);
@@ -448,11 +448,11 @@ describe('--advisories', () => {
     await add('drifter', '1.0.0');
     delete lock['node_modules/drifter'];
     await writeLock();
-    const stray = await depguard(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: osv.fetch, env: { DEPGUARD_OSV_URL: 'https://osv.test' } });
+    const stray = await autopsy(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: osv.fetch, env: { AUTOPSY_OSV_URL: 'https://osv.test' } });
     expect(stray.code).toBe(2);
     expect(stray.err).toMatch(/looked nothing up/);
 
-    const mirrored = await jsonScan(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: osv.fetch, env: { DEPGUARD_OSV_URL: 'https://osv.test', DEPGUARD_ADVISORY_REGISTRIES: 'npm.internal.example' } });
+    const mirrored = await jsonScan(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: osv.fetch, env: { AUTOPSY_OSV_URL: 'https://osv.test', AUTOPSY_ADVISORY_REGISTRIES: 'npm.internal.example' } });
     expect(mirrored.result.advisories).toMatchObject({ checked: 2 }); // billing, through the named mirror, and the stray
     expect(mirrored.result.advisories?.notLookedUp).toBeUndefined();
   });
@@ -462,9 +462,9 @@ describe('--advisories', () => {
     await add('billing', '3.1.0', { resolved: 'https://npm.internal.example/billing/-/billing-3.1.0.tgz' });
     await writeLock();
     const osv = fakeOsv({});
-    const { result } = await jsonScan(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: osv.fetch, env: { DEPGUARD_OSV_URL: 'https://osv.test' } });
+    const { result } = await jsonScan(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: osv.fetch, env: { AUTOPSY_OSV_URL: 'https://osv.test' } });
     expect(result.advisories).toMatchObject({ checked: 1, notLookedUp: 1 });
-    const text = await depguard(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: osv.fetch, env: { DEPGUARD_OSV_URL: 'https://osv.test' } });
+    const text = await autopsy(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: osv.fetch, env: { AUTOPSY_OSV_URL: 'https://osv.test' } });
     expect(text.out).toMatch(/1 not from the public registry, not looked up/);
   });
 
@@ -474,7 +474,7 @@ describe('--advisories', () => {
     delete lock['node_modules/evil'];
     await writeLock();
     const osv = fakeOsv({ 'evil@6.6.6': ['MAL-2026-0666'] });
-    const { code, result } = await jsonScan(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: osv.fetch, env: { DEPGUARD_OSV_URL: 'https://osv.test' } });
+    const { code, result } = await jsonScan(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: osv.fetch, env: { AUTOPSY_OSV_URL: 'https://osv.test' } });
     expect(code).toBe(1);
     expect(findings(result, 'node_modules/evil', 'advisories').map((f) => f.code)).toEqual(['KNOWN_MALWARE']);
     expect(result.advisories?.notLookedUp).toBeUndefined();
@@ -493,12 +493,12 @@ describe('--advisories', () => {
     const sent: string[] = [];
     const osv = fakeOsv({});
     const spy = (async (input: string | URL | Request, init?: RequestInit) => (sent.push(String(init?.body ?? '')), osv.fetch(input, init))) as typeof fetch;
-    await jsonScan(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: spy, env: { DEPGUARD_OSV_URL: 'https://osv.test' } });
+    await jsonScan(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: spy, env: { AUTOPSY_OSV_URL: 'https://osv.test' } });
     expect(sent.join('')).toContain('"alpha"');
     expect(sent.join('')).not.toContain('secret-helper');
     expect(sent.join('')).toContain('"evil"');
     // Asked about the private stray alone, the gate has checked nothing and says so.
-    const only = await depguard(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories', '--only', 'secret-helper'], { fetch: spy, env: { DEPGUARD_OSV_URL: 'https://osv.test' } });
+    const only = await autopsy(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories', '--only', 'secret-helper'], { fetch: spy, env: { AUTOPSY_OSV_URL: 'https://osv.test' } });
     expect(only.code).toBe(2);
     expect(only.err).toMatch(/looked nothing up/);
   }, 15_000);
@@ -541,22 +541,22 @@ describe('--advisories', () => {
       ],
     };
     expect([...publicLedgerPaths(ledger, publicRegistryHosts({}))].sort()).toEqual(['node_modules/old', 'node_modules/pub', 'node_modules/pub/node_modules/kid']);
-    const mirror = publicRegistryHosts({ DEPGUARD_ADVISORY_REGISTRIES: ' npm.internal.example , ' });
+    const mirror = publicRegistryHosts({ AUTOPSY_ADVISORY_REGISTRIES: ' npm.internal.example , ' });
     expect(publicLedgerPaths(ledger, mirror).has('node_modules/priv/node_modules/hidden')).toBe(true);
     expect(isPublicRegistry('https://npm.internal.example/a.tgz', mirror)).toBe(true);
     expect(isPublicRegistry('https://npm.internal.example:8443/a.tgz', mirror)).toBe(false);
-    expect(isPublicRegistry('https://npm.example/a.tgz', publicRegistryHosts({ DEPGUARD_ADVISORY_REGISTRIES: 'npm.example:443' }))).toBe(true);
-    const ported = publicRegistryHosts({ DEPGUARD_ADVISORY_REGISTRIES: 'nexus.example:8443' });
+    expect(isPublicRegistry('https://npm.example/a.tgz', publicRegistryHosts({ AUTOPSY_ADVISORY_REGISTRIES: 'npm.example:443' }))).toBe(true);
+    const ported = publicRegistryHosts({ AUTOPSY_ADVISORY_REGISTRIES: 'nexus.example:8443' });
     expect(isPublicRegistry('https://nexus.example:8443/repository/npm-proxy/a/-/a-1.0.0.tgz', ported)).toBe(true);
     expect(isPublicRegistry('https://nexus.example/repository/npm-proxy/a/-/a-1.0.0.tgz', ported)).toBe(false);
-    const prefix = publicRegistryHosts({ DEPGUARD_ADVISORY_REGISTRIES: 'HTTPS://Nexus.example/repository/npm-proxy' });
+    const prefix = publicRegistryHosts({ AUTOPSY_ADVISORY_REGISTRIES: 'HTTPS://Nexus.example/repository/npm-proxy' });
     expect(isPublicRegistry('https://nexus.example/repository/npm-proxy/a/-/a-1.0.0.tgz', prefix)).toBe(true);
     expect(isPublicRegistry('https://nexus.example/repository/npm-proxy-private/a.tgz', prefix)).toBe(false);
     expect(isPublicRegistry('https://nexus.example/repository/npm-private/secret/-/secret-1.0.0.tgz', prefix)).toBe(false);
     expect(isPublicRegistry('https://registry.npmjs.org/a/-/a-1.0.0.tgz', prefix)).toBe(true);
     const onPort: Ledger = { ...ledger, entries: [entry('node_modules/p', { resolved: 'https://npm.internal.example:8443/p/-/p-1.0.0.tgz' })] };
     expect(unnamedPorts(onPort, mirror)).toEqual(['npm.internal.example:8443']);
-    expect(unnamedPorts(onPort, publicRegistryHosts({ DEPGUARD_ADVISORY_REGISTRIES: 'npm.internal.example:8443' }))).toEqual([]);
+    expect(unnamedPorts(onPort, publicRegistryHosts({ AUTOPSY_ADVISORY_REGISTRIES: 'npm.internal.example:8443' }))).toEqual([]);
   });
 
   it('never sends the name of a package from a private registry', async () => {
@@ -566,7 +566,7 @@ describe('--advisories', () => {
     const sent: string[] = [];
     const osv = fakeOsv({});
     const spy = (async (input: string | URL | Request, init?: RequestInit) => (sent.push(String(init?.body ?? '')), osv.fetch(input, init))) as typeof fetch;
-    const { result } = await jsonScan(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: spy, env: { DEPGUARD_OSV_URL: 'https://osv.test' } });
+    const { result } = await jsonScan(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: spy, env: { AUTOPSY_OSV_URL: 'https://osv.test' } });
     expect(sent.join('')).toContain('"alpha"');
     expect(sent.join('')).not.toContain('billing');
     expect(result.patients.find((p) => p.id === 'node_modules/billing')?.organs.find((o) => o.organ === 'advisories')?.summary).toMatch(/not from the public npm registry/);
@@ -593,12 +593,12 @@ describe('--advisories', () => {
     expect(sent).toBeLessThan(40);
   });
 
-  it('refuses a DEPGUARD_OSV_URL that is not an http(s) URL', async () => {
+  it('refuses a AUTOPSY_OSV_URL that is not an http(s) URL', async () => {
     await add('alpha', '1.0.0');
     await writeLock();
-    const run = await depguard(['--cache', '../cache', '--advisories'], { fetch: fakeOsv({}).fetch, env: { DEPGUARD_OSV_URL: 'api.osv.dev' } });
+    const run = await autopsy(['--cache', '../cache', '--advisories'], { fetch: fakeOsv({}).fetch, env: { AUTOPSY_OSV_URL: 'api.osv.dev' } });
     expect(run.code).toBe(2);
-    expect(run.err).toMatch(/DEPGUARD_OSV_URL must be an http\(s\) URL/);
+    expect(run.err).toMatch(/AUTOPSY_OSV_URL must be an http\(s\) URL/);
   });
 
   it('condemns a known malicious release that matches its own published body', async () => {
@@ -607,7 +607,7 @@ describe('--advisories', () => {
     await writeLock();
     const osv = fakeOsv({ 'evil@6.6.6': ['MAL-2026-0666'] });
     // --offline cannot be combined with --advisories, so the crew reads the cache through --cache only.
-    const { code, result } = await jsonScan(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: osv.fetch, env: { DEPGUARD_OSV_URL: 'https://osv.test' } });
+    const { code, result } = await jsonScan(['--cache', '../cache', '--registry', 'https://registry.invalid', '--advisories'], { fetch: osv.fetch, env: { AUTOPSY_OSV_URL: 'https://osv.test' } });
     expect(code).toBe(1);
     const evil = result.patients.find((p) => p.id === 'node_modules/evil');
     expect(evil?.verdict).toBe('MONSTER');
@@ -623,7 +623,7 @@ describe('--advisories', () => {
     await add('alpha', '1.0.0');
     await writeLock();
     const down = fakeOsv({}, { fail: 99 });
-    const run = await depguard(['--cache', '../cache', '--advisories'], { fetch: down.fetch, env: { DEPGUARD_OSV_URL: 'https://osv.test' } });
+    const run = await autopsy(['--cache', '../cache', '--advisories'], { fetch: down.fetch, env: { AUTOPSY_OSV_URL: 'https://osv.test' } });
     expect(run.code).toBe(2);
     expect(run.err).toMatch(/--advisories: could not reach the OSV advisory database/);
   }, 15_000);

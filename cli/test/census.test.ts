@@ -7,7 +7,7 @@ import { makeTempDir, removeDir, writeTree } from './helpers/tarballs.js';
 
 let root: string;
 beforeEach(async () => {
-  root = await makeTempDir('depguard-census-');
+  root = await makeTempDir('autopsy-census-');
 });
 afterEach(async () => {
   await removeDir(root);

@@ -8,7 +8,7 @@ import type { ScanOptions, ScanResult } from '../../src/types.js';
 
 async function fakeScan(o: ScanOptions): Promise<ScanResult> {
   return {
-    tool: { name: 'dependency-guard', version: '0.1.0' },
+    tool: { name: 'autopsy', version: '0.1.0' },
     root: o.dir,
     lockfile: `${o.dir}/package-lock.json`,
     lockfileVersion: 3,

@@ -152,7 +152,7 @@ export const KIRO: KiroTile[] = [
     items: ['CLI checks on save', 'autopsy on lockfile save', 'spec drift on stop'],
   },
   { path: '.kiro/agents/', href: '.kiro/agents', items: ['coroner', '4 organ maintainers'] },
-  { path: '.kiro/settings/mcp.json', href: '.kiro/settings/mcp.json', items: ['the dependency-guard MCP server'] },
+  { path: '.kiro/settings/mcp.json', href: '.kiro/settings/mcp.json', items: ['the autopsy MCP server'] },
   { path: 'kiro-power/', href: 'kiro-power', items: ['MCP server', 'autopsy skill'] },
 ];
 
@@ -189,8 +189,8 @@ export const ACTION_STEPS = `- uses: actions/checkout@v5
 - run: npm rebuild                 # install scripts, only once the gate has passed`;
 
 /** A complete workflow around ACTION_STEPS: what the Action tab's Download saves. */
-export const ACTION_WORKFLOW = `# .github/workflows/dependency-guard.yml
-name: Dependency Guard
+export const ACTION_WORKFLOW = `# .github/workflows/autopsy.yml
+name: Autopsy
 on: [push, pull_request]
 permissions:
   contents: read
@@ -203,10 +203,10 @@ ${ACTION_STEPS.split('\n')
   .join('\n')}
 `;
 
-/** .kiro/settings/mcp.json for the reader's project: the globally installed depguard, never npx. */
+/** .kiro/settings/mcp.json for the reader's project: the globally installed autopsy, never npx. */
 export const MCP_CONFIG = `{
   "mcpServers": {
-    "dependency-guard": {
+    "autopsy": {
       "command": "${BINARY}",
       "args": ["mcp"],
       "autoApprove": ["autopsy_project", "autopsy_package", "explain_finding"]

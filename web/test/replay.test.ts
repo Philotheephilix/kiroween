@@ -52,12 +52,12 @@ describe('organ lights', () => {
 
   it('keep the worst patient on the table, and clear it when a new scan starts', () => {
     const lines: DemoLine[] = [
-      { kind: 'cmd', text: 'npx dependency-guard scan' },
+      { kind: 'cmd', text: 'autopsy scan' },
       { kind: 'out', text: '? UNKNOWN  u@1.0.0  node_modules/u' },
       { kind: 'out', text: '✓ ALIVE    a@1.0.0  node_modules/a' },
       { kind: 'out', text: '☠ MONSTER  m@1.0.0  node_modules/m' },
       { kind: 'out', text: '? UNKNOWN  v@1.0.0  node_modules/v' },
-      { kind: 'cmd', text: 'npx dependency-guard scan' },
+      { kind: 'cmd', text: 'autopsy scan' },
       { kind: 'out', text: '✓ ALIVE    a@1.0.0  node_modules/a' },
     ];
     assert.equal(lightsAfter(lines, 3).patient, 'u@1.0.0');
@@ -88,7 +88,7 @@ describe('organ lights', () => {
 
   it('beat every time a lamp is set, even to the same state', () => {
     const lines: DemoLine[] = [
-      { kind: 'cmd', text: 'npx dependency-guard scan' },
+      { kind: 'cmd', text: 'autopsy scan' },
       { kind: 'out', text: '✓ ALIVE    a@1.0.0  node_modules/a' },
       { kind: 'out', text: '✓ ALIVE    b@1.0.0  node_modules/b' },
     ];

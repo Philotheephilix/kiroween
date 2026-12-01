@@ -118,7 +118,7 @@ export function formatHeader(info: HeaderInfo, o: ReportOptions): string {
   const { style } = o;
   const mode = info.offline ? 'offline (npm cache only)' : 'online';
   return [
-    `${style.magenta('⚰')}  ${style.bold('Dependency Guard')} ${info.version} · autopsy of ${clean(info.root)}`,
+    `${style.magenta('⚰')}  ${style.bold('Autopsy')} ${info.version} · examining ${clean(info.root)}`,
     style.dim(`   ledger ${clean(path.basename(info.lockfile))}${info.lockfileVersion === undefined ? '' : ` (v${info.lockfileVersion})`} · ${plural(info.total, 'body', 'bodies')} · ${mode}`),
   ].join('\n');
 }

@@ -25,7 +25,7 @@ let fx: Fixture;
 let work: string;
 
 beforeEach(async () => {
-  work = await makeTempDir('depguard-scan-');
+  work = await makeTempDir('autopsy-scan-');
   fx = { root: path.join(work, 'project'), cache: path.join(work, 'cache'), lock: {}, published: new Map() };
   await mkdir(fx.root, { recursive: true });
 });
@@ -133,7 +133,7 @@ describe('scan', () => {
     const result = await run();
     expect(result.verdict).toBe('ALIVE');
     expect(result.offline).toBe(true);
-    expect(result.tool.name).toBe('dependency-guard');
+    expect(result.tool.name).toBe('autopsy');
     expect(result.lockfile).toBe(path.join(fx.root, 'package-lock.json'));
     expect(result.lockfileVersion).toBe(3);
     expect(result.summary).toMatchObject({ examined: 2, alive: 2, monster: 0, unknown: 0 });

@@ -33,7 +33,7 @@ const unknown: PatientResult = {
 
 function result(patients: PatientResult[], root = '/home/runner/work/app/app'): ScanResult {
   return {
-    tool: { name: 'dependency-guard', version: '0.1.0' },
+    tool: { name: 'autopsy', version: '0.1.0' },
     root,
     lockfile: `${root}/package-lock.json`,
     lockfileVersion: 3,
@@ -83,14 +83,14 @@ describe('githubAnnotations', () => {
 
   // UX-19
   it('turns a fatal error into one escaped ::error', () => {
-    expect(githubError('/x: 100% broken\nsecond line')).toBe('::error title=Dependency Guard::/x: 100%25 broken%0Asecond line');
+    expect(githubError('/x: 100% broken\nsecond line')).toBe('::error title=Autopsy::/x: 100%25 broken%0Asecond line');
   });
 });
 
 describe('githubStepSummary', () => {
   it('renders counts, the next step, every MONSTER with its evidence and the UNKNOWN bodies in a table', () => {
     const md = githubStepSummary(result([monster, unknown]));
-    expect(md).toContain('## ⚰ Dependency Guard: ☠ MONSTER');
+    expect(md).toContain('## ⚰ Autopsy: ☠ MONSTER');
     expect(md).toContain('| 1 | 1 | 0 |');
     expect(md).toContain('### ☠ MONSTER `is-odd@3.0.1`');
     expect(md).toContain('| byte-diff | ✗ monster | index.js altered after publication \\(+1 −0\\) |');
@@ -98,7 +98,7 @@ describe('githubStepSummary', () => {
     expect(md).toContain('```diff\n+ // MALICIOUS: 100% steal, env\n```');
     expect(md).toContain('<details><summary>~ <code>FILE_MISSING</code>');
     expect(md).toContain('### ? 1 UNKNOWN body\n\n| Package | Install path | Why it could not be verified |\n|---|---|---|\n| `cold@1.0.0` | `node_modules/cold` | OFFLINE_CACHE_MISS: no tarball in the cache |');
-    expect(md).toContain('Dependency Guard 0.1.0.');
+    expect(md).toContain('Autopsy 0.1.0.');
   });
 
   // UX-18 (and UX-03): an honest heading, a relative path, and one compact table however many bodies are UNKNOWN.
@@ -106,17 +106,17 @@ describe('githubStepSummary', () => {
     const many = Array.from({ length: 58 }, (_, i) => ({ ...unknown, id: `node_modules/u${i}`, name: `u${i}` }));
     const none = { ...result(many), verdict: 'UNKNOWN' as const };
     const md = githubStepSummary(none, { workspace: '/home/runner/work/app', root: '/home/runner/work/app/app' });
-    expect(md).toMatch(/^## ⚰ Dependency Guard: \? UNKNOWN\n/);
+    expect(md).toMatch(/^## ⚰ Autopsy: \? UNKNOWN\n/);
     expect(md).toContain('Autopsy of `app` (`package-lock.json`, online)');
     expect(md).not.toContain('/home/runner');
     expect(md.match(/^\| `u\d+@1\.0\.0` /gm)).toHaveLength(25);
-    expect(md).toContain('+33 more; run `depguard --json` for all of them.');
+    expect(md).toContain('+33 more; run `autopsy --json` for all of them.');
     expect(md.split('\n').length).toBeLessThan(60);
 
     const partial = githubStepSummary(result([unknown, { ...unknown, id: 'node_modules/ok', name: 'ok', verdict: 'ALIVE', organs: [] }]), { workspace: '/home/runner/work/app/app' });
-    expect(partial).toMatch(/^## ⚰ Dependency Guard: \? UNVERIFIED\n/);
+    expect(partial).toMatch(/^## ⚰ Autopsy: \? UNVERIFIED\n/);
     expect(partial).toContain('Autopsy of `.`');
-    expect(githubStepSummary(result([]))).toMatch(/^## ⚰ Dependency Guard: ✓ ALIVE\n/);
+    expect(githubStepSummary(result([]))).toMatch(/^## ⚰ Autopsy: ✓ ALIVE\n/);
   });
 
   it('says how many packages the advisories lookup skipped', () => {

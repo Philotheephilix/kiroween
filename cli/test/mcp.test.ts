@@ -17,7 +17,7 @@ import { overallVerdict, summarize } from '../src/verdict.js';
 import { buildTgz, makeTempDir, removeDir, writeTree } from './helpers/tarballs.js';
 
 const CLI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const live = process.env['DEPGUARD_OFFLINE_TESTS'] === '1' ? describe.skip : describe;
+const live = process.env['AUTOPSY_OFFLINE_TESTS'] === '1' ? describe.skip : describe;
 
 // ───────────────────────────── fakes ─────────────────────────────
 
@@ -34,7 +34,7 @@ function patient(name: string, verdict: PatientResult['verdict'], warn = false):
 
 function fakeResult(patients: PatientResult[], dir = '/work/app'): ScanResult {
   return {
-    tool: { name: 'dependency-guard', version: '0.1.0' },
+    tool: { name: 'autopsy', version: '0.1.0' },
     root: dir,
     lockfile: `${dir}/package-lock.json`,
     lockfileVersion: 3,
@@ -54,7 +54,7 @@ function deps(over: Partial<HandlerDeps> = {}): HandlerDeps & { calls: ScanOptio
     cwd: '/work',
     session: {},
     locate: (dir) => ({ dir }),
-    launcher: { execPath: '/usr/bin/node', self: '/opt/depguard/dist/gate.js', pathEnv: '' },
+    launcher: { execPath: '/usr/bin/node', self: '/opt/autopsy/dist/gate.js', pathEnv: '' },
     scan: async (o) => {
       calls.push(o);
       const all = [patient('m', 'MONSTER'), patient('scar', 'ALIVE', true), patient('clean', 'ALIVE')];
@@ -79,7 +79,7 @@ describe('handleMessage: protocol', () => {
       expect(res).toEqual({
         jsonrpc: '2.0',
         id: 'a',
-        result: expect.objectContaining({ protocolVersion: v, capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'dependency-guard', title: 'Dependency Guard', version: '9.9.9' } }),
+        result: expect.objectContaining({ protocolVersion: v, capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'autopsy', title: 'Autopsy', version: '9.9.9' } }),
       });
       expect(d.session.protocolVersion).toBe(v);
     }
@@ -287,10 +287,10 @@ describe('handleMessage: tools', () => {
 
   // DG-SEC-01
   it('refuses to examine the tree it runs from', async () => {
-    const d = deps({ launcher: { execPath: '/usr/bin/node', self: '/work/app/node_modules/dependency-guard/dist/gate.js', pathEnv: '' } });
+    const d = deps({ launcher: { execPath: '/usr/bin/node', self: '/work/app/node_modules/autopsy-cli/dist/gate.js', pathEnv: '' } });
     const res = (await call(d, 'autopsy_project', { path: '/work/app' }))['result'] as { isError: boolean; content: { text: string }[] };
     expect(res.isError).toBe(true);
-    expect(res.content[0]!.text).toMatch(/^refusing to run: Dependency Guard itself/);
+    expect(res.content[0]!.text).toMatch(/^refusing to run: Autopsy itself/);
     expect(d.calls).toEqual([]);
   });
 
@@ -401,7 +401,7 @@ describe('startMcpServer: line framing', () => {
 
 async function connect(env: Record<string, string> = {}): Promise<Client> {
   const transport = new StdioClientTransport({ command: process.execPath, args: [path.join(CLI_DIR, 'dist/cli.js'), 'mcp'], env, stderr: 'ignore' });
-  const client = new Client({ name: 'depguard-interop-test', version: '1.0.0' });
+  const client = new Client({ name: 'autopsy-interop-test', version: '1.0.0' });
   await client.connect(transport);
   return client;
 }
@@ -414,7 +414,7 @@ describe('MCP interop (official SDK client over stdio, built CLI)', () => {
   beforeAll(async () => {
     execFileSync('npm', ['run', 'build'], { cwd: CLI_DIR, stdio: 'ignore' });
     // A tampered project whose true body lives only in a private npm cache: no network needed.
-    work = await makeTempDir('depguard-mcp-');
+    work = await makeTempDir('autopsy-mcp-');
     project = path.join(work, 'project');
     cache = path.join(work, 'cache');
     const tree = { 'package.json': '{"name":"is-odd","version":"3.0.1","main":"index.js"}\n', 'index.js': 'module.exports = (n) => n % 2 === 1;\n' };
@@ -438,7 +438,7 @@ describe('MCP interop (official SDK client over stdio, built CLI)', () => {
   it('initializes, lists three tools and runs every tool', async () => {
     const client = await connect({ npm_config_cache: cache });
     try {
-      expect(client.getServerVersion()).toMatchObject({ name: 'dependency-guard' });
+      expect(client.getServerVersion()).toMatchObject({ name: 'autopsy' });
       expect(client.getServerCapabilities()).toMatchObject({ tools: {} });
       const { tools } = await client.listTools();
       expect(tools.map((t) => t.name)).toEqual(['autopsy_project', 'autopsy_package', 'explain_finding']);

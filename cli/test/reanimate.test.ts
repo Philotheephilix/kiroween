@@ -13,7 +13,7 @@ import type { LedgerEntry, RegistryClient, ReanimationReason, VersionManifest } 
 import { buildTgz, fingerprintsOf, makeTempDir, nodeTarIndex, rawTar, removeDir, sha512Hex } from './helpers/tarballs.js';
 import type { FileTree } from './helpers/tarballs.js';
 
-const live = process.env.DEPGUARD_OFFLINE_TESTS === '1' ? describe.skip : describe;
+const live = process.env.AUTOPSY_OFFLINE_TESTS === '1' ? describe.skip : describe;
 
 const REG = 'https://reg.example';
 const tree: FileTree = {
@@ -430,7 +430,7 @@ describe('the largest real packages reanimate under the default caps (npm cache,
   const heavy = [...new Map(cachedTarballs(npmCache).filter((t) => HEAVY.test(t.url)).map((t) => [t.integrity, t])).values()];
 
   it('finds heavy tarballs to check', () => {
-    if (process.env.DEPGUARD_REQUIRE_WARM_CACHE === '1') expect(heavy.length).toBeGreaterThan(3);
+    if (process.env.AUTOPSY_REQUIRE_WARM_CACHE === '1') expect(heavy.length).toBeGreaterThan(3);
   });
 
   it('indexes each exactly as node-tar does and reanimates it from the cache', async () => {

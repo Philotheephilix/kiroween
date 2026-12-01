@@ -5,21 +5,21 @@ import '@fontsource-variable/fira-code/wght.css';
 import './globals.css';
 import { BASE_PATH, SITE_ORIGIN } from './site.ts';
 
-const TITLE = 'Dependency Guard: verify what’s installed, before it runs';
+const TITLE = 'Autopsy: verify what’s installed, before it runs';
 const DESCRIPTION =
-  'Dependency Guard rebuilds every npm package’s published body from your lockfile, npm cache and registry. Then an autopsy crew rules each copy in node_modules: ALIVE or MONSTER.';
+  'Autopsy rebuilds every npm package’s published body from your lockfile, npm cache and registry. Then an autopsy crew rules each copy in node_modules: ALIVE or MONSTER.';
 
 export const metadata: Metadata = {
   // Origin only: Next prefixes file-based images (opengraph-image.png) with the base path itself.
   metadataBase: new URL(SITE_ORIGIN),
   title: TITLE,
   description: DESCRIPTION,
-  applicationName: 'Dependency Guard',
+  applicationName: 'Autopsy',
   keywords: ['npm', 'node_modules', 'supply chain', 'integrity', 'tamper detection', 'lockfile', 'provenance', 'MCP', 'Kiro', 'GitHub Action'],
   alternates: { canonical: `${BASE_PATH}/` },
   openGraph: {
     type: 'website',
-    siteName: 'Dependency Guard',
+    siteName: 'Autopsy',
     title: TITLE,
     description: DESCRIPTION,
     url: `${BASE_PATH}/`,

@@ -41,10 +41,10 @@ function sources(dir: string): string[] {
 describe('commands on the page', () => {
   const version = '0.1.0';
 
-  it('install the package by its npm name, pinned, and scan with the depguard binary', () => {
-    assert.equal(heroCommand(version), 'npm i -g dependency-guard@0.1.0 && depguard scan');
-    assert.match(cliCommands(version), /^npm i -g dependency-guard@0\.1\.0$/m);
-    assert.match(cliCommands(version), /^depguard scan /m);
+  it('install the package by its npm name, pinned, and scan with the autopsy binary', () => {
+    assert.equal(heroCommand(version), 'npm i -g autopsy-cli@0.1.0 && autopsy scan');
+    assert.match(cliCommands(version), /^npm i -g autopsy-cli@0\.1\.0$/m);
+    assert.match(cliCommands(version), /^autopsy scan /m);
   });
 
   it('never run npx inside the scanned project: only from ~, with an absolute path', () => {
@@ -52,12 +52,13 @@ describe('commands on the page', () => {
       .split('\n')
       .filter((line) => /\bnpx\b/.test(line));
     assert.ok(npxLines.length > 0);
-    for (const line of npxLines) assert.match(line, /^cd ~ && npx --yes dependency-guard@0\.1\.0 scan \/\S+/);
+    for (const line of npxLines) assert.match(line, /^cd ~ && npx --yes autopsy-cli@0\.1\.0 scan \/\S+/);
   });
 
-  it('never show npx depguard (an unrelated package), nor claims about tools it does not use', () => {
+  it('never show npx autopsy or npx depguard (unrelated packages on npm; autopsy-cli is fine), nor claims about tools it does not use', () => {
     for (const file of sources(join(web, 'app'))) {
       const text = readFileSync(file, 'utf8');
+      assert.doesNotMatch(text, /npx\s+(--yes\s+)?autopsy(?!-cli)/, file);
       assert.doesNotMatch(text, /npx\s+(--yes\s+)?depguard/, file);
       assert.doesNotMatch(text, /\b(pacote|ssri)\b/i, file);
       assert.doesNotMatch(text, /re-?pack(s|ed|ing)? (the|every|each)/i, file);
@@ -67,7 +68,9 @@ describe('commands on the page', () => {
 
 describe('before the package is on npm', () => {
   it('every install guide says how to install from a clone, and the MCP tab warns too', () => {
-    const release = JSON.parse(read('web/app/release.json')) as { onRegistry?: boolean | null };
+    // release.json is written by the build only: a fresh clone has none, which means "not on the registry yet".
+    const releasePath = join(repo, 'web/app/release.json');
+    const release = existsSync(releasePath) ? (JSON.parse(readFileSync(releasePath, 'utf8')) as { onRegistry?: boolean | null }) : { onRegistry: null };
     if (release.onRegistry === true) return;
     for (const file of ['README.md', 'cli/README.md']) assert.match(read(file), /from a clone(?: instead)?: `git clone https:\/\/github\.com\/Philotheephilix\/kiroween && cd kiroween\/cli && npm ci && npm i -g/);
     assert.match(read('kiro-power/skills/autopsy/SKILL.md'), /installed from a clone of the repository/);
@@ -102,10 +105,10 @@ describe('snippets', () => {
     );
   });
 
-  it('the MCP config runs the global depguard binary', () => {
+  it('the MCP config runs the global autopsy binary', () => {
     const config = JSON.parse(MCP_CONFIG);
-    const server = config.mcpServers['dependency-guard'];
-    assert.equal(server.command, 'depguard');
+    const server = config.mcpServers['autopsy'];
+    assert.equal(server.command, 'autopsy');
     assert.deepEqual(server.args, ['mcp']);
   });
 
@@ -163,7 +166,7 @@ describe('facts', () => {
       assert.equal(entry[2], example.severity);
     }
     const cli = read('cli/src/cli.ts');
-    for (const flag of ['--sarif', '--advisories', 'depguard seal']) assert.ok(cli.includes(flag), flag);
+    for (const flag of ['--sarif', '--advisories', 'autopsy seal']) assert.ok(cli.includes(flag), flag);
   });
 
   it('checkAgainstCatalogue fails the build on a missing code or a wrong organ or severity', () => {

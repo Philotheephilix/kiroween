@@ -14,7 +14,7 @@ import { makeTempDir, removeDir } from './helpers/tarballs.js';
 
 let dir: string;
 beforeEach(async () => {
-  dir = await makeTempDir('depguard-seal-bump-');
+  dir = await makeTempDir('autopsy-seal-bump-');
 });
 afterEach(async () => {
   await removeDir(dir);
@@ -68,7 +68,7 @@ describe('the seal after a version bump', () => {
     expect(await rule({ ledger: { resolved: 'https://npm.corp.example/x/-/x-1.0.1.tgz' }, reason: 'NOT_FOUND', registry: 'https://npm.corp.example/' })).toEqual([['SEAL_BROKEN', 'critical']]);
   });
 
-  it('keeps it stale when the published body only could not be fetched (offline, a network failure, a registry depguard did not ask)', async () => {
+  it('keeps it stale when the published body only could not be fetched (offline, a network failure, a registry autopsy did not ask)', async () => {
     expect(await rule({ reason: 'OFFLINE_CACHE_MISS' })).toEqual([['SEAL_STALE', 'warn']]);
     expect(await rule({ reason: 'FETCH_FAILED' })).toEqual([['SEAL_STALE', 'warn']]);
     expect(await rule({ ledger: { resolved: 'https://npm.corp.example/x/-/x-1.0.1.tgz' }, reason: 'NOT_FOUND', registry: 'https://registry.npmjs.org' })).toEqual([['SEAL_STALE', 'warn']]);

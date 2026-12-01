@@ -20,7 +20,7 @@ Rules come from `FINDING_CODES` and `CATALOGUE`. The primary location is the loc
 
 ## Seal (`cli/src/consult/seal.ts`)
 ```ts
-export const SEAL_FORMAT = 'dependency-guard-seal/1';
+export const SEAL_FORMAT = 'autopsy-seal/1';
 export interface SealedPackage { name; version; verdict /* ALIVE or UNKNOWN */; digest /* sha512 SRI of the listing */; files: Record<string, string> /* path → 16 hex of sha512 */; executable: string[]; links: Record<string, string>; special: string[] }
 export interface SealFile { format; tool; sealedAt; lockfile; lockfileIntegrity; packages: Record<string, SealedPackage> /* by install path */; digest: string }
 export function sealRecorder(): Examiner & { snapshots };        // reads each installed body once while `seal` scans

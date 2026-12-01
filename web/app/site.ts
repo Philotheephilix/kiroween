@@ -8,8 +8,8 @@ export const SITE_ORIGIN = 'https://philotheephilix.github.io';
 
 export const REPO_URL = 'https://github.com/Philotheephilix/kiroween';
 export const POWER_URL = `${REPO_URL}/tree/main/kiro-power`;
-export const PACKAGE_NAME = 'dependency-guard';
-export const BINARY = 'depguard';
+export const PACKAGE_NAME = 'autopsy-cli';
+export const BINARY = 'autopsy';
 
 /** A path inside the site, with the base path that raw <a href>s need. */
 export function sitePath(path: string): string {

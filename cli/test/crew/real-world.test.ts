@@ -12,7 +12,7 @@ import type { Tree } from '../helpers/bodies.js';
  * The money shot on real published bytes: is-odd@3.0.1's tarball from the
  * registry is the true body (unpacked here with node-tar, a test-only
  * dependency), and one line is stitched into the installed copy.
- * Skipped with DEPGUARD_OFFLINE_TESTS=1.
+ * Skipped with AUTOPSY_OFFLINE_TESTS=1.
  */
 
 const INTEGRITY = 'sha512-CQpnWPrDwmP1+SMHXZhtLtJv90yiyVfluGsX5iNCVkrhQtU3TQHsUWPG9wkdk9Lgd5yNpAg9jQEo90CBaXgWMA==';

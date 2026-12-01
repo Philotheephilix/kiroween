@@ -1,9 +1,9 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
   "mcpServers": {
-    "dependency-guard": {
+    "autopsy": {
       "type": "stdio",
-      "command": "depguard",
+      "command": "autopsy",
       "args": ["mcp"]
     }
   }

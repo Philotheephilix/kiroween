@@ -98,7 +98,7 @@ export function currentLauncher(env: NodeJS.ProcessEnv = process.env): Launcher 
 
 /**
  * DG-SEC-01: the scanner must not come from the tree it is about to verify.
- * `npx dependency-guard` run inside a project resolves the project's own
+ * `npx autopsy-cli` run inside a project resolves the project's own
  * node_modules/.bin first (for the package and for `env node`), so a
  * tampered node_modules would run before a single byte is checked. Refuses
  * (GateError) when node, this CLI, or a `node` on $PATH
@@ -110,10 +110,10 @@ export function checkLauncher(root: string, launcher: Launcher): void {
   // node_modules may itself be a link (a CI cache, a mounted volume): what it points at is the tree under examination too.
   const trees = [...new Set([modules, real(modules)])];
   const under = (file: string): boolean => trees.some((tree) => inside(file, tree));
-  const advice = `run Dependency Guard from outside the project: \`npm i -g dependency-guard@${VERSION}\` then \`depguard scan ${root}\`, or \`cd ~ && npx --yes dependency-guard@${VERSION} scan ${root}\``;
+  const advice = `run Autopsy from outside the project: \`npm i -g autopsy-cli@${VERSION}\` then \`autopsy scan ${root}\`, or \`cd ~ && npx --yes autopsy-cli@${VERSION} scan ${root}\``;
   for (const [what, file] of [
     ['node', launcher.execPath],
-    ['Dependency Guard itself', launcher.self],
+    ['Autopsy itself', launcher.self],
   ] as const) {
     if (under(real(file))) throw new GateError(`refusing to run: ${what} (${real(file)}) lives in ${modules}, the tree under examination, so a tampered node_modules could already have replaced it; ${advice}`);
   }

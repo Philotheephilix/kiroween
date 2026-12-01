@@ -9,7 +9,7 @@ import { VERSION } from '../version.js';
 /**
  * The seal (.kiro/specs/post-mortem, Requirement 2): a snapshot of every
  * installed package taken right after a trusted install, and a consultant
- * that holds node_modules to it later (`depguard scan --against seal.json`).
+ * that holds node_modules to it later (`autopsy scan --against seal.json`).
  *
  * The crew compares node_modules with what was published. The seal compares
  * it with what was installed, so it still has something to say where no
@@ -23,8 +23,8 @@ import { VERSION } from '../version.js';
  * node_modules.
  */
 
-export const SEAL_FORMAT = 'dependency-guard-seal/1';
-export const DEFAULT_SEAL_FILE = 'depguard.seal.json';
+export const SEAL_FORMAT = 'autopsy-seal/1';
+export const DEFAULT_SEAL_FILE = 'autopsy.seal.json';
 /** Hex characters of a file's sha512 kept per file: enough to name the changed file; the package digest is the proof. */
 const SHORT_HASH = 16;
 /** Largest seal file read (a seal of a very large monorepo is a few MiB). */
@@ -162,7 +162,7 @@ export function buildSeal(result: ScanResult, snapshots: ReadonlyMap<string, Sna
   }
   const content: Omit<SealFile, 'digest'> = {
     format: SEAL_FORMAT,
-    tool: `dependency-guard@${VERSION}`,
+    tool: `autopsy-cli@${VERSION}`,
     sealedAt: now.toISOString(),
     lockfile: path.basename(result.lockfile),
     lockfileIntegrity: sriOf(readFileSync(result.lockfile)),
@@ -311,7 +311,7 @@ export function readSeal(file: string, pinned?: string): SealFile {
     text = readFileSync(file, 'utf8');
   } catch (error) {
     if (error instanceof GateError) throw error;
-    throw new GateError(`cannot read the seal ${file}: ${(error as NodeJS.ErrnoException).code === 'ENOENT' ? 'no such file (create one with `depguard seal`)' : (error as Error).message}`);
+    throw new GateError(`cannot read the seal ${file}: ${(error as NodeJS.ErrnoException).code === 'ENOENT' ? 'no such file (create one with `autopsy seal`)' : (error as Error).message}`);
   }
   let json: unknown;
   try {
@@ -320,7 +320,7 @@ export function readSeal(file: string, pinned?: string): SealFile {
     throw new GateError(`${file} is not a seal: not valid JSON`);
   }
   if (!isRecord(json) || json['format'] !== SEAL_FORMAT) {
-    throw new GateError(`${file} is not a Dependency Guard seal (expected "format": "${SEAL_FORMAT}")`);
+    throw new GateError(`${file} is not a Autopsy seal (expected "format": "${SEAL_FORMAT}")`);
   }
   const ok =
     typeof json['tool'] === 'string' &&
@@ -423,7 +423,7 @@ export function sealExaminer(seal: SealFile): Examiner {
       const was = `${sealed.name}@${sealed.version}`;
       // With no published body at all, the seal is the only check: a changed lockfile entry must not excuse
       // changed files, or bumping its version would hide any edit. A body that only could not be fetched this
-      // run (offline, a network failure, a private registry depguard cannot sign in to) is just stale.
+      // run (offline, a network failure, a private registry autopsy cannot sign in to) is just stale.
       const truth = await trueBodyOf(ctx);
       if (!truth.body && hasNoPublishedBody(ctx)) {
         const now = snapshotOf(patient.installed);
@@ -477,7 +477,7 @@ export function sealExaminer(seal: SealFile): Examiner {
 
 /**
  * True when no published body exists for this version, as opposed to one that merely could not be fetched
- * (offline, a network failure, a private registry depguard does not sign in to):
+ * (offline, a network failure, a private registry autopsy does not sign in to):
  * - the lockfile names a git or file: source, or a link;
  * - the registry that was asked is the one the lockfile names (or none is named) and has no such version;
  * - for a bundled package, the same of the package whose tarball carries it, or that package is one of the
@@ -500,7 +500,7 @@ function hasNoPublishedBody(ctx: ExamContext): boolean {
   return true;
 }
 
-/** Whether a 404 from the configured registry speaks for this entry: it names no URL, registry.npmjs.org (which depguard maps to the configured registry), or the configured registry itself. */
+/** Whether a 404 from the configured registry speaks for this entry: it names no URL, registry.npmjs.org (which autopsy maps to the configured registry), or the configured registry itself. */
 function askedItsOwnRegistry(entry: LedgerEntry, registryUrl: string | undefined): boolean {
   if (entry.resolved === undefined) return true;
   if (/^https?:\/\/registry\.npmjs\.org\//i.test(entry.resolved)) return true;
@@ -513,7 +513,7 @@ function askedItsOwnRegistry(entry: LedgerEntry, registryUrl: string | undefined
 }
 
 /**
- * The consultant behind `depguard seal`: records the body each organ just
+ * The consultant behind `autopsy seal`: records the body each organ just
  * examined, so the seal holds exactly what was verified (no second read).
  */
 export function sealRecorder(): { examiner: Examiner; snapshots: Map<string, Snapshot> } {

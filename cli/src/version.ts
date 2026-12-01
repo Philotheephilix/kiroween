@@ -10,4 +10,4 @@ export const VERSION: string = (() => {
   }
 })();
 
-export const USER_AGENT = `dependency-guard/${VERSION} node/${process.versions.node}`;
+export const USER_AGENT = `autopsy/${VERSION} node/${process.versions.node}`;

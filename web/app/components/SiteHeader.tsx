@@ -43,9 +43,9 @@ export function SiteHeader({ items }: { items: NavItem[] }) {
 
   return (
     <header className="site-header" data-scrolled={scrolled}>
-      <a className="brand" href="#top" aria-label="Dependency Guard, back to top">
+      <a className="brand" href="#top" aria-label="Autopsy, back to top">
         <Mark className="brand-mark" />
-        <span className="brand-name">Dependency Guard</span>
+        <span className="brand-name">Autopsy</span>
       </a>
       <nav className="pill-nav" aria-label="Sections">
         <ul>
@@ -58,7 +58,7 @@ export function SiteHeader({ items }: { items: NavItem[] }) {
           ))}
         </ul>
       </nav>
-      <a className="pill pill-outline header-repo" href={REPO_URL} aria-label="Dependency Guard on GitHub">
+      <a className="pill pill-outline header-repo" href={REPO_URL} aria-label="Autopsy on GitHub">
         <GitHubIcon />
         <span className="header-repo-text">GitHub</span>
       </a>

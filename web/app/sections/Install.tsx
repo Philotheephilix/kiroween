@@ -26,7 +26,7 @@ function Unpublished({ release }: { release: Release | null }) {
   if (release?.onRegistry !== false) return null;
   return (
     <p className="note">
-      <code>dependency-guard</code> was not on the npm registry when this page was built. Until it is, use the{' '}
+      <code>autopsy-cli</code> was not on the npm registry when this page was built. Until it is, use the{' '}
       <a href="#install-download">tarball</a>: the same <code>cli/</code>, packed by <code>npm pack</code>.
     </p>
   );
@@ -38,7 +38,8 @@ function CliPanel({ release }: { release: Release | null }) {
       <CodeBlock title="shell" label="the CLI commands" lang="sh" code={cliCommands(release?.version)} download={tarball(release)} />
       <p className="note">
         Node.js 22 or newer. Never run <code>npx</code> inside the project you check: it puts that project’s{' '}
-        <code>node_modules/.bin</code> first on <code>PATH</code>, so a tampered tree could replace the scanner.
+        <code>node_modules/.bin</code> first on <code>PATH</code>, so a tampered tree could replace the scanner. And <code>npx autopsy</code>{' '}
+        runs an unrelated package on npm, not this one: use <code>autopsy-cli</code>.
       </p>
       <Unpublished release={release} />
     </>
@@ -53,7 +54,7 @@ function ActionPanel() {
         label="the GitHub Action steps"
         lang="yaml"
         code={ACTION_STEPS}
-        download={{ href: dataUrl(ACTION_WORKFLOW, 'text/yaml'), file: 'dependency-guard.yml' }}
+        download={{ href: dataUrl(ACTION_WORKFLOW, 'text/yaml'), file: 'autopsy.yml' }}
       />
       <p className="note">
         Fails the job on a MONSTER, annotates critical findings and writes an autopsy table to the job summary. Download saves a complete
@@ -101,10 +102,10 @@ function DownloadPanel({ release }: { release: Release | null }) {
         <DownloadUrl file={release.file} />
         {'\n\n'}
         <span className="tok-comment"># or check its sha512 first</span>
-        {'\ncurl -fsSLo dependency-guard.tgz '}
+        {'\ncurl -fsSLo autopsy-cli.tgz '}
         <DownloadUrl file={release.file} />
-        {'\nsri="sha512-$(openssl dgst -sha512 -binary dependency-guard.tgz | openssl base64 -A)"'}
-        {`\nif [ "$sri" = "${release.integrity}" ]; then npm i -g ./dependency-guard.tgz; else echo "sha512 mismatch: got $sri" >&2; false; fi`}
+        {'\nsri="sha512-$(openssl dgst -sha512 -binary autopsy-cli.tgz | openssl base64 -A)"'}
+        {`\nif [ "$sri" = "${release.integrity}" ]; then npm i -g ./autopsy-cli.tgz; else echo "sha512 mismatch: got $sri" >&2; false; fi`}
       </CodeBlock>
       <dl className="facts">
         <div>
@@ -133,7 +134,7 @@ export function Install({ release }: { release: Release | null }) {
       <h2 id="install-title">Install</h2>
       <p className="lede">The same autopsy, verdicts and exit codes in a terminal, in CI and for agents. One runtime dependency.</p>
       <Tabs
-        label="Ways to install Dependency Guard"
+        label="Ways to install Autopsy"
         items={[
           { id: 'install-cli', title: 'CLI', content: <CliPanel release={release} /> },
           { id: 'install-action', title: 'GitHub Action', content: <ActionPanel /> },

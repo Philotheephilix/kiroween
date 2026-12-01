@@ -2,9 +2,9 @@
 inclusion: always
 ---
 
-# Product: Dependency Guard
+# Product: Autopsy
 
-**One line:** Dependency Guard reanimates every npm package from its dead, published sources and runs an autopsy crew to decide whether the copy in `node_modules` is the real body (**ALIVE**) or something stitched together after publication (**MONSTER**).
+**One line:** Autopsy reanimates every npm package from its dead, published sources and runs an autopsy crew to decide whether the copy in `node_modules` is the real body (**ALIVE**) or something stitched together after publication (**MONSTER**).
 
 ## The problem
 `npm install` checks the tarball's integrity once, at download time. After that, nothing re-checks the files sitting in `node_modules`. Malware or an attacker on a developer laptop can append one line to an installed file, or add a `postinstall`, and that code runs on every build until someone wipes the folder. Your lockfile verifies the *download*. Nothing verifies what's on your disk *now*.
@@ -32,6 +32,6 @@ Gothic-laboratory metaphors in the *presentation* (ALIVE / MONSTER, organs, rean
 - `postinstall`-triggered scans are a convenience. A malicious package can run first. CI is the trustworthy gate, with `npm ci --ignore-scripts` before it: once an install script has run on a runner, no later step on it can be fully trusted.
 - npm (lockfile v2/v3) only, hoisted or linked (`node_modules/.store`). A `node_modules` laid out by pnpm, yarn berry or bun is refused with exit 2, never misjudged.
 - Dot entries of `node_modules` other than `.bin` and `.store` (`.cache`, `.vite`, generated `node_modules/.prisma`) are not verified, though Node can require some of them. `.bin` entries are checked on POSIX only (Windows cmd-shims are not).
-- Only the project's own `node_modules` tree: packages Node resolves from outside it (parent directories, `NODE_PATH`) are out of scope. The crew compares file contents, not modes; a seal (`depguard seal`, then `--against`) records the executable bit.
+- Only the project's own `node_modules` tree: packages Node resolves from outside it (parent directories, `NODE_PATH`) are out of scope. The crew compares file contents, not modes; a seal (`autopsy seal`, then `--against`) records the executable bit.
 - Offline, a body missing from the npm cache (including a drift to an uncached version) is UNKNOWN. Registries that need authentication are not supported (UNKNOWN).
 - Install scripts may legitimately grow files (native builds). These are recorded as `FILE_GROWN` (info): never condemned, and shown in the report only with `--verbose`. Patch-package patches and esbuild-style binary transplants are scars (warn).

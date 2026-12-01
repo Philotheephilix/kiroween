@@ -35,7 +35,7 @@ jobs:
       - run: npm run typecheck
       # Build before testing: the MCP interop test drives the built binary.
       - run: npm run build
-      # DEPGUARD_OFFLINE_TESTS is deliberately unset, so the registry tests run.
+      # AUTOPSY_OFFLINE_TESTS is deliberately unset, so the registry tests run.
       - run: npm test
 
   tamper-e2e:

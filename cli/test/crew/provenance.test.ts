@@ -212,20 +212,20 @@ describe('provenance: LEDGER_FORGED (Req 3.2)', () => {
 
 describe('provenance: SLSA attestations (Req 3.4)', () => {
   const builder = makeSigningKey('');
-  const statement = slsaV1Statement({ name: NAME, version: VERSION, sha512: TARBALL_SHA512, repository: 'https://github.com/depguard/fixture', commit: 'abcdef0123456789abcdef0123456789abcdef01' });
+  const statement = slsaV1Statement({ name: NAME, version: VERSION, sha512: TARBALL_SHA512, repository: 'https://github.com/autopsy/fixture', commit: 'abcdef0123456789abcdef0123456789abcdef01' });
 
   it('PROVENANCE_VERIFIED names the repository and commit, and what is not checked', async () => {
     const report = await examine(withProvenance(provenanceAttestation(statement, builder)));
     expect(report.vote).toBe('alive');
     expect(report.summary).toBe('signature and SLSA provenance verified');
     const f = report.findings.find((x) => x.code === 'PROVENANCE_VERIFIED');
-    expect(f?.message).toBe('SLSA provenance: built from https://github.com/depguard/fixture at abcdef012345');
+    expect(f?.message).toBe('SLSA provenance: built from https://github.com/autopsy/fixture at abcdef012345');
     expect(f?.detail?.split('\n')).toEqual([
-      'repository: https://github.com/depguard/fixture',
+      'repository: https://github.com/autopsy/fixture',
       'commit: abcdef0123456789abcdef0123456789abcdef01',
       'workflow: .github/workflows/release.yml (refs/heads/main)',
       'builder: https://github.com/actions/runner/github-hosted',
-      'certificate: URI:https://github.com/depguard/fixture/.github/workflows/release.yml@refs/heads/main',
+      'certificate: URI:https://github.com/autopsy/fixture/.github/workflows/release.yml@refs/heads/main',
       'not checked: the Fulcio certificate chain and Rekor transparency-log inclusion; run `npm audit signatures` for those',
     ]);
   });

@@ -1,7 +1,7 @@
 import type { StructuredPatch } from 'diff';
 
 /**
- * Shared contract for Dependency Guard.
+ * Shared contract for Autopsy.
  *
  * Vocabulary (see .kiro/steering/product.md):
  *   ledger   – the lockfile (package-lock.json / npm-shrinkwrap.json)
@@ -349,7 +349,7 @@ export interface ScanSummary {
 }
 
 export interface ScanResult {
-  tool: { name: 'dependency-guard'; version: string };
+  tool: { name: 'autopsy'; version: string };
   root: string;
   lockfile: string;
   lockfileVersion: number;
@@ -385,7 +385,7 @@ export interface AdvisoryReference {
   checked: number;
   /** Known-malicious releases found among them. */
   malicious: number;
-  /** Installed packages not looked up: not from the public npm registry (or a mirror DEPGUARD_ADVISORY_REGISTRIES names). */
+  /** Installed packages not looked up: not from the public npm registry (or a mirror AUTOPSY_ADVISORY_REGISTRIES names). */
   notLookedUp?: number;
 }
 

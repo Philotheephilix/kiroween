@@ -21,7 +21,7 @@ const BATCH_SIZE = 1000;
 const TIMEOUT_MS = 30_000;
 const RETRIES = 2;
 const MAX_RESPONSE_BYTES = 32 * 1024 ** 2;
-const USER_AGENT = `dependency-guard/${VERSION} (+https://github.com/Philotheephilix/kiroween)`;
+const USER_AGENT = `autopsy/${VERSION} (+https://github.com/Philotheephilix/kiroween)`;
 
 export class AdvisoryError extends Error {
   override name = 'AdvisoryError';
@@ -43,7 +43,7 @@ export interface AdvisoryClient {
 }
 
 export interface AdvisoryClientOptions {
-  /** OSV API root (default $DEPGUARD_OSV_URL or https://api.osv.dev): a mirror, or a test server. */
+  /** OSV API root (default $AUTOPSY_OSV_URL or https://api.osv.dev): a mirror, or a test server. */
   url?: string;
   fetch?: typeof fetch;
   timeoutMs?: number;
@@ -78,7 +78,7 @@ async function readCapped(response: Response, url: string): Promise<string> {
 }
 
 export function defaultOsvUrl(env: NodeJS.ProcessEnv = process.env): string {
-  const configured = env['DEPGUARD_OSV_URL'];
+  const configured = env['AUTOPSY_OSV_URL'];
   return configured !== undefined && /^https?:\/\/\S+$/i.test(configured) ? configured : OSV_API;
 }
 
@@ -223,14 +223,14 @@ function prefixForm(url: URL): string {
 }
 
 /**
- * The public registries, plus the mirrors of it that DEPGUARD_ADVISORY_REGISTRIES names (comma-separated).
+ * The public registries, plus the mirrors of it that AUTOPSY_ADVISORY_REGISTRIES names (comma-separated).
  * An entry is a host (`npm.example` for the default port, `nexus.example:8443` for another), which counts every https URL on it, or a URL
  * prefix (`https://nexus.example/repository/npm-proxy/`), which counts only the URLs under it: on a server
  * that also hosts private repositories, name the proxy repository's prefix, never the bare host.
  */
 export function publicRegistryHosts(env: NodeJS.ProcessEnv = process.env): Set<string> {
   const extra: string[] = [];
-  for (const raw of (env['DEPGUARD_ADVISORY_REGISTRIES'] ?? '').split(',')) {
+  for (const raw of (env['AUTOPSY_ADVISORY_REGISTRIES'] ?? '').split(',')) {
     const entry = raw.trim();
     if (entry === '') continue;
     if (entry.includes('://')) {
@@ -370,7 +370,7 @@ export function lookedNothingUp(tally: AdvisoryTally): boolean {
 }
 
 /**
- * Hosts the lockfile resolves from on a port other than the one a bare DEPGUARD_ADVISORY_REGISTRIES entry
+ * Hosts the lockfile resolves from on a port other than the one a bare AUTOPSY_ADVISORY_REGISTRIES entry
  * means (443): `npm.example` named, `npm.example:8443` used. Worth one line, since those packages are skipped.
  */
 export function unnamedPorts(ledger: Ledger, hosts: ReadonlySet<string>): string[] {

@@ -1,7 +1,7 @@
 /**
- * Public API of the `dependency-guard` package: run an autopsy from code.
+ * Public API of the `autopsy-cli` package: run an autopsy from code.
  *
- *   import { formatReport, scan } from 'dependency-guard';
+ *   import { formatReport, scan } from 'autopsy-cli';
  *   const result = await scan({ dir: process.cwd() });
  *   if (result.verdict === 'MONSTER') process.exitCode = 1;
  *   process.stdout.write(formatReport(result)); // plain text; pass { style: createStyle(true) } for colour

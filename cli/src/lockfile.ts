@@ -58,7 +58,7 @@ function readLockText(lockfilePath: string): string {
     // Reported by the open below.
   }
   const refuseLink = (): never => {
-    throw new LedgerError(`${name} is a symbolic link; Dependency Guard reads only a real lockfile in the project. Replace the link with the file itself.`);
+    throw new LedgerError(`${name} is a symbolic link; Autopsy reads only a real lockfile in the project. Replace the link with the file itself.`);
   };
   if (isLink) refuseLink();
   let fd: number;
@@ -170,7 +170,7 @@ export function parseLedger(json: unknown, lockfilePath: string, root: string): 
 
 // ───────────────────────────── other package managers ─────────────────────────────
 
-const SCOPE = 'Dependency Guard verifies npm installs (package-lock.json or npm-shrinkwrap.json)';
+const SCOPE = 'Autopsy verifies npm installs (package-lock.json or npm-shrinkwrap.json)';
 
 /** Lockfiles of other package managers, in the order they are named. */
 const FOREIGN_LOCKFILES: readonly (readonly [file: string, manager: string])[] = [

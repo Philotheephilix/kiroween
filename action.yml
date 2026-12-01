@@ -1,5 +1,5 @@
-name: Dependency Guard
-description: Fail the job when a package in node_modules was altered after publication. Every package is rebuilt from its published sources and examined by the autopsy crew.
+name: Autopsy
+description: Autopsy fails the job when a package in node_modules was altered after publication. Every package is rebuilt from its published sources and examined by the autopsy crew.
 author: PhiloTheePhilix
 
 branding:
@@ -24,11 +24,11 @@ inputs:
     required: false
     default: "false"
   against:
-    description: Path of a seal made by `depguard seal` after a trusted install (relative to the workspace). Every package is also held to it, so tampering is caught even where no published body exists (git dependencies, private registries).
+    description: Path of a seal made by `autopsy seal` after a trusted install (relative to the workspace). Every package is also held to it, so tampering is caught even where no published body exists (git dependencies, private registries).
     required: false
     default: ""
   seal-digest:
-    description: The digest `depguard seal` printed (sha512-…). With `against`, the job fails unless the seal carries exactly this digest, so the seal cannot be rewritten together with node_modules.
+    description: The digest `autopsy seal` printed (sha512-…). With `against`, the job fails unless the seal carries exactly this digest, so the seal cannot be rewritten together with node_modules.
     required: false
     default: ""
   advisories:
@@ -57,13 +57,13 @@ outputs:
     description: Path of the SARIF file under $RUNNER_TEMP when the `sarif` input is "true"; empty otherwise or on ERROR.
     value: ${{ steps.autopsy.outputs.sarif }}
   report:
-    description: Path of the JSON report (the ScanResult, as `depguard --json` prints it) under $RUNNER_TEMP; empty on ERROR. Upload it with actions/upload-artifact, for example.
+    description: Path of the JSON report (the ScanResult, as `autopsy --json` prints it) under $RUNNER_TEMP; empty on ERROR. Upload it with actions/upload-artifact, for example.
     value: ${{ steps.autopsy.outputs.report }}
 
 runs:
   using: composite
   steps:
-    - name: Build Dependency Guard from the action's source
+    - name: Build Autopsy from the action's source
       shell: bash
       run: |
         set -euo pipefail
@@ -72,11 +72,11 @@ runs:
         # Everything here runs without them, with Node.js resolved to one absolute path.
         NODE="$(command -v node)"
         case "$NODE" in
-          "${GITHUB_WORKSPACE:-/nonexistent}"/*) echo "::error title=Dependency Guard::Node.js resolves to $NODE, inside the workspace under examination. Put actions/setup-node before this step and do not let install scripts change PATH."; exit 2 ;;
+          "${GITHUB_WORKSPACE:-/nonexistent}"/*) echo "::error title=Autopsy::Node.js resolves to $NODE, inside the workspace under examination. Put actions/setup-node before this step and do not let install scripts change PATH."; exit 2 ;;
         esac
         clean() { env -u NODE_OPTIONS -u NODE_PATH -u NODE_EXTRA_CA_CERTS -u NODE_REPL_EXTERNAL_MODULE -u LD_PRELOAD -u LD_LIBRARY_PATH -u DYLD_INSERT_LIBRARIES "$@"; }
         if ! clean "$NODE" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'; then
-          echo "::error title=Dependency Guard::Node.js 22 or newer is required (found $(clean "$NODE" --version)). Add actions/setup-node with node-version: 22 before this step."
+          echo "::error title=Autopsy::Node.js 22 or newer is required (found $(clean "$NODE" --version)). Add actions/setup-node with node-version: 22 before this step."
           exit 2
         fi
         # npm comes from beside that node, not from PATH (a $GITHUB_PATH entry could shadow it), and the
@@ -85,7 +85,7 @@ runs:
         for candidate in "$(dirname "$NODE")/../lib/node_modules/npm/bin/npm-cli.js" "$(dirname "$NODE")/node_modules/npm/bin/npm-cli.js"; do
           if [ -f "$candidate" ]; then NPM_CLI="$candidate"; break; fi
         done
-        if [ -z "$NPM_CLI" ]; then echo "::error title=Dependency Guard::npm was not found beside $NODE. Use actions/setup-node, which installs both."; exit 2; fi
+        if [ -z "$NPM_CLI" ]; then echo "::error title=Autopsy::npm was not found beside $NODE. Use actions/setup-node, which installs both."; exit 2; fi
         CLI_DIR="$GITHUB_ACTION_PATH/cli"
         clean "$NODE" "$NPM_CLI" ci --prefix "$CLI_DIR" --no-audit --no-fund --ignore-scripts
         rm -rf "$CLI_DIR/dist"
@@ -109,42 +109,42 @@ runs:
         # See the build step: no NODE_OPTIONS, NODE_PATH or preload library from $GITHUB_ENV.
         NODE="$(command -v node)"
         case "$NODE" in
-          "${GITHUB_WORKSPACE:-/nonexistent}"/*) echo "::error title=Dependency Guard::Node.js resolves to $NODE, inside the workspace under examination."; exit 2 ;;
+          "${GITHUB_WORKSPACE:-/nonexistent}"/*) echo "::error title=Autopsy::Node.js resolves to $NODE, inside the workspace under examination."; exit 2 ;;
         esac
         clean() { env -u NODE_OPTIONS -u NODE_PATH -u NODE_EXTRA_CA_CERTS -u NODE_REPL_EXTERNAL_MODULE -u LD_PRELOAD -u LD_LIBRARY_PATH -u DYLD_INSERT_LIBRARIES "$@"; }
         set -- scan "$INPUT_PATH"
         case "$INPUT_OFFLINE" in
           true | True | TRUE) set -- "$@" --offline ;;
           false | False | FALSE | "") ;;
-          *) echo "::error title=Dependency Guard::The offline input must be true or false."; exit 2 ;;
+          *) echo "::error title=Autopsy::The offline input must be true or false."; exit 2 ;;
         esac
         case "$INPUT_STRICT" in
           true | True | TRUE) set -- "$@" --strict ;;
           false | False | FALSE | "") ;;
-          *) echo "::error title=Dependency Guard::The strict input must be true or false."; exit 2 ;;
+          *) echo "::error title=Autopsy::The strict input must be true or false."; exit 2 ;;
         esac
         sarif=""
         case "$INPUT_SARIF" in
           true | True | TRUE)
-            sarif="${RUNNER_TEMP:-$(mktemp -d)}/dependency-guard.sarif"
+            sarif="${RUNNER_TEMP:-$(mktemp -d)}/autopsy.sarif"
             rm -f "$sarif"
             set -- "$@" --sarif "$sarif" ;;
           false | False | FALSE | "") ;;
-          *) echo "::error title=Dependency Guard::The sarif input must be true or false."; exit 2 ;;
+          *) echo "::error title=Autopsy::The sarif input must be true or false."; exit 2 ;;
         esac
         if [ -n "$INPUT_AGAINST" ]; then set -- "$@" --against "$INPUT_AGAINST"; fi
         if [ -n "$INPUT_SEAL_DIGEST" ]; then set -- "$@" --seal-digest "$INPUT_SEAL_DIGEST"; fi
         case "$INPUT_ADVISORIES" in
           true | True | TRUE) set -- "$@" --advisories ;;
           false | False | FALSE | "") ;;
-          *) echo "::error title=Dependency Guard::The advisories input must be true or false."; exit 2 ;;
+          *) echo "::error title=Autopsy::The advisories input must be true or false."; exit 2 ;;
         esac
         # Split args on whitespace with globbing off: no eval, no command substitution.
         set -f
         # shellcheck disable=SC2086
         set -- "$@" $INPUT_ARGS
         set +f
-        report="${RUNNER_TEMP:-$(mktemp -d)}/dependency-guard-report.json"
+        report="${RUNNER_TEMP:-$(mktemp -d)}/autopsy-report.json"
         rm -f "$report"
         set +e
         clean "$NODE" "$GITHUB_ACTION_PATH/cli/dist/cli.js" "$@" --report "$report"
@@ -163,5 +163,5 @@ runs:
             lines = [`verdict=${verdict}`, `monster=${s.monster}`, `alive=${s.alive}`, `unknown=${s.unknown}`, `report=${file}`, `sarif=${sarif && fs.existsSync(sarif) ? sarif : ""}`];
           }
           fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n");
-        ' "$report" "$sarif" "$code" || echo "::warning title=Dependency Guard::could not write the step outputs"
+        ' "$report" "$sarif" "$code" || echo "::warning title=Autopsy::could not write the step outputs"
         exit "$code"

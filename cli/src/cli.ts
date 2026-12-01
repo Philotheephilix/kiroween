@@ -25,7 +25,7 @@ import { exitCodeFor } from './verdict.js';
 import { VERSION } from './version.js';
 
 /**
- * `depguard`: argument parsing, output modes and exit codes
+ * `autopsy`: argument parsing, output modes and exit codes
  * (.kiro/specs/cli-and-ci, Requirements 2 and 3).
  */
 
@@ -66,9 +66,9 @@ export function safeJson(value: unknown): string {
     .replace(/##\[/g, '##\\u005b');
 }
 
-export const USAGE = `Usage: depguard [scan] [dir] [options]
-       depguard seal [dir] [--out <file>] [options]
-       depguard mcp
+export const USAGE = `Usage: autopsy [scan] [dir] [options]
+       autopsy seal [dir] [--out <file>] [options]
+       autopsy mcp
 
 Reanimates every package in node_modules from its published tarball and
 runs an autopsy crew: ALIVE (matches what was published) or MONSTER
@@ -83,7 +83,7 @@ Options:
   --json              print the ScanResult as JSON and nothing else
   --report <file>     also write the ScanResult as JSON to <file>
   --sarif <file>      also write SARIF 2.1.0 to <file>, for GitHub code scanning
-  --against <seal>    also hold node_modules to a seal made by \`depguard seal\`
+  --against <seal>    also hold node_modules to a seal made by \`autopsy seal\`
   --seal-digest <sri> refuse the seal unless its digest is exactly this
   --advisories        also look every release up in the OSV malware advisories
                       (sends package names and versions to api.osv.dev)
@@ -209,9 +209,9 @@ export function parseCli(argv: readonly string[], cwd: string = process.cwd()): 
   if (named) command = rest.shift() as 'scan' | 'seal' | 'mcp';
   else if (rest[0] === 'help' || rest[0] === 'version') return { ...defaults(), command: rest[0] };
   if (command === 'mcp' && (rest.length > 0 || Object.keys(values).some((k) => k !== 'help'))) {
-    throw new UsageError('`depguard mcp` takes no arguments; tools receive their options from the client');
+    throw new UsageError('`autopsy mcp` takes no arguments; tools receive their options from the client');
   }
-  // `depguard seel app`: a mistyped command reads as a path, so name the command it was probably meant to be.
+  // `autopsy seel app`: a mistyped command reads as a path, so name the command it was probably meant to be.
   const typo = !named && !values.help && rest[0] !== undefined ? commandTypo(rest[0]) : undefined;
   if (typo !== undefined && (rest.length > 1 || !existsSync(path.resolve(cwd, rest[0] as string)))) {
     throw new UsageError(`unknown command "${rest[0] as string}" (did you mean ${typo}?)`);
@@ -262,18 +262,18 @@ export function parseCli(argv: readonly string[], cwd: string = process.cwd()): 
   if (values.against !== undefined) args.against = values.against;
   if (values.out !== undefined) args.out = values.out;
   if (values['seal-digest'] !== undefined) {
-    if (!/^sha512-[A-Za-z0-9+/]{86}==$/.test(values['seal-digest'])) throw new UsageError(`--seal-digest must be a sha512 SRI as \`depguard seal\` prints it (sha512-…), got "${values['seal-digest']}"`);
+    if (!/^sha512-[A-Za-z0-9+/]{86}==$/.test(values['seal-digest'])) throw new UsageError(`--seal-digest must be a sha512 SRI as \`autopsy seal\` prints it (sha512-…), got "${values['seal-digest']}"`);
     if (values.against === undefined) throw new UsageError('--seal-digest pins the seal given with --against; pass --against <seal> too');
     args.sealDigest = values['seal-digest'];
   }
   args.advisories = values.advisories === true;
   if (args.advisories && args.offline) throw new UsageError('--advisories asks the OSV database online; it cannot be combined with --offline');
   if (command === 'seal') {
-    if (args.only.length > 0) throw new UsageError('`depguard seal` seals every package; --only is for scan');
-    if (args.against !== undefined) throw new UsageError('`depguard seal` makes a seal; --against is for scan');
-    if (args.sarif !== undefined) throw new UsageError('`depguard seal` writes a seal; --sarif is for scan');
+    if (args.only.length > 0) throw new UsageError('`autopsy seal` seals every package; --only is for scan');
+    if (args.against !== undefined) throw new UsageError('`autopsy seal` makes a seal; --against is for scan');
+    if (args.sarif !== undefined) throw new UsageError('`autopsy seal` writes a seal; --sarif is for scan');
   } else if (args.out !== undefined && command === 'scan') {
-    throw new UsageError('--out names the file `depguard seal` writes; for the scan\'s JSON use --report');
+    throw new UsageError('--out names the file `autopsy seal` writes; for the scan\'s JSON use --report');
   }
   if (values['no-color']) args.color = false;
   else if (values.color) args.color = true;
@@ -297,7 +297,7 @@ function wantsLiveView(io: CliIo, args: CliArgs): boolean {
 function guardTerminal(view: LiveView, io: CliIo): () => void {
   const onSignal = (signal: NodeJS.Signals): void => {
     view.stop();
-    io.stderr.write(`\ndepguard: interrupted (${signal})\n`);
+    io.stderr.write(`\nautopsy: interrupted (${signal})\n`);
     process.exit(signal === 'SIGINT' ? 130 : 143);
   };
   const onExit = (): void => view.stop();
@@ -333,7 +333,7 @@ function reportGithub(result: ScanResult, io: CliIo, args: CliArgs): void {
     try {
       appendFileSync(summaryFile, githubStepSummary(result, opts));
     } catch (error) {
-      io.stderr.write(`depguard: could not write the step summary to ${summaryFile}: ${(error as Error).message}\n`);
+      io.stderr.write(`autopsy: could not write the step summary to ${summaryFile}: ${(error as Error).message}\n`);
     }
   }
 }
@@ -354,13 +354,13 @@ async function prepareConsults(args: CliArgs, io: CliIo, dir: string, cwd: strin
     marks.push((result) => ({ ...result, seal: sealReference(file, seal, result.root) }));
   }
   if (args.advisories) {
-    const osvUrl = io.env['DEPGUARD_OSV_URL'];
-    if (osvUrl !== undefined && osvUrl !== '' && !/^https?:\/\/\S+$/i.test(osvUrl)) throw new GateError(`DEPGUARD_OSV_URL must be an http(s) URL, got "${clean(osvUrl)}"`);
+    const osvUrl = io.env['AUTOPSY_OSV_URL'];
+    if (osvUrl !== undefined && osvUrl !== '' && !/^https?:\/\/\S+$/i.test(osvUrl)) throw new GateError(`AUTOPSY_OSV_URL must be an http(s) URL, got "${clean(osvUrl)}"`);
     const client = createAdvisoryClient({ ...(osvUrl ? { url: osvUrl } : {}), ...(io.fetch ? { fetch: io.fetch } : {}) });
     const ledger = readLedger(dir);
     const scope = advisoryScope(ledger, publicRegistryHosts(io.env));
     for (const host of unnamedPorts(ledger, scope.hosts)) {
-      io.stderr.write(`depguard: DEPGUARD_ADVISORY_REGISTRIES names ${clean(host.slice(0, host.lastIndexOf(':')))}, which means port 443, but the lockfile resolves from ${clean(host)}; name ${clean(host)} to look those packages up\n`);
+      io.stderr.write(`autopsy: AUTOPSY_ADVISORY_REGISTRIES names ${clean(host.slice(0, host.lastIndexOf(':')))}, which means port 443, but the lockfile resolves from ${clean(host)}; name ${clean(host)} to look those packages up\n`);
     }
     // Nothing is sent for a tree the scan is about to refuse (no node_modules at all).
     if (existsSync(path.join(dir, 'node_modules'))) {
@@ -383,7 +383,7 @@ async function prepareConsults(args: CliArgs, io: CliIo, dir: string, cwd: strin
       // A gate that was asked for must not pass having checked nothing (a lockfile that resolves through a mirror).
       if (lookedNothingUp(tally)) {
         throw new GateError(
-          `--advisories looked nothing up: none of the ${tally.ledgerSkipped.size || tally.skipped.size} installed packages resolves from the public npm registry, and names from other registries are never sent. If your registry mirrors registry.npmjs.org, name it in DEPGUARD_ADVISORY_REGISTRIES (its host, or on a server that also hosts private packages the proxy repository's URL prefix); otherwise drop --advisories`,
+          `--advisories looked nothing up: none of the ${tally.ledgerSkipped.size || tally.skipped.size} installed packages resolves from the public npm registry, and names from other registries are never sent. If your registry mirrors registry.npmjs.org, name it in AUTOPSY_ADVISORY_REGISTRIES (its host, or on a server that also hosts private packages the proxy repository's URL prefix); otherwise drop --advisories`,
         );
       }
       const releases = new Set(result.patients.filter((p) => tally.flagged.has(p.id)).map((p) => `${p.name}@${p.version}`));
@@ -401,7 +401,7 @@ async function runScan(args: CliArgs, io: CliIo): Promise<number> {
   const report: ReportOptions = { style, all: args.all, verbose: args.verbose };
   const located = (io.locate ?? locateProject)(path.resolve(cwd, args.dir));
   checkLauncher(located.dir, io.launcher ?? currentLauncher(io.env));
-  if (located.requested !== undefined) io.stderr.write(`depguard: no lockfile in ${located.requested}; scanning the project at ${located.dir}\n`);
+  if (located.requested !== undefined) io.stderr.write(`autopsy: no lockfile in ${located.requested}; scanning the project at ${located.dir}\n`);
   const options: ScanOptions = { dir: located.dir, offline: args.offline, strict: args.strict };
   if (args.only.length > 0) options.only = args.only;
   if (args.concurrency !== undefined) options.concurrency = args.concurrency;
@@ -486,7 +486,7 @@ function shellWord(word: string): string {
   return /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
 }
 
-/** `depguard seal`, after the scan: refuse a MONSTER, else write the seal and say how to pin it. */
+/** `autopsy seal`, after the scan: refuse a MONSTER, else write the seal and say how to pin it. */
 function sealIt(result: ScanResult, snapshots: Parameters<typeof buildSeal>[1], file: string, args: CliArgs, io: CliIo, o: ReportOptions): void {
   const { style } = o;
   const say = (line: string): void => {
@@ -517,7 +517,7 @@ function sealIt(result: ScanResult, snapshots: Parameters<typeof buildSeal>[1], 
   say('');
   say(`${style.magenta('⚱')}  ${style.bold(`Sealed ${count} ${count === 1 ? 'body' : 'bodies'}`)} into ${clean(shown)}${unknown > 0 ? style.yellow(` (${unknown} UNKNOWN, sealed as found)`) : ''}`);
   say(style.dim(`   digest ${seal.digest}`));
-  say(style.dim(`   later: depguard scan${clean(project)} --against ${clean(shellWord(shown))} --seal-digest ${seal.digest}`));
+  say(style.dim(`   later: autopsy scan${clean(project)} --against ${clean(shellWord(shown))} --seal-digest ${seal.digest}`));
   if (result.verdict === 'UNKNOWN') say(style.yellow('   The seal was written, but this run exits 3: not one body could be checked against its published body.'));
 }
 
@@ -583,7 +583,7 @@ async function examine(
 
 /** One line on stderr (and one annotation in GitHub Actions) for an exit-2 failure. */
 function fail(io: CliIo, message: string, json: boolean): number {
-  io.stderr.write(`depguard: ${message}\n`);
+  io.stderr.write(`autopsy: ${message}\n`);
   if (io.env['GITHUB_ACTIONS'] === 'true') (json ? io.stderr : io.stdout).write(`${githubError(message)}\n`);
   return EXIT.ERROR;
 }
@@ -594,7 +594,7 @@ export async function main(argv: readonly string[], io: CliIo = defaultIo()): Pr
   try {
     args = parseCli(argv, io.cwd ?? process.cwd());
   } catch (error) {
-    return fail(io, `${(error as Error).message} (run depguard --help)`, argv.includes('--json'));
+    return fail(io, `${(error as Error).message} (run autopsy --help)`, argv.includes('--json'));
   }
   try {
     switch (args.command) {
@@ -608,7 +608,7 @@ export async function main(argv: readonly string[], io: CliIo = defaultIo()): Pr
         const server = startMcpServer({
           input: io.stdin ?? process.stdin,
           output: io.stdout,
-          log: (msg) => io.stderr.write(`depguard mcp: ${msg}\n`),
+          log: (msg) => io.stderr.write(`autopsy mcp: ${msg}\n`),
         });
         await server.closed;
         return EXIT.ALIVE;
@@ -620,7 +620,7 @@ export async function main(argv: readonly string[], io: CliIo = defaultIo()): Pr
   } catch (error) {
     if (error instanceof LedgerError || error instanceof GateError) return fail(io, error.message, args.json);
     const err = error instanceof Error ? error : new Error(String(error));
-    if (io.env['DEPGUARD_DEBUG'] && err.stack) io.stderr.write(`${err.stack}\n`);
+    if (io.env['AUTOPSY_DEBUG'] && err.stack) io.stderr.write(`${err.stack}\n`);
     return fail(io, `unexpected error: ${err.message.split('\n')[0] ?? ''}`, args.json);
   }
 }
@@ -644,7 +644,7 @@ export interface GuardedProcess {
 }
 
 /**
- * A reader that goes away (`depguard --json | head`) is not an error: exit
+ * A reader that goes away (`autopsy --json | head`) is not an error: exit
  * quietly with the verdict's code once it is known. Any other write failure
  * (a full disk) is one line and exit 2. Nothing ever prints a stack trace.
  */
@@ -655,7 +655,7 @@ export function guardProcess(proc: GuardedProcess = process): { settle(code: num
   let stopped = false;
   const say = (line: string): void => {
     try {
-      proc.stderr.write(`depguard: ${line}\n`);
+      proc.stderr.write(`autopsy: ${line}\n`);
     } catch {
       // stderr is gone too: the exit code has to speak.
     }
@@ -696,7 +696,7 @@ if (isEntryPoint()) {
   process.exitCode = EXIT.ERROR;
   process.on('exit', (code) => {
     // 130/143: an interrupt, which guardTerminal has already reported.
-    if (!guard.decided && code !== 130 && code !== 143) process.stderr.write('depguard: the run stopped before it finished; nothing was decided, so this is not a pass\n');
+    if (!guard.decided && code !== 130 && code !== 143) process.stderr.write('autopsy: the run stopped before it finished; nothing was decided, so this is not a pass\n');
   });
   void main(process.argv.slice(2)).then((code) => {
     process.exitCode = code;

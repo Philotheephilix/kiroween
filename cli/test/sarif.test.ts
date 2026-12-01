@@ -14,7 +14,7 @@ function patient(over: Partial<PatientResult>): PatientResult {
 
 function result(patients: PatientResult[]): ScanResult {
   return {
-    tool: { name: 'dependency-guard', version: '0.1.0' },
+    tool: { name: 'autopsy', version: '0.1.0' },
     root: ROOT,
     lockfile: `${ROOT}/package-lock.json`,
     lockfileVersion: 3,
@@ -115,9 +115,9 @@ describe('toSarif', () => {
     const a = run(result([monster]));
     const b = run(result([monster]));
     expect(a.results[0]?.partialFingerprints).toEqual(b.results[0]?.partialFingerprints);
-    expect(a.results[0]?.partialFingerprints['dependencyGuard/v1']).not.toBe(a.results[1]?.partialFingerprints['dependencyGuard/v1']);
-    expect(a.automationDetails.id).toBe('dependency-guard/app/');
-    expect(run(result([]), ROOT).automationDetails.id).toBe('dependency-guard/./');
+    expect(a.results[0]?.partialFingerprints['autopsy/v1']).not.toBe(a.results[1]?.partialFingerprints['autopsy/v1']);
+    expect(a.automationDetails.id).toBe('autopsy/app/');
+    expect(run(result([]), ROOT).automationDetails.id).toBe('autopsy/./');
   });
 
   it('keeps two findings of one code on one package apart (two malware advisories)', () => {
@@ -137,7 +137,7 @@ describe('toSarif', () => {
         },
       ],
     });
-    const prints = run(result([twice])).results.map((r) => r.partialFingerprints['dependencyGuard/v1']);
+    const prints = run(result([twice])).results.map((r) => r.partialFingerprints['autopsy/v1']);
     expect(prints).toHaveLength(2);
     expect(new Set(prints).size).toBe(2);
   });
@@ -162,7 +162,7 @@ describe('toSarif', () => {
   it('uses an absolute file URI for a project outside the checkout', () => {
     const outside = run(result([monster]), '/elsewhere');
     expect(outside.results[0]?.locations[0]?.physicalLocation.artifactLocation).toEqual({ uri: 'file:///repo/app/package-lock.json' });
-    expect(outside.automationDetails.id).toBe('dependency-guard/app/');
+    expect(outside.automationDetails.id).toBe('autopsy/app/');
   });
 
   it('escapes control characters from untrusted names, and stays valid JSON', () => {

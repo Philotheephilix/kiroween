@@ -47,9 +47,9 @@ function alive(name: string, version = '1.0.0', id = `node_modules/${name}`): Pa
 function result(patients: PatientResult[], over: Partial<ScanResult> = {}): ScanResult {
   const strict = false;
   return {
-    tool: { name: 'dependency-guard', version: '0.1.0' },
-    root: '/tmp/depguard-demo',
-    lockfile: '/tmp/depguard-demo/package-lock.json',
+    tool: { name: 'autopsy', version: '0.1.0' },
+    root: '/tmp/autopsy-demo',
+    lockfile: '/tmp/autopsy-demo/package-lock.json',
     lockfileVersion: 3,
     offline: false,
     verdict: overallVerdict(patients, strict),
@@ -97,7 +97,7 @@ describe('formatReport', () => {
     const r = result([isOdd, alive('is-number', '6.0.0')]);
     expect(formatReport(r, plain)).toBe(
       [
-        '⚰  Dependency Guard 0.1.0 · autopsy of /tmp/depguard-demo',
+        '⚰  Autopsy 0.1.0 · examining /tmp/autopsy-demo',
         '   ledger package-lock.json (v3) · 2 bodies · online',
         '',
         '☠ MONSTER  is-odd@3.0.1  node_modules/is-odd',
@@ -321,7 +321,7 @@ class VirtualTerminal {
 }
 
 function events(patients: PatientResult[]): ScanEvent[] {
-  const out: ScanEvent[] = [{ type: 'start', root: '/tmp/depguard-demo', lockfile: '/tmp/depguard-demo/package-lock.json', total: patients.length }];
+  const out: ScanEvent[] = [{ type: 'start', root: '/tmp/autopsy-demo', lockfile: '/tmp/autopsy-demo/package-lock.json', total: patients.length }];
   for (const p of patients) {
     out.push({ type: 'patient-start', id: p.id, name: p.name, version: p.version });
     for (const report of p.organs) out.push({ type: 'organ-done', id: p.id, report });
@@ -346,7 +346,7 @@ describe('createLiveView', () => {
     view.stop();
     expect(term.screen()).toBe(
       [
-        '⚰  Dependency Guard 0.1.0 · autopsy of /tmp/depguard-demo',
+        '⚰  Autopsy 0.1.0 · examining /tmp/autopsy-demo',
         '   ledger package-lock.json · 2 bodies · online',
         '',
         formatPatient(isOdd, plain),

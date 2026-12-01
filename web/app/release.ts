@@ -9,9 +9,9 @@ import { join } from 'node:path';
 
 export interface Release {
   version: string;
-  /** Versioned file name in /downloads, e.g. dependency-guard-0.1.0.tgz. */
+  /** Versioned file name in /downloads, e.g. autopsy-cli-0.1.0.tgz. */
   file: string;
-  /** Stable alias in /downloads: dependency-guard-latest.tgz. */
+  /** Stable alias in /downloads: autopsy-cli-latest.tgz. */
   latest: string;
   /** sha512 SRI of the tarball bytes. */
   integrity: string;

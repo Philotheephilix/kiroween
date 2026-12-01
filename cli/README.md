@@ -1,31 +1,31 @@
-# dependency-guard
+# Autopsy
 
 **Is the code in `node_modules` still the code that was published?**
 
-`npm install` verifies each tarball once, at download time. After that, nothing re-checks the files on disk. Dependency Guard rebuilds every installed package from its published sources: the lockfile integrity, the npm cache or registry tarball, and the registry signature and SLSA provenance. An autopsy crew of four examiners then rules each copy **ALIVE** (it matches what was published), a **MONSTER** (something was stitched in after publication) or **UNKNOWN** (the published body could not be rebuilt).
+`npm install` verifies each tarball once, at download time. After that, nothing re-checks the files on disk. Autopsy rebuilds every installed package from its published sources: the lockfile integrity, the npm cache or registry tarball, and the registry signature and SLSA provenance. An autopsy crew of four examiners then rules each copy **ALIVE** (it matches what was published), a **MONSTER** (something was stitched in after publication) or **UNKNOWN** (the published body could not be rebuilt).
 
 One runtime dependency (`diff`). Node.js 22 or newer. npm lockfiles v2/v3.
 
 ## Usage
 
 ```sh
-npm i -g dependency-guard@0.1.0      # installs the `depguard` command
-depguard scan                        # autopsy of the project in the current directory
-depguard scan --strict path/to/project
+npm i -g autopsy-cli@0.1.0      # installs the `autopsy` command
+autopsy scan                        # autopsy of the project in the current directory
+autopsy scan --strict path/to/project
 
-cd ~ && npx --yes dependency-guard@0.1.0 scan /abs/path/to/project   # without installing
+cd ~ && npx --yes autopsy-cli@0.1.0 scan /abs/path/to/project   # without installing
 ```
 
 Until 0.1.0 is published on npm, install it from a clone: `git clone https://github.com/Philotheephilix/kiroween && cd kiroween/cli && npm ci && npm i -g "$(npm pack --silent | tail -n 1)"`.
 
-> Never run `npx dependency-guard` from inside the project you are checking. npx puts the project's `node_modules/.bin` first on `PATH`, so a tampered `node_modules` could replace the scanner, or the `node` its shebang asks for, before anything is verified. The CLI refuses (exit 2) when node, the CLI itself, or a `node` on `PATH` lives in the `node_modules` it is about to examine. `npx depguard` runs a different, unrelated npm package.
+> Never run `npx autopsy-cli` from inside the project you are checking. npx puts the project's `node_modules/.bin` first on `PATH`, so a tampered `node_modules` could replace the scanner, or the `node` its shebang asks for, before anything is verified. The CLI refuses (exit 2) when node, the CLI itself, or a `node` on `PATH` lives in the `node_modules` it is about to examine. `npx autopsy` runs a different, unrelated npm package.
 
 In a terminal you get a live view: a progress bar and the packages on the table, with four organ lights each. Elsewhere (pipes, CI) you get a plain report that ends with a verdict line and a next step.
 
 Here is the plain report after one line was appended to `node_modules/is-odd/index.js` (exit code 1):
 
 ```
-⚰  Dependency Guard 0.1.0 · autopsy of /tmp/tmp.xfEFZIbl4e/depguard-demo
+⚰  Autopsy 0.1.0 · examining /tmp/tmp.xfEFZIbl4e/autopsy-demo
    ledger package-lock.json (v3) · 2 bodies · online
 
 ☠ MONSTER  is-odd@3.0.1  node_modules/is-odd
@@ -56,10 +56,10 @@ Something was stitched into node_modules after publication. Reinstall with `npm 
 | `--json` | Print one `ScanResult` JSON document on stdout and nothing else |
 | `--report <file>` | Also write that `ScanResult` JSON document to `<file>`, whatever is printed. It is written last, and not at all when the scan or the seal fails (an old one, or a link to one, is removed first, and `--json` prints only after it). `/dev/stdout`, `/dev/fd/N` and `/proc/self/fd/N` are written to that descriptor (a file, a pipe or a socket), so output redirected to a file or a pipe keeps what came before; a symlink is replaced, never written through |
 | `--sarif <file>` | Also write SARIF 2.1.0 to `<file>`, for GitHub code scanning (see [SARIF](#sarif)) |
-| `--against <seal>` | Also hold `node_modules` to a seal made by `depguard seal` |
-| `--seal-digest <sri>` | Refuse the seal unless its digest is exactly this (as `depguard seal` prints it). Needs `--against` |
+| `--against <seal>` | Also hold `node_modules` to a seal made by `autopsy seal` |
+| `--seal-digest <sri>` | Refuse the seal unless its digest is exactly this (as `autopsy seal` prints it). Needs `--against` |
 | `--advisories` | Also look every registry release up in OSV's malware advisories (see [Advisories](#advisories)). Sends names and versions to api.osv.dev; not with `--offline` |
-| `--out <file>` | Where `depguard seal` writes the seal (default `depguard.seal.json` in the project). Never inside `node_modules` |
+| `--out <file>` | Where `autopsy seal` writes the seal (default `autopsy.seal.json` in the project). Never inside `node_modules` |
 | `--all` | List every ALIVE body (by default they are listed only when 40 or fewer were examined) |
 | `--verbose` | Also show the info findings (signatures verified, published install scripts, files grown by native builds) of the bodies that are listed. Beyond 40 examined, unscarred ALIVE bodies are listed only with `--all`, so use `--verbose --all` to see every info finding |
 | `--concurrency <n>` | Packages examined at once (default 8) |
@@ -79,7 +79,7 @@ Behind an HTTPS proxy, set `NODE_USE_ENV_PROXY=1` so Node's `fetch` uses `HTTPS_
 | `2` | Error: bad arguments, no lockfile, unreadable or v1 lockfile, or a `node_modules` laid out by pnpm, yarn berry or bun. Also a path that does not exist, `--only` names that match nothing, and nothing installed (`node_modules is missing or empty: run npm ci first`). One line on stderr, plus one `::error` annotation in GitHub Actions |
 | `3` | UNKNOWN: under `--strict`, some body could not be rebuilt; without it, not a single body could be verified (nothing ALIVE, nothing condemned) |
 
-A pipe that closes early (`depguard --json | head`) ends the run quietly with the verdict's exit code.
+A pipe that closes early (`autopsy --json | head`) ends the run quietly with the verdict's exit code.
 
 ## The crew and the vote
 
@@ -96,9 +96,9 @@ Every finding has a stable code. The catalogue, with meaning and remedy for each
 
 ## The seal
 
-`depguard seal` scans as `depguard scan` does, then writes `depguard.seal.json`: for every examined body, its name, version, a sha512 over its file listing, and each file's short hash, executable bit, link target or special type. A MONSTER refuses the seal (exit 1); under `--strict` so does an UNKNOWN body (exit 3). Otherwise UNKNOWN bodies (git, `file:`, vendored tarballs, an offline cache miss) are sealed as found, and the CLI says how many. The seal carries a sha512 digest of its own canonical JSON; the CLI prints it with the command that pins it. Seal the install the way it will be scanned (`npm ci --ignore-scripts && depguard seal` for a CI gate, on the same OS): files that install scripts and native builds write are recorded too.
+`autopsy seal` scans as `autopsy scan` does, then writes `autopsy.seal.json`: for every examined body, its name, version, a sha512 over its file listing, and each file's short hash, executable bit, link target or special type. A MONSTER refuses the seal (exit 1); under `--strict` so does an UNKNOWN body (exit 3). Otherwise UNKNOWN bodies (git, `file:`, vendored tarballs, an offline cache miss) are sealed as found, and the CLI says how many. The seal carries a sha512 digest of its own canonical JSON; the CLI prints it with the command that pins it. Seal the install the way it will be scanned (`npm ci --ignore-scripts && autopsy seal` for a CI gate, on the same OS): files that install scripts and native builds write are recorded too.
 
-`depguard scan --against depguard.seal.json --seal-digest sha512-…` adds a fifth examiner, `seal`:
+`autopsy scan --against autopsy.seal.json --seal-digest sha512-…` adds a fifth examiner, `seal`:
 
 | Code | Severity | When |
 |---|---|---|
@@ -112,7 +112,7 @@ A matching seal never acquits: a body the crew could not verify stays UNKNOWN. A
 
 ## Advisories
 
-`--advisories` looks every package of the lockfile that comes from the public npm registry up in [OSV](https://osv.dev) (`POST /v1/querybatch`, 1000 a request), sending its name and version and nothing else. Packages from any other registry, workspace links and packages bundled inside them are not looked up, so their names never leave the machine; the report counts them. If your registry mirrors registry.npmjs.org, name it in `DEPGUARD_ADVISORY_REGISTRIES` (comma-separated) and its packages are looked up too: a host (`npm.example`, or `nexus.example:8443` for another port) counts every https URL on it, a URL prefix (`https://nexus.example/repository/npm-proxy/`) only the URLs under it, which is what to name on a server that also hosts private packages. A stray (installed, not in the lockfile) is looked up by the name and version it claims, so its name is sent, unless it sits in a private package's folder, since a package dropped beside the lockfile is what this check is for. A run that looks up none of the lockfile's packages is refused (exit 2) rather than reported as clean. A malware advisory (an id that starts with `MAL-`, from the OpenSSF malicious-packages feed and the databases that alias it) naming the release, or the name@version its `package.json` claims, is `KNOWN_MALWARE` (critical), with the advisory's summary and link as evidence. Other advisories (CVEs) are not findings. Git, `file:` and linked bodies abstain. If OSV cannot be reached after two retries, the scan exits 2 rather than passing. `DEPGUARD_OSV_URL` points the lookup at a mirror.
+`--advisories` looks every package of the lockfile that comes from the public npm registry up in [OSV](https://osv.dev) (`POST /v1/querybatch`, 1000 a request), sending its name and version and nothing else. Packages from any other registry, workspace links and packages bundled inside them are not looked up, so their names never leave the machine; the report counts them. If your registry mirrors registry.npmjs.org, name it in `AUTOPSY_ADVISORY_REGISTRIES` (comma-separated) and its packages are looked up too: a host (`npm.example`, or `nexus.example:8443` for another port) counts every https URL on it, a URL prefix (`https://nexus.example/repository/npm-proxy/`) only the URLs under it, which is what to name on a server that also hosts private packages. A stray (installed, not in the lockfile) is looked up by the name and version it claims, so its name is sent, unless it sits in a private package's folder, since a package dropped beside the lockfile is what this check is for. A run that looks up none of the lockfile's packages is refused (exit 2) rather than reported as clean. A malware advisory (an id that starts with `MAL-`, from the OpenSSF malicious-packages feed and the databases that alias it) naming the release, or the name@version its `package.json` claims, is `KNOWN_MALWARE` (critical), with the advisory's summary and link as evidence. Other advisories (CVEs) are not findings. Git, `file:` and linked bodies abstain. If OSV cannot be reached after two retries, the scan exits 2 rather than passing. `AUTOPSY_OSV_URL` points the lookup at a mirror.
 
 ## SARIF
 
@@ -124,9 +124,9 @@ A matching seal never acquits: a body the crew could not verify stays UNKNOWN. A
 
 ```jsonc
 {
-  "tool": { "name": "dependency-guard", "version": "0.1.0" },
-  "root": "/tmp/tmp.xfEFZIbl4e/depguard-demo",
-  "lockfile": "/tmp/tmp.xfEFZIbl4e/depguard-demo/package-lock.json",
+  "tool": { "name": "autopsy", "version": "0.1.0" },
+  "root": "/tmp/tmp.xfEFZIbl4e/autopsy-demo",
+  "lockfile": "/tmp/tmp.xfEFZIbl4e/autopsy-demo/package-lock.json",
   "lockfileVersion": 3,
   "offline": false,
   "verdict": "MONSTER",
@@ -185,19 +185,19 @@ When `GITHUB_ACTIONS=true`, the CLI writes an `::error` annotation for every cri
 - if: always() && steps.autopsy.outputs.report != ''
   uses: actions/upload-artifact@v4
   with:
-    name: dependency-guard-report
+    name: autopsy-report
     path: ${{ steps.autopsy.outputs.report }}
 ```
 
 In Actions mode the report is printed between `::stop-commands::<random token>` and `::<token>::`, and untrusted text never starts a line with `::` or contains `##[`, so a package or lockfile name cannot forge a workflow command; only the CLI's own annotations follow. The step summary escapes control characters, markdown and HTML in everything it quotes. The action runs node without `NODE_OPTIONS`, `NODE_PATH` or preload libraries an earlier step may have exported through `$GITHUB_ENV`.
 
-Its other inputs are `sarif: true` (writes `$RUNNER_TEMP/dependency-guard.sarif`; upload it with `github/codeql-action/upload-sarif`), `against` and `seal-digest`, and `advisories: true`.
+Its other inputs are `sarif: true` (writes `$RUNNER_TEMP/autopsy.sarif`; upload it with `github/codeql-action/upload-sarif`), `against` and `seal-digest`, and `advisories: true`.
 
 Its outputs: `verdict` (`ALIVE`, `UNVERIFIED`, `UNKNOWN`, `MONSTER`, or `ERROR` when the scan did not run), `monster`, `alive` and `unknown` (counts), `report`, the path of the JSON report in `$RUNNER_TEMP`, and `sarif`, the path of the SARIF file when `sarif: true`.
 
 ## MCP server
 
-`depguard mcp` speaks MCP over stdio (JSON-RPC 2.0, one message per line; logs go to stderr). It has three read-only tools:
+`autopsy mcp` speaks MCP over stdio (JSON-RPC 2.0, one message per line; logs go to stderr). It has three read-only tools:
 
 | Tool | Arguments | Returns |
 |---|---|---|
@@ -210,17 +210,17 @@ The text starts with the verdict and next step in the tool's own words, then the
 A failed scan comes back as a tool result with `isError: true` and a message the model can act on: invalid arguments, a path that does not exist, no lockfile, `only` names that match no installed package, or nothing installed. A scan that verified no body at all has the verdict `UNKNOWN`. The `path` may be a subdirectory (the nearest parent with a lockfile is examined, and the text says so) or the lockfile itself.
 
 ```json
-{ "mcpServers": { "dependency-guard": { "command": "depguard", "args": ["mcp"] } } }
+{ "mcpServers": { "autopsy": { "command": "autopsy", "args": ["mcp"] } } }
 ```
 
-after `npm i -g dependency-guard@0.1.0`. Do not start the server with `npx` from the workspace: the client launches it there, and npx would run whatever that workspace's `node_modules/.bin` holds.
+after `npm i -g autopsy-cli@0.1.0`. Do not start the server with `npx` from the workspace: the client launches it there, and npx would run whatever that workspace's `node_modules/.bin` holds.
 
 For Kiro, a power with this server and an `autopsy` skill lives in [`kiro-power/`](https://github.com/Philotheephilix/kiroween/tree/main/kiro-power).
 
 ## From code
 
 ```js
-import { createStyle, formatReport, scan } from 'dependency-guard';
+import { createStyle, formatReport, scan } from 'autopsy-cli';
 
 const result = await scan({ dir: process.cwd(), strict: true });
 process.stdout.write(formatReport(result));                                  // plain text
@@ -233,14 +233,14 @@ if (result.verdict !== 'ALIVE') process.exitCode = 1;
 ## Limits
 
 - A package that is malicious **as published** (typosquat, hijacked maintainer) matches its own hash. The crew catches post-publication tampering, not upstream evil; `--advisories` catches such a release once an OSV malware advisory names it.
-- A scan from a `postinstall` script is a convenience: a malicious package can run first. CI is the trustworthy gate, and only when nothing ran before it: install with `npm ci --ignore-scripts`, scan, then `npm rebuild`. Once an install script has run on a runner (or a laptop), no later step there can be fully trusted: it may have changed the environment every later step inherits. The action scrubs `NODE_OPTIONS`, `NODE_PATH` and preload libraries, but it cannot undo everything. Dependency Guard refuses to run from the `node_modules` it examines, so it cannot be a dependency of the project it scans.
+- A scan from a `postinstall` script is a convenience: a malicious package can run first. CI is the trustworthy gate, and only when nothing ran before it: install with `npm ci --ignore-scripts`, scan, then `npm rebuild`. Once an install script has run on a runner (or a laptop), no later step there can be fully trusted: it may have changed the environment every later step inherits. The action scrubs `NODE_OPTIONS`, `NODE_PATH` and preload libraries, but it cannot undo everything. Autopsy refuses to run from the `node_modules` it examines, so it cannot be a dependency of the project it scans.
 - npm only (lockfile v2/v3), hoisted or linked (`node_modules/.store`) layout. A pnpm, yarn or bun project (its lockfile and no `package-lock.json`), or a `node_modules` laid out by pnpm, yarn berry or bun, is refused with exit 2.
 - Dot entries of `node_modules` other than `.bin` and `.store` (`.cache`, `.vite`, generated `node_modules/.prisma`, which Node can still require) are not verified. `.bin` entries are checked on POSIX only: Windows cmd-shims are not.
 - Only the project's own `node_modules` tree is examined. Packages Node would resolve from outside it (a parent directory's `node_modules`, `NODE_PATH`, global folders) are out of scope.
 - The crew compares files by content (sha512 and size), not by mode. A seal records the executable bit, so `--against` catches a mode change since the seal.
 - With `--offline`, a body missing from the npm cache is UNKNOWN, including a package that drifted from the lockfile to a version the cache does not hold. Registries that need authentication are not supported: their bodies are UNKNOWN.
 - The provenance organ checks the registry signature, the SLSA subject digest and the DSSE signature. It does not check the Fulcio certificate chain or Rekor inclusion. `npm audit signatures` does.
-- It never writes to `node_modules`, the npm cache or the lockfile. It writes only the files you name (`--report`, `--sarif`) and, for `depguard seal`, the seal.
+- It never writes to `node_modules`, the npm cache or the lockfile. It writes only the files you name (`--report`, `--sarif`) and, for `autopsy seal`, the seal.
 
 ## License
 
