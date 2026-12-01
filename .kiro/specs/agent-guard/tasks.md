@@ -46,3 +46,12 @@
   - _Requirements: 8.9, 9.3_
 - [ ] 18. Live check in a Claude Code session: the SessionStart hook puts the shims first on PATH for Bash commands (`command -v node`), `make test` on a tampered project exits 126 with the shim's message, and the PostToolUse report after a `./setup.sh` reaches the agent
   - _Requirements: 8.8, 9.3_
+- [x] 19. Heredocs in the reader: `<<WORD`/`<<-`/quoted/`<<\WORD`, several per line, bodies skipped to the terminator (unterminated: the rest) in `lex()` and `readParen`; unquoted bodies' substitutions read; bodies fed to a shell read as scripts; here-strings stay arguments; `((…))` arithmetic
+  - `test/shell.test.ts` (`heredocs`); Property 8
+  - _Requirements: 2.8, 4.1, 8.9_
+- [x] 20. `--shim` skips read-only commands (`readsOnly()` allow-list), so trusted shell commands get no new Kiro prompt
+  - `test/shell.test.ts` (`readsOnly`), `test/guard.test.ts` (`guard --shim`)
+  - _Requirements: 8.9_
+- [x] 21. A post-check MONSTER held for the next PreToolUse of the session (not for Claude Code), once, dropped when the tree changed
+  - `test/guard.test.ts` (`a MONSTER report held for the next command`)
+  - _Requirements: 9.6_

@@ -10,9 +10,12 @@ import path from 'node:path';
  * It is a conservative reader, not a shell: it splits on `&&`, `||`, `;`,
  * `|`, `&` and newlines, honours quotes and backslashes, drops redirections,
  * looks inside `$(…)`, backticks, `sh -c '…'` and `eval`, and follows `cd`
- * and `npm --prefix`. Anything it cannot read that still mentions npm, npx,
- * node or another package manager counts as running project code. It never
- * executes anything and never throws.
+ * and `npm --prefix`. Heredoc bodies (`<<EOF` … `EOF`) are data: they are
+ * skipped, never classified and never rewritten, except that the `$(…)` and
+ * backticks of an unquoted one are read (the shell runs them) and a body fed
+ * to a shell (`sh <<EOF`, `cat <<EOF | sh`) is read as a script. Anything it
+ * cannot read that still mentions npm, npx, node or another package manager
+ * counts as running project code. It never executes anything and never throws.
  */
 
 export type StepKind = 'runs-code' | 'installs';
@@ -111,20 +114,124 @@ interface Segment {
   raw: string;
 }
 
+/** A heredoc body: the lines after the command line that opened it, up to (not including) its terminator line. */
+interface Body {
+  /** Raw span of the body in the source. */
+  start: number;
+  end: number;
+  /** The delimiter was quoted (`<<'EOF'`, `<<"EOF"`, `<<\\EOF`): the shell expands nothing in the body. */
+  quoted: boolean;
+}
+
 interface Lexed {
   segments: Segment[];
-  /** Command text found inside $(…), `…`, <(…) and >(…). */
+  /** Command text found inside $(…), `…`, <(…), >(…) and ((…)). */
   nested: string[];
+  /** Heredoc bodies, in order: data, never lexed as commands. */
+  bodies: Body[];
   /** False when a quote or a substitution was never closed. */
   complete: boolean;
 }
 
 const MAX_DEPTH = 8;
 
-/** The text up to the parenthesis that closes one opened just before `from`, quote-aware. */
-function readParen(src: string, from: number): { inner: string; next: number; closed: boolean } {
+/** A heredoc operator (`<<WORD`, `<<-WORD`, `<<'WORD'`, `<<"WORD"`, `<<\\WORD`) whose body is still to come. */
+interface Heredoc {
+  /** The delimiter, quotes removed: the body ends at a line exactly equal to it. */
+  word: string;
+  /** `<<-`: leading tabs are stripped from each body line before it is compared. */
+  strip: boolean;
+  quoted: boolean;
+}
+
+/** Characters that end an unquoted shell word. */
+const WORD_END = ' \t\r\n;&|<>()';
+
+/**
+ * The heredoc operator at `at` (`<<` that is not `<<<`) and its delimiter
+ * word, or undefined when there is no readable delimiter (then the caller
+ * reads `<<` as a plain redirection, as it always did).
+ */
+function readHeredoc(src: string, at: number): { doc: Heredoc; next: number } | undefined {
+  const n = src.length;
+  let j = at + 2;
+  const strip = src[j] === '-';
+  if (strip) j++;
+  while (src[j] === ' ' || src[j] === '\t') j++;
+  let word = '';
+  let quoted = false;
+  let any = false;
+  while (j < n && !WORD_END.includes(src[j] as string)) {
+    const c = src[j] as string;
+    any = true;
+    if (c === "'") {
+      const close = src.indexOf("'", j + 1);
+      if (close < 0) return undefined;
+      word += src.slice(j + 1, close);
+      quoted = true;
+      j = close + 1;
+    } else if (c === '"') {
+      let k = j + 1;
+      while (k < n && src[k] !== '"') {
+        if (src[k] === '\\' && k + 1 < n && '"\\$`'.includes(src[k + 1] as string)) k++;
+        word += src[k];
+        k++;
+      }
+      if (k >= n) return undefined;
+      quoted = true;
+      j = k + 1;
+    } else if (c === '\\') {
+      if (j + 1 >= n) return undefined;
+      if (src[j + 1] !== '\n') word += src[j + 1];
+      quoted = true;
+      j += 2;
+    } else {
+      word += c;
+      j++;
+    }
+  }
+  // `<<''` is a real (empty) delimiter; `<<` followed by nothing is not a heredoc.
+  if (!any) return undefined;
+  return { doc: { word, strip, quoted }, next: j };
+}
+
+/**
+ * The bodies of the pending heredocs, read line by line from `from` (just
+ * after the newline that ends their command line), each up to its terminator
+ * line. An unterminated heredoc takes the rest of the text as its body.
+ */
+function readBodies(src: string, from: number, pending: readonly Heredoc[], bodies: Body[]): number {
+  const n = src.length;
+  let pos = from;
+  for (const doc of pending) {
+    const start = pos;
+    let end = n;
+    while (pos < n) {
+      const eol = src.indexOf('\n', pos);
+      const lineEnd = eol < 0 ? n : eol;
+      const line = src.slice(pos, lineEnd);
+      if ((doc.strip ? line.replace(/^\t+/, '') : line) === doc.word) {
+        end = pos;
+        pos = eol < 0 ? n : eol + 1;
+        break;
+      }
+      pos = eol < 0 ? n : eol + 1;
+    }
+    bodies.push({ start, end: pos >= n && end === n ? n : end, quoted: doc.quoted });
+    if (pos >= n) break;
+  }
+  return pos;
+}
+
+/**
+ * The text up to the parenthesis that closes one opened just before `from`,
+ * quote-aware and (unless `heredocs` is false, as in arithmetic) skipping
+ * heredoc bodies, so a `)` or a quote in a body does not end it.
+ */
+function readParen(src: string, from: number, heredocs = true): { inner: string; next: number; closed: boolean } {
   let depth = 1;
   let quote: string | undefined;
+  let pending: Heredoc[] = [];
   for (let i = from; i < src.length; i++) {
     const c = src[i];
     if (quote !== undefined) {
@@ -136,8 +243,46 @@ function readParen(src: string, from: number): { inner: string; next: number; cl
     else if (c === "'" || c === '"') quote = c;
     else if (c === '(') depth++;
     else if (c === ')' && --depth === 0) return { inner: src.slice(from, i), next: i + 1, closed: true };
+    else if (c === '<' && src[i + 1] === '<') {
+      if (src[i + 2] === '<') {
+        i += 2;
+        continue;
+      }
+      const op = heredocs ? readHeredoc(src, i) : undefined;
+      if (op === undefined) i++;
+      else {
+        pending.push(op.doc);
+        i = op.next - 1;
+      }
+    } else if (c === '\n' && pending.length > 0) {
+      i = readBodies(src, i + 1, pending, []) - 1;
+      pending = [];
+    }
   }
   return { inner: src.slice(from), next: src.length, closed: false };
+}
+
+/**
+ * The command text of each `$(…)` and backtick in an unquoted heredoc body:
+ * the shell expands those before the command reads the body, so they run.
+ * Quotes are literal in a body; a backslash escapes `$`, the backtick and itself.
+ */
+function bodySubstitutions(text: string): { inner: string[]; closed: boolean } {
+  const inner: string[] = [];
+  let closed = true;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '\\') {
+      i++;
+      continue;
+    }
+    const read = c === '$' && text[i + 1] === '(' ? readParen(text, i + 2, text[i + 2] !== '(') : c === '`' ? readBacktick(text, i + 1) : undefined;
+    if (read === undefined) continue;
+    inner.push(read.inner);
+    if (!read.closed) closed = false;
+    i = read.next - 1;
+  }
+  return { inner, closed };
 }
 
 function readBacktick(src: string, from: number): { inner: string; next: number; closed: boolean } {
@@ -152,6 +297,9 @@ function lex(src: string, flavor: Flavor): Lexed {
   const pwsh = flavor === 'powershell';
   const segments: Segment[] = [];
   const nested: string[] = [];
+  const bodies: Body[] = [];
+  /** Heredocs opened on the current line: their bodies start after its newline. */
+  let pending: Heredoc[] = [];
   let complete = true;
   let words: Word[] = [];
   let segStart = 0;
@@ -189,9 +337,25 @@ function lex(src: string, flavor: Flavor): Lexed {
   while (i < n) {
     const c = src[i] as string;
     const next = src[i + 1];
+    if (c === '(' && next === '(' && cur === undefined) {
+      // `((…))`: arithmetic, where `<<` is a shift, not a heredoc. Its text is still read as
+      // commands (bash falls back to nested subshells when it is not arithmetic).
+      endSegment(i);
+      const read = readParen(src, i + 1, false);
+      nested.push(read.inner);
+      if (!read.closed) complete = false;
+      i = read.next;
+      segStart = i;
+      continue;
+    }
     if (c === '\n' || c === ';' || c === '(' || c === ')') {
       endSegment(i);
       i++;
+      if (c === '\n' && pending.length > 0) {
+        // The bodies of the heredocs this line opened: data, skipped up to their terminators.
+        i = readBodies(src, i, pending, bodies);
+        pending = [];
+      }
       segStart = i;
       continue;
     }
@@ -226,12 +390,22 @@ function lex(src: string, flavor: Flavor): Lexed {
     if (c === '>' || c === '<') {
       if (next === '(') {
         // Process substitution: a command, standing in for a file name.
-        substitute(readParen(src, i + 2), '<(…)');
+        substitute(readParen(src, i + 2, !pwsh), '<(…)');
         continue;
       }
       // A file descriptor number right before the operator (2>…) belongs to it.
       if (cur !== undefined && !cur.quoted && !cur.dynamic && /^\d+$/.test(cur.text)) cur = undefined;
       else endWord(i);
+      if (!pwsh && c === '<' && next === '<' && src[i + 2] !== '<') {
+        // A heredoc: its delimiter is not a word of the command, its body comes after this line.
+        const op = readHeredoc(src, i);
+        if (op !== undefined) {
+          pending.push(op.doc);
+          i = op.next;
+          continue;
+        }
+      }
+      // A here-string (<<<) is an argument on this line, not a body: its word is dropped like any redirection target.
       let j = i + 1;
       if (src[j] === c) j++;
       if (c === '<' && src[j] === '<') j++;
@@ -284,7 +458,7 @@ function lex(src: string, flavor: Flavor): Lexed {
           continue;
         }
         if (d === '$' && src[i + 1] === '(') {
-          substitute(readParen(src, i + 2), '$(…)');
+          substitute(readParen(src, i + 2, !pwsh && src[i + 2] !== '('), '$(…)');
           continue;
         }
         if (!pwsh && d === '`') {
@@ -305,7 +479,7 @@ function lex(src: string, flavor: Flavor): Lexed {
       continue;
     }
     if (c === '$' && next === '(') {
-      substitute(readParen(src, i + 2), '$(…)');
+      substitute(readParen(src, i + 2, !pwsh && src[i + 2] !== '('), '$(…)');
       continue;
     }
     if (c === '`') {
@@ -318,7 +492,18 @@ function lex(src: string, flavor: Flavor): Lexed {
     i++;
   }
   endSegment(n);
-  return { segments, nested, complete };
+  return { segments, nested, bodies, complete };
+}
+
+/** The text with the heredoc bodies cut out. */
+function withoutBodies(text: string, bodies: readonly Body[]): string {
+  let out = '';
+  let at = 0;
+  for (const body of bodies) {
+    out += text.slice(at, body.start);
+    at = body.end;
+  }
+  return out + text.slice(at);
 }
 
 // ───────────────────────────── classification ─────────────────────────────
@@ -362,6 +547,8 @@ interface Context {
   stack: string[];
   /** Every directory the command works in: where it starts, each `cd` and `--prefix` target (shared by nested contexts). */
   dirs: Set<string>;
+  /** A command at this level runs a shell that reads its script from stdin (`sh`, `bash -s`, `cat … | sh`): heredoc bodies here are scripts. */
+  feedsShell: boolean;
 }
 
 /** Option words that take a value, per tool, before the subcommand. */
@@ -580,16 +767,36 @@ function classifyText(text: string, ctx: Context): void {
     return;
   }
   const lexed = lex(text, ctx.flavor);
+  ctx.feedsShell = false;
   for (const segment of lexed.segments) classifySegment(segment, ctx);
   for (const inner of lexed.nested) classifyNested(inner, ctx);
-  if (!lexed.complete && mentionsNode(text) && !ctx.steps.some((s) => s.kind === 'runs-code')) {
+  let complete = lexed.complete;
+  /** What the shell may run: the command lines, and the unquoted bodies (expanded) or every body fed to a shell. */
+  let code = withoutBodies(text, lexed.bodies);
+  for (const body of lexed.bodies) {
+    const data = text.slice(body.start, body.end);
+    if (ctx.feedsShell) {
+      // `sh <<EOF`, `cat <<EOF | bash`, `ssh host bash <<EOF`: the body is a shell script. Read it like `sh -c` (never rewritten in place).
+      classifyNested(data, ctx, 'posix');
+      code += `\n${data}`;
+    } else if (!body.quoted) {
+      // Data, but the shell runs its $(…) and backticks before the command reads it.
+      const subs = bodySubstitutions(data);
+      for (const inner of subs.inner) classifyNested(inner, ctx);
+      if (!subs.closed) {
+        complete = false;
+        code += `\n${data}`;
+      }
+    }
+  }
+  if (!complete && mentionsNode(code) && !ctx.steps.some((s) => s.kind === 'runs-code')) {
     // An unterminated quote or substitution: the shell would not run it as read, so treat any mention as running code.
     push(ctx, { kind: 'runs-code', manager: 'node', dir: ctx.cwd, text: text.trim() });
   }
 }
 
 function classifyNested(text: string, ctx: Context, flavor: Flavor = ctx.flavor): void {
-  const inner: Context = { ...ctx, flavor, topLevel: false, depth: ctx.depth + 1, stack: [...ctx.stack] };
+  const inner: Context = { ...ctx, flavor, topLevel: false, depth: ctx.depth + 1, stack: [...ctx.stack], feedsShell: false };
   classifyText(text, inner);
 }
 
@@ -658,8 +865,15 @@ function classifySegment(segment: Segment, ctx: Context): void {
     // sh -c '…' / bash -lc '…': the string is a command line.
     const at = words.findIndex((w, i) => i > 0 && /^-[a-z]*c[a-z]*$/i.test(w.text) && !w.text.startsWith('--'));
     const script = at > 0 ? words[at + 1] : undefined;
-    if (script !== undefined) classifyNested(script.text, ctx, 'posix');
-    else if (mentionsNode(raw)) push(ctx, { kind: 'runs-code', manager: 'node', dir: ctx.cwd, text: raw });
+    if (script !== undefined) {
+      classifyNested(script.text, ctx, 'posix');
+      // `sh -c "$(cat <<'EOF' … EOF)"`: the script is not known; any mention of npm or node in it may run.
+      if (script.dynamic && mentionsNode(raw)) push(ctx, { kind: 'runs-code', manager: 'node', dir: ctx.cwd, text: raw });
+      return;
+    }
+    // No -c: the shell reads its script from a file or from stdin, which a heredoc or a pipe may feed.
+    ctx.feedsShell = true;
+    if (mentionsNode(raw)) push(ctx, { kind: 'runs-code', manager: 'node', dir: ctx.cwd, text: raw });
     return;
   }
   if (POWERSHELLS.has(name) || name === 'cmd') {
@@ -670,6 +884,8 @@ function classifySegment(segment: Segment, ctx: Context): void {
   }
   if (name === 'eval' || name === 'invoke-expression' || name === 'iex') {
     classifyNested(texts.slice(1).join(' '), ctx);
+    // `eval "$(…)"`: the text it runs is not known; any mention of npm or node in it may run.
+    if (words.slice(1).some((w) => w.dynamic) && mentionsNode(raw)) push(ctx, { kind: 'runs-code', manager: 'node', dir: ctx.cwd, text: raw });
     return;
   }
   if (name === 'find') {
@@ -683,6 +899,8 @@ function classifySegment(segment: Segment, ctx: Context): void {
     return;
   }
   if (HARMLESS.has(name)) return;
+  // `ssh host bash`, `docker exec -i app sh`: a shell somewhere in the arguments may read a heredoc as its script.
+  if (texts.slice(1).some((w) => SHELLS.has(commandName(w)))) ctx.feedsShell = true;
   // Anything else that names npm, npx, node or another manager (`nvm exec 20 npm test`, `docker run … npm test`): assume it runs project code.
   if (texts.slice(1).some((w) => (MANAGERS as readonly string[]).includes(commandName(w)) || w.includes('node_modules/.bin') || w.includes('node_modules\\.bin'))) {
     push(ctx, { kind: 'runs-code', manager: 'node', dir: ctx.cwd, text: raw });
@@ -707,7 +925,7 @@ export interface CommandReading {
 /** classifyCommand, plus the directories the command works in (what `autopsy guard --event post` watches). Never throws. */
 export function readCommand(command: string, cwd: string, home: string = homedir(), flavor: Flavor = 'posix'): CommandReading {
   const start = path.resolve(cwd);
-  const ctx: Context = { cwd: start, flavor, home, topLevel: true, depth: 0, steps: [], stack: [], dirs: new Set([start]) };
+  const ctx: Context = { cwd: start, flavor, home, topLevel: true, depth: 0, steps: [], stack: [], dirs: new Set([start]), feedsShell: false };
   try {
     classifyText(command, ctx);
   } catch {
@@ -715,6 +933,76 @@ export function readCommand(command: string, cwd: string, home: string = homedir
     if (mentionsNode(command)) return { steps: [{ kind: 'runs-code', manager: 'node', dir: start, text: command.trim() }], dirs: [...ctx.dirs] };
   }
   return { steps: ctx.steps, dirs: [...ctx.dirs] };
+}
+
+/** Commands that only read (or write plain output), with any arguments: they never start a program. */
+const READ_ONLY: ReadonlySet<string> = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'pwd', 'echo', 'printf', 'true', 'which', 'type', 'stat', 'file', 'du', 'df', 'date', 'tree', 'cd', 'pushd', 'popd']);
+const GIT_READ_ONLY: ReadonlySet<string> = new Set(['status', 'diff', 'log', 'show', 'branch', 'rev-parse', 'ls-files']);
+/** git options before the subcommand that change nothing it runs (`-c` and `--exec-path` can name programs). */
+const GIT_SAFE_GLOBAL = /^(?:--no-pager|-P|--no-optional-locks|--git-dir=.*|--work-tree=.*|--bare)$/;
+
+function segmentReadsOnly(words: readonly Word[]): boolean {
+  const first = words[0];
+  if (first === undefined) return true;
+  // An assignment (`GIT_EXTERNAL_DIFF=… git diff`, `LD_PRELOAD=…`) or an unknown command word can start anything.
+  if (first.dynamic || first.text.includes('=')) return false;
+  const name = first.text;
+  const args = words.slice(1).map((w) => w.text);
+  if (READ_ONLY.has(name)) return true;
+  if (name === 'rg') return !args.some((a) => a === '--pre' || a.startsWith('--pre='));
+  if (name === 'find') return !args.some((a) => /^-(?:exec|execdir|ok|okdir|delete)$/.test(a));
+  if (name === 'command') return args.length > 0 && args[0] !== undefined && /^-[vV]$/.test(args[0]);
+  if (name === 'env') return args.every((a) => a === '-0' || a === '--null');
+  if (name === 'sed') {
+    // Only the printing form agents use to read files: `sed -n 10,40p f`. Other scripts can write (`w`) or run (`e`) things.
+    if (!args.includes('-n') || args.some((a) => a.startsWith('-i') || a.startsWith('--in-place'))) return false;
+    const scripts = args.filter((a, i) => !a.startsWith('-') && (i === 0 || args[i - 1] !== '-e'));
+    const script = args.includes('-e') ? args[args.indexOf('-e') + 1] : scripts[0];
+    return script !== undefined && /^(?:\d+|\$)(?:,(?:\d+|\$))?p$/.test(script);
+  }
+  if (name === 'git') {
+    let i = 0;
+    for (; i < args.length; i++) {
+      const a = args[i] as string;
+      if (a === '-C') i++;
+      else if (!a.startsWith('-')) break;
+      else if (!GIT_SAFE_GLOBAL.test(a)) return false;
+    }
+    const sub = args[i];
+    if (sub === undefined || !GIT_READ_ONLY.has(sub)) return false;
+    // External diff drivers, textconv filters and an editor are programs the repository's config names.
+    return !args.slice(i + 1).some((a) => a === '--ext-diff' || a === '--textconv' || a === '--edit-description');
+  }
+  return false;
+}
+
+function textReadsOnly(text: string, depth: number): boolean {
+  if (depth > MAX_DEPTH) return false;
+  const lexed = lex(text, 'posix');
+  if (!lexed.complete) return false;
+  if (!lexed.segments.every((s) => segmentReadsOnly(s.words))) return false;
+  if (!lexed.nested.every((inner) => textReadsOnly(inner, depth + 1))) return false;
+  for (const body of lexed.bodies) {
+    if (body.quoted) continue;
+    const subs = bodySubstitutions(text.slice(body.start, body.end));
+    if (!subs.closed || !subs.inner.every((inner) => textReadsOnly(inner, depth + 1))) return false;
+  }
+  return true;
+}
+
+/**
+ * The (POSIX) command only reads: every command in it, and in its
+ * substitutions, is on a short allow-list (ls, cat, grep, find without -exec,
+ * git status/diff/log/…, sed -n Np, …), so it cannot start node by any route
+ * and needs no shim prefix. Redirections that write files are fine; heredoc
+ * bodies are data. Anything else, or anything it cannot read, is false. Never throws.
+ */
+export function readsOnly(command: string): boolean {
+  try {
+    return textReadsOnly(command, 0);
+  } catch {
+    return false;
+  }
 }
 
 export type CommandKind = 'runs-code' | 'installs' | 'other';

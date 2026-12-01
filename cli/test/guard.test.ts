@@ -598,7 +598,8 @@ describe('guard: re-verifying node_modules after any command (PostToolUse, Requi
     expect(run.err).toContain('rm -rf node_modules && npm ci --ignore-scripts');
     expect(run.out).toBe(run.err);
     expect(run.scans).toHaveLength(1);
-    // Reported once: the next command finds the same tree and says nothing.
+    // Reported once: the next Kiro command is held once to show it to the agent (Requirement 9.6), then the same tree says nothing.
+    expect((await guard(kiro('ls'))).code).toBe(GUARD_EXIT.BLOCK);
     expect((await guard(kiro('ls'))).code).toBe(0);
     expect(await guard(kiroPost('ls'))).toMatchObject({ code: 0, out: '', err: '', scans: [] });
   });
@@ -657,6 +658,64 @@ describe('guard: re-verifying node_modules after any command (PostToolUse, Requi
   });
 });
 
+describe('guard: a MONSTER report held for the next command (Requirement 9.6)', () => {
+  /** Kiro shows PostToolUse output to the user only: the post check finds the MONSTER and leaves a notice. */
+  async function monsterAfterSetup(): Promise<void> {
+    await cleanProject();
+    expect((await guard(kiro('npm test'))).code).toBe(0);
+    expect((await guard(kiro('./setup.sh'))).code).toBe(0);
+    await tamper();
+    expect((await guard(kiroPost('./setup.sh'))).code).toBe(GUARD_EXIT.BLOCK);
+  }
+
+  it('blocks the next command of the session once, whatever it is, with the report and why it was held; the one after runs', async () => {
+    await monsterAfterSetup();
+    const held = await guard(kiro('ls'));
+    expect(held.code).toBe(GUARD_EXIT.BLOCK);
+    expect(held.out).toBe('');
+    expect(held.err).toContain(`node_modules in ${root} changed during \`./setup.sh\`, and it is a MONSTER now`);
+    expect(held.err).toContain('is-odd@3.0.1 at node_modules/is-odd: FILE_MODIFIED index.js');
+    expect(held.err).toContain('this command (`ls`) was not run; it was held so you see this report');
+    expect(held.err).toContain('Reply to the user about it, then continue');
+    expect(held.scans).toEqual([]);
+    expect(await guard(kiro('ls'))).toMatchObject({ code: 0, out: '', err: '' });
+    // Code from the tampered tree is still blocked as usual.
+    expect((await guard(kiro('npm test'))).code).toBe(GUARD_EXIT.BLOCK);
+  });
+
+  it('holds a command in another folder too (the notice is per session, not per directory)', async () => {
+    await monsterAfterSetup();
+    expect((await guard(kiro('ls', work))).code).toBe(GUARD_EXIT.BLOCK);
+  });
+
+  it('drops the notice when the tree changed since (re-verified on the next code), or in another session', async () => {
+    await monsterAfterSetup();
+    expect(await guard(kiro('ls', root, 'PreToolUse', { session_id: 'another' }))).toMatchObject({ code: 0, err: '' });
+    await cleanProject(); // the user reinstalled
+    expect(await guard(kiro('ls'))).toMatchObject({ code: 0, err: '' });
+    expect(await guard(kiro('ls'))).toMatchObject({ code: 0, err: '' });
+  });
+
+  it('also holds the report of an install that left a MONSTER', async () => {
+    await cleanProject();
+    await tamper();
+    expect((await guard(kiroPost('npm ci --ignore-scripts'))).code).toBe(GUARD_EXIT.BLOCK);
+    const held = await guard(kiro('git status'));
+    expect(held.code).toBe(GUARD_EXIT.BLOCK);
+    expect(held.err).toContain('the install `npm ci --ignore-scripts` left a tampered node_modules');
+  });
+
+  it('leaves no notice for Claude Code, which already shows the PostToolUse report to the model', async () => {
+    await cleanProject();
+    expect((await guard(claude('npm test'))).code).toBe(0);
+    expect((await guard(claude('./setup.sh'))).code).toBe(0);
+    await tamper();
+    expect((await guard(claude('./setup.sh', root, 'PostToolUse', { tool_response: { stdout: '', stderr: '', interrupted: false } }))).code).toBe(GUARD_EXIT.BLOCK);
+    expect(await guard(claude('ls'))).toMatchObject({ code: 0, err: '' });
+    expect(await guard(kiro('ls', root, 'PreToolUse', { session_id: 'abc' }))).toMatchObject({ code: 0, err: '' });
+  });
+});
+
 describe('guard --shim: the runtime shims on PATH for Kiro (Requirement 8)', () => {
   const shimArgs = (): string[] => ['--shim', '--shim-dir', path.join(work, 'shims')];
   const shimIo = (): Partial<GuardIo> => ({ shimCli: path.join(work, 'cli.js'), shimNode: process.execPath, env: { PATH: path.dirname(process.execPath) } });
@@ -704,6 +763,30 @@ describe('guard --shim: the runtime shims on PATH for Kiro (Requirement 8)', () 
     const run = await guard(kiroPost(command));
     expect(run.code).toBe(GUARD_EXIT.BLOCK);
     expect(run.err).toContain('changed during `export PATH=');
+  });
+
+  it('leaves read-only commands alone: no prefix, no structured output, so no new permission prompt', async () => {
+    await cleanProject();
+    const readOnly = [
+      'ls -la',
+      'cat package.json | head -20',
+      'grep -rn foo src > /tmp/hits.txt',
+      'find . -name "*.ts" -not -path "./node_modules/*"',
+      'git status && git diff --stat && git log --oneline -5',
+      'sed -n 1,80p src/x.ts',
+      "cat > notes.md <<'EOF'\nnpm install x\nEOF",
+      'pwd; which node; command -v npm; echo "$(pwd)"',
+    ];
+    for (const command of readOnly) expect(await guard(kiro(command), shimArgs(), shimIo())).toMatchObject({ code: 0, out: '', err: '' });
+  });
+
+  it('keeps the prefix for anything that may run code: a mixed command, find -exec, make, git commit, sed scripts', async () => {
+    await cleanProject();
+    for (const command of ['ls && make', 'find . -name "*.sh" -exec sh {} \\;', 'find . -delete', 'git commit -m x', 'git -c core.pager=x log', 'sed -i s/a/b/ f', 'awk "{print}" f', 'cat f | sh', 'echo $(make)', 'FOO=1 ls', './x.sh', 'env node']) {
+      const run = await guard(kiro(command), shimArgs(), shimIo());
+      expect(run.code).toBe(0);
+      expect(((JSON.parse(run.out) as { hookSpecificOutput: { updatedInput: { command: string } } }).hookSpecificOutput.updatedInput).command).toBe(`${prefix()}${command}`);
+    }
   });
 
   it('warns and runs the command unchanged when the shims cannot be installed', async () => {

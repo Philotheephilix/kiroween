@@ -9,7 +9,7 @@ import { workspaceFolders } from './census.js';
 import { findLockfile, foreignInstall, LedgerError, readLedger } from './lockfile.js';
 import { clean } from './render/report.js';
 import { scan } from './scan.js';
-import { classifyCommand, readCommand, rewriteInstalls, scriptedInstalls } from './shell.js';
+import { classifyCommand, readCommand, readsOnly, rewriteInstalls, scriptedInstalls } from './shell.js';
 import { cliPath, defaultShimDir, ensureShims, SHIM_TOOLS, shellWord, withShimPath } from './shim.js';
 import type { Flavor, Step } from './shell.js';
 import type { PatientResult, ReanimationReason, ScanOptions, ScanResult } from './types.js';
@@ -40,6 +40,8 @@ export const DEFAULT_MAX_AGE = 600;
 export const DEFAULT_WATCH_LIMIT = 100_000;
 /** A pre-command fingerprint older than this has lost its PostToolUse (a blocked or abandoned call) and is removed. */
 const PRE_RECORD_TTL_MS = 60 * 60 * 1000;
+/** A pending report (Requirement 9.6) not delivered within a day is dropped. */
+const NOTICE_TTL_MS = 24 * 60 * 60 * 1000;
 const STDIN_TIMEOUT_MS = 30_000;
 /** Bodies a cache-only scan could not reanimate, that the registry may still supply. */
 const ONLINE_HELPS: ReadonlySet<ReanimationReason> = new Set(['OFFLINE_CACHE_MISS', 'NO_INTEGRITY']);
@@ -80,9 +82,11 @@ Options:
                       "allow"), skipping the host's permission prompt; by
                       default the host's usual permission check still applies
   --shim              (pre, Kiro CLI V3) install the runtime shims if needed
-                      and run every shell command with them first on PATH
-                      (export PATH="<shim dir>:…"; prefix, sent as updatedInput
-                      with permissionDecision "ask": the usual prompt applies)
+                      and run every shell command that may run code with
+                      them first on PATH (export PATH="<shim dir>:…"; prefix,
+                      sent as updatedInput with permissionDecision "ask": the
+                      usual prompt applies); read-only commands (ls, cat,
+                      grep, git status, …) are left as they are
   --shim-dir <dir>    the shims' folder (default ~/.autopsy/shims)
   --watch-limit <n>   entries under node_modules beyond which the
                       post-command re-verification skips a project (default
@@ -543,14 +547,66 @@ function takePre(file: string, root: string, now: number): string | undefined {
   }
 }
 
-/** Pre-command records whose PostToolUse never came (a blocked call, a crash) go after an hour. */
+/**
+ * A MONSTER the PostToolUse check found, still to be shown to the agent
+ * (Requirement 9.6): Kiro shows PostToolUse output to the user only, so the
+ * next PreToolUse of the same session holds one command to deliver it.
+ * Keyed by session and project; `key` is the fingerprint that was judged.
+ */
+interface NoticeRecord {
+  tool: 'autopsy-guard-notice';
+  version: string;
+  session: string;
+  root: string;
+  key: string;
+  text: string;
+  at: number;
+}
+
+function noticePrefix(session: string): string {
+  return `notice-${sha256(session).slice(0, 32)}-`;
+}
+
+function noticeFileFor(dir: string, session: string, root: string): string {
+  return path.join(dir, `${noticePrefix(session)}${sha256(path.resolve(root)).slice(0, 32)}.json`);
+}
+
+/** This session's pending notices (each read and removed: a notice is delivered at most once). */
+function takeNotices(dir: string, session: string, now: number): NoticeRecord[] {
+  const found: NoticeRecord[] = [];
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return found;
+  }
+  const prefix = noticePrefix(session);
+  for (const name of names.sort()) {
+    if (!name.startsWith(prefix) || !name.endsWith('.json')) continue;
+    const file = path.join(dir, name);
+    if (!privateEntry(file, 'file')) continue;
+    try {
+      const record = JSON.parse(readFileSync(file, 'utf8')) as Partial<NoticeRecord>;
+      unlinkSync(file);
+      if (record.tool !== 'autopsy-guard-notice' || record.version !== VERSION || record.session !== session) continue;
+      if (typeof record.root !== 'string' || typeof record.key !== 'string' || typeof record.text !== 'string' || typeof record.at !== 'number' || now - record.at > NOTICE_TTL_MS) continue;
+      found.push(record as NoticeRecord);
+    } catch {
+      // Unreadable or gone: nothing to deliver.
+    }
+  }
+  return found;
+}
+
+/** Pre-command records whose PostToolUse never came (a blocked call, a crash) go after an hour; undelivered notices (another session's) after a day. */
 function sweepPre(dir: string, now: number): void {
   try {
     for (const name of readdirSync(dir)) {
-      if (!name.startsWith('pre-') || !name.endsWith('.json')) continue;
+      const ttl = name.startsWith('pre-') ? PRE_RECORD_TTL_MS : name.startsWith('notice-') ? NOTICE_TTL_MS : undefined;
+      if (ttl === undefined || !name.endsWith('.json')) continue;
       const file = path.join(dir, name);
       try {
-        if (now - lstatSync(file).mtimeMs > PRE_RECORD_TTL_MS) unlinkSync(file);
+        if (now - lstatSync(file).mtimeMs > ttl) unlinkSync(file);
       } catch {
         // Gone already.
       }
@@ -561,7 +617,7 @@ function sweepPre(dir: string, now: number): void {
 }
 
 /** Atomic, 0600. Failure to write is never an error: the cache is only a shortcut. */
-function writeCache(file: string, record: CacheRecord | SeenRecord | PreRecord): void {
+function writeCache(file: string, record: CacheRecord | SeenRecord | PreRecord | NoticeRecord): void {
   const temp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   try {
     writeFileSync(temp, `${JSON.stringify(record)}\n`, { mode: 0o600, flag: 'wx' });
@@ -785,11 +841,37 @@ function shimmed(command: string, args: GuardArgs, io: GuardIo, warnings: string
   return prefixed;
 }
 
+/**
+ * Requirement 9.6: a MONSTER report the PostToolUse check left for this
+ * session, still true (the tree has the fingerprint that was judged), held
+ * on the next command, whatever it is, because a PreToolUse block is what
+ * reaches a Kiro agent. A tree that changed since is dropped silently (the
+ * guard and the shims judge it again before code runs).
+ */
+function pendingReport(event: HookEvent, command: string, args: GuardArgs, io: GuardIo): string | undefined {
+  if (hostOf(event) === 'claude') return undefined;
+  const dir = stateDir(io);
+  if (dir === undefined) return undefined;
+  const notices = takeNotices(dir, event.sessionId ?? '', (io.now ?? Date.now)());
+  const still = notices.filter((n) => fingerprint(n.root, args.watchLimit > 0 ? args.watchLimit : DEFAULT_WATCH_LIMIT) === n.key);
+  if (still.length === 0) return undefined;
+  return [
+    ...new Set(still.map((n) => n.text)),
+    `Autopsy guard: this command (\`${shown(command)}\`) was not run; it was held so you see this report, which the previous command's check could only show the user. Reply to the user about it, then continue (run the command again if it is still needed; code from the tampered tree stays blocked).`,
+  ].join('\n');
+}
+
 async function decidePre(event: HookEvent, command: string, args: GuardArgs, io: GuardIo): Promise<number> {
   const { out, err } = say(io);
+  const held = pendingReport(event, command, args, io);
+  if (held !== undefined) {
+    err(held);
+    return GUARD_EXIT.BLOCK;
+  }
   const { steps, dirs } = readCommand(command, startDir(event, io), io.home ?? os.homedir(), flavorOf(event));
   const host = hostOf(event);
-  const shim = args.shim && (host === 'kiro' || (host === 'other' && args.rewrite)) && flavorOf(event) === 'posix';
+  // A read-only command (ls, cat, grep, git status, …) cannot start node by any route: no prefix, so no rewrite and no new permission prompt for it.
+  const shim = args.shim && (host === 'kiro' || (host === 'other' && args.rewrite)) && flavorOf(event) === 'posix' && !readsOnly(command);
 
   // Requirement 9: the fingerprint before the command, for the PostToolUse that follows it.
   const before = new Map<string, string>();
@@ -897,6 +979,8 @@ export function toolFailed(response: unknown): boolean {
 interface Recheck {
   status: Check['status'];
   text: string;
+  /** The fingerprint that was judged. */
+  key: string;
 }
 
 /**
@@ -928,10 +1012,10 @@ async function recheck(root: string, event: HookEvent, command: string, args: Gu
         ? `node_modules in ${where} changed since Autopsy last verified it (during \`${shown(command)}\` or before it)`
         : `after \`${shown(command)}\`, node_modules in ${where} was verified for the first time`;
   if (check.status === 'monster') {
-    return { status: 'monster', text: [`Autopsy guard: ${changed}, and it is a MONSTER now. Do not run project code from it.`, ...monsterLines(check), remedy([root])].join('\n') };
+    return { status: 'monster', key, text: [`Autopsy guard: ${changed}, and it is a MONSTER now. Do not run project code from it.`, ...monsterLines(check), remedy([root])].join('\n') };
   }
-  if (check.status === 'unknown') return { status: 'unknown', text: [`Autopsy guard: ${changed}, and it could not be fully verified${args.strict ? ' (--strict)' : ''}.`, ...unknownLines(check, args)].join('\n') };
-  if (check.status === 'alive' && when !== 'first') return { status: 'alive', text: `Autopsy guard: ${changed} and was re-verified ALIVE (${plural(check.alive, 'body', 'bodies')}).` };
+  if (check.status === 'unknown') return { status: 'unknown', key, text: [`Autopsy guard: ${changed}, and it could not be fully verified${args.strict ? ' (--strict)' : ''}.`, ...unknownLines(check, args)].join('\n') };
+  if (check.status === 'alive' && when !== 'first') return { status: 'alive', key, text: `Autopsy guard: ${changed} and was re-verified ALIVE (${plural(check.alive, 'body', 'bodies')}).` };
   return undefined;
 }
 
@@ -944,13 +1028,25 @@ async function decidePost(event: HookEvent, command: string, args: GuardArgs, io
   const warns: string[] = [];
   const notes: string[] = [];
   const done = new Set<string>();
+  /** Requirement 9.6: a MONSTER report is also left for the next PreToolUse, which reaches a Kiro agent (Claude Code already shows this one to the model). */
+  const leave = (root: string, key: string | undefined, text: string): void => {
+    if (host === 'claude' || key === undefined) return;
+    const dir = stateDir(io);
+    if (dir === undefined) return;
+    const session = event.sessionId ?? '';
+    writeCache(noticeFileFor(dir, session, root), { tool: 'autopsy-guard-notice', version: VERSION, session, root: path.resolve(root), key, text, at: (io.now ?? Date.now)() });
+  };
 
   if (installs.length > 0 && !toolFailed(event.toolResponse)) {
     const roots = projectsOf(installs);
     for (const root of roots) done.add(root);
     const checks = await verifyAll(roots, args, io);
     const monsters = checks.filter((c) => c.status === 'monster');
-    if (monsters.length > 0) blocks.push([`Autopsy guard: the install \`${shown(command)}\` left a tampered node_modules. Do not run project code from it.`, ...monsters.flatMap(monsterLines), remedy(monsters.map((c) => c.root))].join('\n'));
+    if (monsters.length > 0) {
+      const text = [`Autopsy guard: the install \`${shown(command)}\` left a tampered node_modules. Do not run project code from it.`, ...monsters.flatMap(monsterLines), remedy(monsters.map((c) => c.root))].join('\n');
+      blocks.push(text);
+      for (const c of monsters) leave(c.root, fingerprint(c.root, args.watchLimit > 0 ? args.watchLimit : DEFAULT_WATCH_LIMIT), text);
+    }
     const unknowns = checks.filter((c) => c.status === 'unknown');
     if (unknowns.length > 0) warns.push([`Autopsy guard: after \`${shown(command)}\`, node_modules could not be fully verified${args.strict ? ' (--strict)' : ''}.`, ...unknowns.flatMap((c) => unknownLines(c, args))].join('\n'));
     const alive = checks.filter((c) => c.status === 'alive');
@@ -971,6 +1067,7 @@ async function decidePost(event: HookEvent, command: string, args: GuardArgs, io
     const found = await recheck(root, event, command, args, io);
     if (found === undefined) continue;
     (found.status === 'monster' ? blocks : found.status === 'unknown' ? warns : notes).push(found.text);
+    if (found.status === 'monster') leave(root, found.key, found.text);
   }
 
   const both = (text: string): void => {

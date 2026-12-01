@@ -114,6 +114,58 @@ describe('agent-guard properties', () => {
     );
   });
 
+  // Property 8: heredoc bodies are data: the rewrite and the shim prefix never change a byte of one, and a quoted body is never read.
+  it('Property 8: rewriteInstalls and withShimPath never change a byte inside a heredoc body', () => {
+    const install = fc.constantFrom('npm install', 'npm i -D x', 'npm ci', 'FOO=1 npm add y', 'npm audit fix', 'ls', 'git status', 'npm test');
+    const bodyLine = fc.oneof(
+      fc.constantFrom('npm install x', 'npm ci', 'node x.js', 'npm test', 'cd /elsewhere', "it's", ')', '(', '"', '$HOME', ' EOF', 'EOF2', '\tnpm i', '#', '<<X', '&& npm ci'),
+      shellText.map((t) => t.replace(/\n/g, ' ')),
+    );
+    const heredoc = fc.record({
+      op: fc.constantFrom('<<', '<<-', '<< '),
+      quote: fc.constantFrom(['', ''], ["'", "'"], ['"', '"'], ['\\', '']),
+      word: fc.constantFrom('EOF', 'PY', 'END_OF_FILE'),
+      writer: fc.constantFrom('cat > /tmp/x.sh', 'tee out.txt', 'python3 -', 'cat'),
+      lines: fc.array(bodyLine, { maxLength: 6 }),
+      after: fc.constantFrom('', ' && npm ci', ' && npm test', ' | grep x'),
+    });
+    const part = fc.oneof(install.map((c) => ({ text: c, body: undefined as undefined | { at: number; text: string; quoted: boolean } })), heredoc);
+    fc.assert(
+      fc.property(fc.array(part, { minLength: 1, maxLength: 5 }), fc.boolean(), (parts, emptyBodies) => {
+        let text = '';
+        const bodies: { at: number; text: string; quoted: boolean }[] = [];
+        for (const p of parts) {
+          if ('text' in p) {
+            text += `${p.text}\n`;
+            continue;
+          }
+          const lines = p.lines.filter((l) => l.replace(p.op === '<<-' ? /^\t+/ : /^$/, '') !== p.word);
+          const body = emptyBodies ? '' : lines.map((l) => `${l}\n`).join('');
+          text += `${p.writer} ${p.op}${p.quote[0]}${p.word}${p.quote[1]}${p.after}\n`;
+          bodies.push({ at: text.length, text: body, quoted: p.quote[0] !== '' });
+          text += `${body}${p.word}\n`;
+        }
+        const steps = classifyCommand(text, CWD, HOME);
+        const rewritten = rewriteInstalls(text, steps);
+        for (const s of steps) if (s.insertAt !== undefined) expect(bodies.some((b) => s.insertAt as number >= b.at && (s.insertAt as number) <= b.at + b.text.length)).toBe(false);
+        if (rewritten !== undefined) {
+          const final = withShimPath(rewritten, '/home/dev/.autopsy/shims') as string;
+          for (const b of bodies) {
+            const shift = steps.filter((s) => s.insertAt !== undefined && s.insertAt < b.at && !s.ignoresScripts && s.kind === 'installs' && s.manager === 'npm').length * ' --ignore-scripts'.length;
+            expect(rewritten.slice(b.at + shift, b.at + shift + b.text.length)).toBe(b.text);
+            expect(final.endsWith(rewritten)).toBe(true);
+          }
+        }
+        // A quoted body is never read: the same command with every quoted body emptied has the same steps.
+        let blank = text;
+        for (const b of [...bodies].reverse()) if (b.quoted) blank = blank.slice(0, b.at) + blank.slice(b.at + b.text.length);
+        const strip = (all: ReturnType<typeof classifyCommand>) => all.map((s) => [s.kind, s.manager, s.dir, s.ignoresScripts]);
+        if (bodies.every((b) => b.quoted)) expect(strip(classifyCommand(blank, CWD, HOME))).toEqual(strip(steps));
+      }),
+      { numRuns: 1000 },
+    );
+  });
+
   // Property 6: the PATH prefix is idempotent and invisible to the command reader.
   it('Property 6: withShimPath is idempotent and leaves the steps of any command as they were', () => {
     const plainDir = fc.stringMatching(/^\/[a-zA-Z0-9_.~ -]{1,30}$/);
