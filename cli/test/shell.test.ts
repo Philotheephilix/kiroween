@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { classifyCommand, commandKind, mentionsNode, rewriteInstalls } from '../src/shell.js';
+import { classifyCommand, commandKind, mentionsNode, readCommand, rewriteInstalls } from '../src/shell.js';
 import type { CommandKind } from '../src/shell.js';
 
 /** .kiro/specs/agent-guard, Requirement 2: which command lines run project code, which install, which do neither. */
@@ -240,5 +240,24 @@ describe('mentionsNode', () => {
     expect(mentionsNode('ls node_modules')).toBe(true);
     expect(mentionsNode('nodemon-ish')).toBe(false);
     expect(mentionsNode('git commit')).toBe(false);
+  });
+});
+
+describe('readCommand: the directories a command works in (Requirement 9)', () => {
+  it('lists the start, every cd / pushd / env -C target and every --prefix, --cwd and -C directory, once each', () => {
+    expect(readCommand('ls', CWD, HOME).dirs).toEqual([CWD]);
+    expect(readCommand('cd ../lib && ./setup.sh; cd ~ ; make', CWD, HOME).dirs).toEqual([CWD, path.resolve('/work/lib'), HOME]);
+    expect(readCommand('npm --prefix ../api run x; yarn --cwd ../web build; pnpm -C ../ui i', CWD, HOME).dirs).toEqual([CWD, path.resolve('/work/api'), path.resolve('/work/web'), path.resolve('/work/ui')]);
+    expect(readCommand('env -C /srv/x ./go', CWD, HOME).dirs).toEqual([CWD, path.resolve('/srv/x')]);
+    expect(readCommand('pushd /a && popd', CWD, HOME).dirs).toEqual([CWD, path.resolve('/a')]);
+    expect(readCommand('sh -c "cd /b && ./x"', CWD, HOME).dirs).toEqual([CWD, path.resolve('/b')]);
+  });
+
+  it('reads an assignment whose value is an expansion as an assignment, not as the command (the shim PATH prefix)', () => {
+    expect(kind('PATH="/s:${PATH#/s:}" ls')).toBe('other');
+    expect(kind('export PATH="/s:${PATH#/s:}"; npm test')).toBe('runs-code');
+    expect(kind('FOO=$BAR npm test')).toBe('runs-code');
+    expect(kind('X=$(npm test) ls')).toBe('runs-code');
+    expect(kind('PATH=$HOME/node/bin:$PATH make')).toBe('other');
   });
 });

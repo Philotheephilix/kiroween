@@ -1,10 +1,12 @@
+import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { GUARD_EXIT, runGuard } from '../../src/guard.js';
+import { GUARD_EXIT, runGuard, runShimCheck } from '../../src/guard.js';
 import { classifyCommand, commandKind, mentionsNode, rewriteInstalls, RUNNERS } from '../../src/shell.js';
+import { SHIM_TOOLS, shimPathLine, shimScript, withShimPath } from '../../src/shim.js';
 
 /**
  * Feature: agent-guard. Properties of the command reader (src/shell.ts) and
@@ -93,6 +95,58 @@ describe('agent-guard properties', () => {
         });
         expect([GUARD_EXIT.ALLOW, GUARD_EXIT.WARN, GUARD_EXIT.BLOCK]).toContain(code);
         if (code !== GUARD_EXIT.ALLOW) expect(code).toBe(closed ? GUARD_EXIT.BLOCK : GUARD_EXIT.WARN);
+      }),
+      { numRuns: 300 },
+    );
+  });
+
+  // Property 5: whatever bytes a baked path holds, the shim gives the shell back exactly that path.
+  it('Property 5: every value baked into a shim reads back byte for byte in sh', () => {
+    const pathText = fc.string({ minLength: 1, maxLength: 40 }).filter((t) => !/[\0\n\r:]/.test(t)).map((t) => `/${t}`);
+    fc.assert(
+      fc.property(pathText, pathText, pathText, fc.constantFrom(...SHIM_TOOLS), (dir, node, cli, tool) => {
+        const text = shimScript({ tool, dir, node, cli });
+        const assignments = text.split('\n').filter((l) => /^autopsy_(tool|dir|node|cli)=/.test(l)).join('\n');
+        const out = execFileSync('/bin/sh', ['-c', `${assignments}\nprintf '%s\\0' "$autopsy_tool" "$autopsy_dir" "$autopsy_node" "$autopsy_cli"`], { encoding: 'utf8' });
+        expect(out.split('\0').slice(0, 4)).toEqual([tool, dir, node, cli]);
+      }),
+      { numRuns: 60 },
+    );
+  });
+
+  // Property 6: the PATH prefix is idempotent and invisible to the command reader.
+  it('Property 6: withShimPath is idempotent and leaves the steps of any command as they were', () => {
+    const plainDir = fc.stringMatching(/^\/[a-zA-Z0-9_.~ -]{1,30}$/);
+    fc.assert(
+      fc.property(plainDir, shellText, (dir, text) => {
+        const once = withShimPath(text, dir) as string;
+        expect(once).toBeDefined();
+        expect(withShimPath(once, dir)).toBe(once);
+        expect(once.startsWith(`${shimPathLine(dir) as string}; `)).toBe(true);
+        const shift = once.length - text.length;
+        const strip = (steps: ReturnType<typeof classifyCommand>) => steps.map((s) => [s.kind, s.manager, s.dir, s.ignoresScripts, s.insertAt === undefined ? undefined : s.insertAt]);
+        expect(strip(classifyCommand(once, CWD, HOME))).toEqual(strip(classifyCommand(text, CWD, HOME)).map(([k, m, d, i, at]) => [k, m, d, i, at === undefined ? undefined : (at as number) + shift]));
+      }),
+      { numRuns: 1000 },
+    );
+  });
+
+  // Property 7: a shim refuses a tool only on a MONSTER; the check never answers 2 for anything else.
+  it('Property 7: on any arguments, autopsy shim check resolves to 0 or 1 unless a scan found a MONSTER', async () => {
+    const argv = fc.array(fc.oneof(fc.constantFrom('--cwd', '--tool', '--', 'node', 'npm', 'npx', 'test', '-e', 'install', '--prefix', '/', os.tmpdir(), '--offline', '--strict'), fc.string({ maxLength: 8 })), { maxLength: 10 });
+    await fc.assert(
+      fc.asyncProperty(argv, async (args) => {
+        const code = await runShimCheck(args, {
+          stdout: { write: () => true },
+          stderr: { write: () => true },
+          env: {},
+          cwd: os.tmpdir(),
+          stateDir: path.join(os.tmpdir(), 'autopsy-guard-prop-unused'),
+          scan: async () => {
+            throw new Error('a scan that fails is never a MONSTER');
+          },
+        });
+        expect([0, 1]).toContain(code);
       }),
       { numRuns: 300 },
     );

@@ -4,7 +4,8 @@ import { appendFileSync, existsSync, lstatSync, readFileSync, realpathSync, rmSy
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { GUARD_EXIT, runGuard } from './guard.js';
+import { GUARD_EXIT, runGuard, runShimCheck } from './guard.js';
+import { runShim } from './shim.js';
 import { checkCacheDir, checkLauncher, currentLauncher, emptyScanError, GateError, gateResult, levenshtein, locateProject, onlyError } from './gate.js';
 import type { Launcher, ProjectLocation } from './gate.js';
 import { advisoryExaminer, AdvisoryError, advisoryScope, createAdvisoryClient, emptyTally, ledgerPairs, lookedNothingUp, publicRegistryHosts, unnamedPorts } from './consult/advisories.js';
@@ -54,6 +55,8 @@ export interface CliIo {
   fetch?: typeof fetch;
   /** `autopsy guard`'s speed-cache folder (tests). */
   guardStateDir?: string;
+  /** ~ for `autopsy shim` (tests). */
+  home?: string;
 }
 
 
@@ -72,6 +75,7 @@ export function safeJson(value: unknown): string {
 export const USAGE = `Usage: autopsy [scan] [dir] [options]
        autopsy seal [dir] [--out <file>] [options]
        autopsy guard [--event pre|post] [options] < hook-event.json
+       autopsy shim install|uninstall|status|session-start [--dir <dir>]
        autopsy mcp
 
 Reanimates every package in node_modules from its published tarball and
@@ -111,6 +115,9 @@ Commands:
                       that runs project code, verify node_modules and block it
                       on a MONSTER; give npm installs --ignore-scripts and verify
                       them after (\`autopsy guard --help\`)
+  shim                runtime shims: node, npm, npx, … wrappers that verify
+                      node_modules before a script, Makefile or git hook runs
+                      them (\`autopsy shim --help\`)
   mcp                 serve the autopsy as MCP tools over stdio
 
 Exit codes: 0 ALIVE · 1 MONSTER · 2 error · 3 UNKNOWN (under --strict, or
@@ -167,7 +174,7 @@ function usageMessage(error: unknown): string {
   return text.split('\n')[0] ?? text;
 }
 
-const COMMANDS = ['scan', 'seal', 'guard', 'mcp', 'help', 'version'];
+const COMMANDS = ['scan', 'seal', 'guard', 'shim', 'mcp', 'help', 'version'];
 
 /** The command a word was probably meant to be: one edit away, or two for a longer word with the right first letter. */
 function commandTypo(word: string): string | undefined {
@@ -611,6 +618,22 @@ export async function main(argv: readonly string[], io: CliIo = defaultIo()): Pr
       ...(io.guardStateDir !== undefined ? { stateDir: io.guardStateDir } : {}),
     });
   }
+  // The shims' check speaks to a shell script: 0 run, 2 MONSTER, else the check failed (the shim fails open).
+  if (argv[0] === 'shim' && argv[1] === 'check') {
+    return runShimCheck(argv.slice(2), {
+      stdout: io.stdout,
+      stderr: io.stderr,
+      env: io.env,
+      ...(io.cwd !== undefined ? { cwd: io.cwd } : {}),
+      ...(io.scan !== undefined ? { scan: io.scan } : {}),
+      ...(io.launcher !== undefined ? { launcher: io.launcher } : {}),
+      ...(io.guardStateDir !== undefined ? { stateDir: io.guardStateDir } : {}),
+      ...(io.home !== undefined ? { home: io.home } : {}),
+    });
+  }
+  if (argv[0] === 'shim') {
+    return runShim(argv.slice(1), { stdout: io.stdout, stderr: io.stderr, env: io.env, ...(io.cwd !== undefined ? { cwd: io.cwd } : {}), ...(io.home !== undefined ? { home: io.home } : {}) });
+  }
   let args: CliArgs;
   try {
     args = parseCli(argv, io.cwd ?? process.cwd());
@@ -713,9 +736,12 @@ export function guardProcess(proc: GuardedProcess = process, failCode: number = 
 
 /**
  * The exit code for a run that dies before it decides: 2 (error) for the
- * autopsy; for `autopsy guard`, 1 (warn, allow: it fails open) or 2 under --fail-closed.
+ * autopsy; for `autopsy guard`, 1 (warn, allow: it fails open) or 2 under
+ * --fail-closed; 1 for `autopsy shim check` (never 2, which the shim reads as
+ * a MONSTER) and `autopsy shim session-start` (a hook that fails open).
  */
 export function failureCode(argv: readonly string[]): number {
+  if (argv[0] === 'shim') return argv[1] === 'check' || argv[1] === 'session-start' ? GUARD_EXIT.WARN : EXIT.ERROR;
   if (argv[0] !== 'guard') return EXIT.ERROR;
   return argv.includes('--fail-closed') ? GUARD_EXIT.BLOCK : GUARD_EXIT.WARN;
 }

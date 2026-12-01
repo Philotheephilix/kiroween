@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -9,7 +9,8 @@ import { workspaceFolders } from './census.js';
 import { findLockfile, foreignInstall, LedgerError, readLedger } from './lockfile.js';
 import { clean } from './render/report.js';
 import { scan } from './scan.js';
-import { classifyCommand, rewriteInstalls, scriptedInstalls } from './shell.js';
+import { classifyCommand, readCommand, rewriteInstalls, scriptedInstalls } from './shell.js';
+import { cliPath, defaultShimDir, ensureShims, SHIM_TOOLS, shellWord, withShimPath } from './shim.js';
 import type { Flavor, Step } from './shell.js';
 import type { PatientResult, ReanimationReason, ScanOptions, ScanResult } from './types.js';
 import { overallVerdict, summarize } from './verdict.js';
@@ -35,6 +36,10 @@ export const GUARD_EXIT = { ALLOW: 0, WARN: 1, BLOCK: 2 } as const;
 export const MAX_EVENT_BYTES = 1024 * 1024;
 /** Default --max-age: seconds an ALIVE verdict is reused while node_modules looks unchanged. */
 export const DEFAULT_MAX_AGE = 600;
+/** Default --watch-limit: entries under node_modules beyond which the post-command check gives up on a project (it stays silent). */
+export const DEFAULT_WATCH_LIMIT = 100_000;
+/** A pre-command fingerprint older than this has lost its PostToolUse (a blocked or abandoned call) and is removed. */
+const PRE_RECORD_TTL_MS = 60 * 60 * 1000;
 const STDIN_TIMEOUT_MS = 30_000;
 /** Bodies a cache-only scan could not reanimate, that the registry may still supply. */
 const ONLINE_HELPS: ReadonlySet<ReanimationReason> = new Set(['OFFLINE_CACHE_MISS', 'NO_INTEGRITY']);
@@ -53,6 +58,11 @@ as JSON on stdin and decides about the shell command in it.
   the command to rerun), and is verified after it ran (--event post).
   Anything else (ls, git, cat, …) is allowed at once, silently.
 
+  After ANY shell command (--event post), node_modules of the projects it
+  worked in is fingerprinted again: unchanged, nothing is said; changed, it
+  is verified, and a MONSTER is reported (exit 2) naming the command that
+  changed it. The PreToolUse run records the fingerprint before the command.
+
 Options:
   --event pre|post    which hook this is (default: the event's hook_event_name)
   --offline           never use the network; bodies missing from the npm
@@ -69,6 +79,14 @@ Options:
   --allow-rewrite     approve the rewritten install (permissionDecision
                       "allow"), skipping the host's permission prompt; by
                       default the host's usual permission check still applies
+  --shim              (pre, Kiro CLI V3) install the runtime shims if needed
+                      and run every shell command with them first on PATH
+                      (export PATH="<shim dir>:…"; prefix, sent as updatedInput
+                      with permissionDecision "ask": the usual prompt applies)
+  --shim-dir <dir>    the shims' folder (default ~/.autopsy/shims)
+  --watch-limit <n>   entries under node_modules beyond which the
+                      post-command re-verification skips a project (default
+                      ${DEFAULT_WATCH_LIMIT}; 0 turns it off)
   --cache <dir>       npm cache root (default: $npm_config_cache or ~/.npm)
   --registry <url>    registry (default: $npm_config_registry or https://registry.npmjs.org)
   -h, --help          print this help
@@ -92,6 +110,11 @@ export interface GuardArgs {
   failClosed: boolean;
   rewrite: boolean;
   allowRewrite: boolean;
+  /** --shim: put the runtime shims first on PATH by rewriting the command (Kiro). */
+  shim: boolean;
+  shimDir?: string;
+  /** --watch-limit: 0 turns the post-command re-verification off. */
+  watchLimit: number;
   cache?: string;
   registry?: string;
   help: boolean;
@@ -116,6 +139,9 @@ export function parseGuardArgs(argv: readonly string[]): GuardArgs {
         'fail-closed': { type: 'boolean' },
         rewrite: { type: 'boolean' },
         'allow-rewrite': { type: 'boolean' },
+        shim: { type: 'boolean' },
+        'shim-dir': { type: 'string' },
+        'watch-limit': { type: 'string' },
         cache: { type: 'string' },
         registry: { type: 'string' },
         help: { type: 'boolean', short: 'h' },
@@ -132,8 +158,18 @@ export function parseGuardArgs(argv: readonly string[]): GuardArgs {
     failClosed: v['fail-closed'] === true,
     rewrite: v.rewrite === true,
     allowRewrite: v['allow-rewrite'] === true,
+    shim: v.shim === true,
+    watchLimit: DEFAULT_WATCH_LIMIT,
     help: v.help === true,
   };
+  if (v['shim-dir'] !== undefined) {
+    if (v['shim-dir'] === '') throw new GuardUsageError('--shim-dir needs a directory');
+    args.shimDir = v['shim-dir'];
+  }
+  if (v['watch-limit'] !== undefined) {
+    if (!/^\d{1,9}$/.test(v['watch-limit'])) throw new GuardUsageError(`--watch-limit must be a whole number of entries, got "${v['watch-limit']}"`);
+    args.watchLimit = Number(v['watch-limit']);
+  }
   if (v.event !== undefined) {
     if (v.event !== 'pre' && v.event !== 'post') throw new GuardUsageError(`--event must be pre or post, got "${v.event}"`);
     args.event = v.event;
@@ -170,6 +206,10 @@ export interface GuardIo {
   now?: () => number;
   /** ~ in commands (default os.homedir()). */
   home?: string;
+  /** The CLI the shims run (default this package's dist/cli.js). */
+  shimCli?: string;
+  /** The node the shims run their check with (default process.execPath). */
+  shimNode?: string;
 }
 
 // ───────────────────────────── the event ─────────────────────────────
@@ -177,6 +217,9 @@ export interface GuardIo {
 export interface HookEvent {
   hookEventName?: string;
   cwd?: string;
+  sessionId?: string;
+  /** Claude Code's tool_use_id (pairs a PostToolUse with its PreToolUse). */
+  toolUseId?: string;
   toolName?: string;
   toolInput?: Record<string, unknown>;
   toolResponse?: unknown;
@@ -238,6 +281,8 @@ export function parseEvent(text: string): HookEvent {
   const event: HookEvent = {};
   if (typeof json['hook_event_name'] === 'string') event.hookEventName = json['hook_event_name'];
   if (typeof json['cwd'] === 'string' && json['cwd'] !== '') event.cwd = json['cwd'];
+  if (typeof json['session_id'] === 'string') event.sessionId = json['session_id'];
+  if (typeof json['tool_use_id'] === 'string') event.toolUseId = json['tool_use_id'];
   if (typeof json['tool_name'] === 'string') event.toolName = json['tool_name'];
   if (isRecord(json['tool_input'])) event.toolInput = json['tool_input'];
   if ('tool_response' in json) event.toolResponse = json['tool_response'];
@@ -303,40 +348,45 @@ function skippedDotEntry(rel: string): boolean {
  * cannot set back, so an edit made in place changes the key too; a process
  * that can change the clock or the file system under it can forge it, which
  * is why this is a speed shortcut, not a security boundary (--max-age bounds
- * it). Undefined when it cannot be taken. Costs one lstat per entry: about
- * 0.15 s for 30,000 entries.
+ * it). Undefined when it cannot be taken, or when it would list more than
+ * maxEntries entries. Costs one lstat per entry: about 0.1 s for 30,000.
  */
-export function fingerprint(root: string): string | undefined {
+export function fingerprint(root: string, maxEntries = Number.POSITIVE_INFINITY): string | undefined {
   try {
     const lockfile = findLockfile(root);
     if (lockfile === undefined) return undefined;
+    const base = path.resolve(root);
     const h = createHash('sha256');
-    h.update(`autopsy-guard ${VERSION}\n${path.resolve(root)}\n`);
-    h.update(`${createHash('sha512').update(readFileSync(lockfile)).digest('hex')}\n`);
-    const line = (rel: string): boolean => {
-      try {
-        const st = lstatSync(path.join(root, rel));
-        // A folder is described by its children (listed below), so its own times, which any new
-        // entry moves (a tool cache in node_modules/.cache), are left out.
-        if (st.isDirectory()) h.update(`${rel}\0${st.mode}\0${st.ino}\0dir\n`);
-        else h.update(`${rel}\0${st.mode}\0${st.size}\0${st.mtimeMs}\0${st.ctimeMs}\0${st.ino}\n`);
-        return st.isDirectory();
-      } catch {
-        h.update(`${rel}\0-\n`);
-        return false;
+    h.update(`autopsy-guard ${VERSION}\n${base}\n${createHash('sha512').update(readFileSync(lockfile)).digest('hex')}\n`);
+    // The numbers go in as raw doubles and the paths once at the end: printing a float per entry costs more than its lstat.
+    const nums = new Float64Array(8192);
+    let k = 0;
+    const put = (...values: number[]): void => {
+      if (k + values.length > nums.length) {
+        h.update(new Uint8Array(nums.buffer, 0, k * 8));
+        k = 0;
       }
+      for (const v of values) nums[k++] = v;
     };
+    const paths: string[] = [];
+    let entries = 0;
     const walk = (rel: string): void => {
-      if (!line(rel)) return;
+      if (++entries > maxEntries) throw new TooLarge();
+      paths.push(rel);
+      const abs = `${base}/${rel}`;
+      const st = lstatSync(abs, { throwIfNoEntry: false });
+      if (st === undefined) return put(-1);
+      // A folder is described by its children (listed below), so its own times, which any new
+      // entry moves (a tool cache in node_modules/.cache), are left out.
+      if (!st.isDirectory()) return put(0, st.mode, st.size, st.mtimeMs, st.ctimeMs, st.ino);
       let names: string[];
       try {
-        names = readdirSync(path.join(root, rel)).sort();
+        names = readdirSync(abs).sort();
       } catch {
-        h.update(`${rel}\0unreadable\n`);
-        return;
+        return put(-2, st.mode, st.ino);
       }
-      const kept = names.filter((name) => !(rel === 'node_modules' && skippedDotEntry(`${rel}/${name}`)));
-      h.update(`${rel}\0${kept.length}\n`);
+      const kept = rel === 'node_modules' ? names.filter((name) => !skippedDotEntry(`${rel}/${name}`)) : names;
+      put(1, st.mode, st.ino, kept.length);
       for (const name of kept) walk(`${rel}/${name}`);
     };
     walk('node_modules');
@@ -348,11 +398,16 @@ export function fingerprint(root: string): string | undefined {
       // The scan will say what is wrong with the lockfile.
     }
     for (const folder of workspaces) walk(`${folder}/node_modules`);
+    h.update(new Uint8Array(nums.buffer, 0, k * 8));
+    h.update(paths.join('\0'));
     return h.digest('hex');
   } catch {
     return undefined;
   }
 }
+
+/** The fingerprint walk passed its --watch-limit. */
+class TooLarge extends Error {}
 
 function userTag(): string {
   try {
@@ -415,8 +470,98 @@ function readCache(file: string, root: string, key: string, now: number, maxAgeM
   }
 }
 
+/** The key of the last ALIVE verdict for this project, however old (the post-command check's baseline). */
+function aliveKey(file: string, root: string): string | undefined {
+  if (!privateEntry(file, 'file')) return undefined;
+  try {
+    const record = JSON.parse(readFileSync(file, 'utf8')) as Partial<CacheRecord>;
+    if (record.tool !== 'autopsy-guard' || record.version !== VERSION || record.verdict !== 'ALIVE' || record.root !== path.resolve(root)) return undefined;
+    return typeof record.key === 'string' ? record.key : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The last fingerprint any scan judged, whatever its verdict: the post-command
+ * check reports a change once, not after every later command. Never a reason
+ * to skip a check before code runs (only an ALIVE CacheRecord is).
+ */
+interface SeenRecord {
+  tool: 'autopsy-guard-seen';
+  version: string;
+  root: string;
+  key: string;
+  status: Check['status'];
+  at: number;
+}
+
+function seenFileFor(dir: string, root: string): string {
+  return path.join(dir, `seen-${sha256(path.resolve(root))}.json`);
+}
+
+function readSeen(file: string, root: string): string | undefined {
+  if (!privateEntry(file, 'file')) return undefined;
+  try {
+    const record = JSON.parse(readFileSync(file, 'utf8')) as Partial<SeenRecord>;
+    if (record.tool !== 'autopsy-guard-seen' || record.version !== VERSION || record.root !== path.resolve(root)) return undefined;
+    return typeof record.key === 'string' ? record.key : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The fingerprint before a command, recorded by PreToolUse for its
+ * PostToolUse: keyed by the session, the tool_use_id (Claude Code), the
+ * command and the project, so a pre and a post that do not pair up simply
+ * find nothing.
+ */
+interface PreRecord {
+  tool: 'autopsy-guard-pre';
+  version: string;
+  root: string;
+  key: string;
+  at: number;
+}
+
+function preFileFor(dir: string, event: HookEvent, command: string, root: string): string {
+  return path.join(dir, `pre-${sha256(`${event.sessionId ?? ''}\0${event.toolUseId ?? ''}\0${command}\0${path.resolve(root)}`)}.json`);
+}
+
+/** Reads and removes the pre-command record; undefined when there is none (or it is not ours, stale, foreign). */
+function takePre(file: string, root: string, now: number): string | undefined {
+  if (!privateEntry(file, 'file')) return undefined;
+  try {
+    const record = JSON.parse(readFileSync(file, 'utf8')) as Partial<PreRecord>;
+    unlinkSync(file);
+    if (record.tool !== 'autopsy-guard-pre' || record.version !== VERSION || record.root !== path.resolve(root)) return undefined;
+    if (typeof record.at !== 'number' || now - record.at > PRE_RECORD_TTL_MS || typeof record.key !== 'string') return undefined;
+    return record.key;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Pre-command records whose PostToolUse never came (a blocked call, a crash) go after an hour. */
+function sweepPre(dir: string, now: number): void {
+  try {
+    for (const name of readdirSync(dir)) {
+      if (!name.startsWith('pre-') || !name.endsWith('.json')) continue;
+      const file = path.join(dir, name);
+      try {
+        if (now - lstatSync(file).mtimeMs > PRE_RECORD_TTL_MS) unlinkSync(file);
+      } catch {
+        // Gone already.
+      }
+    }
+  } catch {
+    // Nothing to sweep.
+  }
+}
+
 /** Atomic, 0600. Failure to write is never an error: the cache is only a shortcut. */
-function writeCache(file: string, record: CacheRecord): void {
+function writeCache(file: string, record: CacheRecord | SeenRecord | PreRecord): void {
   const temp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   try {
     writeFileSync(temp, `${JSON.stringify(record)}\n`, { mode: 0o600, flag: 'wx' });
@@ -459,9 +604,14 @@ function projectOf(dir: string): string | undefined {
 
 /** Projects worth verifying: an npm lockfile and an npm-laid-out node_modules. Anything else is not Autopsy's to judge. */
 function projectsOf(steps: readonly Step[]): string[] {
+  return rootsOf(steps.map((s) => s.dir));
+}
+
+/** The npm projects (lockfile and npm-laid-out node_modules) that hold these directories. */
+function rootsOf(dirs: readonly string[]): string[] {
   const roots = new Set<string>();
-  for (const step of steps) {
-    const root = projectOf(step.dir);
+  for (const at of dirs) {
+    const root = projectOf(at);
     if (root === undefined || findLockfile(root) === undefined) continue;
     if (!existsSync(path.join(root, 'node_modules')) || foreignInstall(root) !== undefined) continue;
     roots.add(root);
@@ -492,7 +642,7 @@ async function scanProject(root: string, args: GuardArgs, io: GuardIo): Promise<
   };
 }
 
-async function verify(root: string, args: GuardArgs, io: GuardIo): Promise<Check> {
+async function verify(root: string, args: GuardArgs, io: GuardIo, known?: string): Promise<Check> {
   const base = { root, alive: 0, cached: false };
   try {
     checkLauncher(root, io.launcher ?? currentLauncher(io.env));
@@ -503,7 +653,7 @@ async function verify(root: string, args: GuardArgs, io: GuardIo): Promise<Check
   const now = io.now ?? Date.now;
   const dir = stateDir(io);
   const file = dir === undefined ? undefined : cacheFileFor(dir, root);
-  const before = fingerprint(root);
+  const before = known ?? fingerprint(root);
   if (file !== undefined && before !== undefined) {
     const alive = readCache(file, root, before, now(), args.maxAge * 1000);
     if (alive !== undefined) return { ...base, status: 'alive', alive, cached: true };
@@ -515,14 +665,16 @@ async function verify(root: string, args: GuardArgs, io: GuardIo): Promise<Check
     if (error instanceof LedgerError || error instanceof GateError) return { ...base, status: 'unknown', note: error.message };
     throw error;
   }
-  if (result.summary.examined === 0 || emptyScanError(result) !== undefined) return { ...base, status: 'empty', result };
-  if (result.summary.monster > 0) return { ...base, status: 'monster', result };
-  if (result.summary.unknown > 0) return { ...base, status: 'unknown', result };
-  // Cached only when nothing moved while the scan ran.
-  if (file !== undefined && before !== undefined && fingerprint(root) === before) {
-    writeCache(file, { tool: 'autopsy-guard', version: VERSION, root: path.resolve(root), key: before, verdict: 'ALIVE', alive: result.summary.alive, at: now() });
+  const status: Check['status'] = result.summary.examined === 0 || emptyScanError(result) !== undefined ? 'empty' : result.summary.monster > 0 ? 'monster' : result.summary.unknown > 0 ? 'unknown' : 'alive';
+  // Recorded only when nothing moved while the scan ran.
+  const steady = dir !== undefined && before !== undefined && fingerprint(root) === before;
+  if (steady) {
+    writeCache(seenFileFor(dir, root), { tool: 'autopsy-guard-seen', version: VERSION, root: path.resolve(root), key: before, status, at: now() });
+    if (status === 'alive' && file !== undefined) {
+      writeCache(file, { tool: 'autopsy-guard', version: VERSION, root: path.resolve(root), key: before, verdict: 'ALIVE', alive: result.summary.alive, at: now() });
+    }
   }
-  return { ...base, status: 'alive', alive: result.summary.alive, result };
+  return { ...base, status, alive: status === 'alive' ? result.summary.alive : 0, result };
 }
 
 // ───────────────────────────── messages ─────────────────────────────
@@ -619,11 +771,44 @@ function rewriteOutput(host: Host, input: Record<string, unknown>, command: stri
   return JSON.stringify({ hookSpecificOutput: { ...(host === 'other' ? { hookEventName: 'PreToolUse' } : {}), permissionDecision: allow ? 'allow' : 'ask', permissionDecisionReason: reason, updatedInput } });
 }
 
+/** The shim prefix for a Kiro command (--shim), installing the shims first when needed; undefined (with a warning) when it cannot be done. */
+function shimmed(command: string, args: GuardArgs, io: GuardIo, warnings: string[]): string | undefined {
+  const dir = path.resolve(io.cwd ?? process.cwd(), args.shimDir ?? defaultShimDir(io.home ?? os.homedir()));
+  try {
+    ensureShims({ dir, node: io.shimNode ?? process.execPath, cli: io.shimCli ?? cliPath(), pathEnv: io.env['PATH'] ?? '' });
+  } catch (error) {
+    warnings.push(`Autopsy guard: could not install the runtime shims in ${clean(dir)}: ${oneLine((error as Error).message, 300)}; the command runs without them.`);
+    return undefined;
+  }
+  const prefixed = withShimPath(command, dir);
+  if (prefixed === undefined) warnings.push(`Autopsy guard: the shim folder ${clean(dir)} has characters a PATH prefix cannot carry safely; pass --shim-dir with a plain path. The command runs without the shims.`);
+  return prefixed;
+}
+
 async function decidePre(event: HookEvent, command: string, args: GuardArgs, io: GuardIo): Promise<number> {
   const { out, err } = say(io);
-  const steps = classifyCommand(command, startDir(event, io), io.home ?? os.homedir(), flavorOf(event));
-  if (steps.length === 0) return GUARD_EXIT.ALLOW;
+  const { steps, dirs } = readCommand(command, startDir(event, io), io.home ?? os.homedir(), flavorOf(event));
   const host = hostOf(event);
+  const shim = args.shim && (host === 'kiro' || (host === 'other' && args.rewrite)) && flavorOf(event) === 'posix';
+
+  // Requirement 9: the fingerprint before the command, for the PostToolUse that follows it.
+  const before = new Map<string, string>();
+  for (const root of args.watchLimit > 0 ? rootsOf(dirs) : []) {
+    const key = fingerprint(root, args.watchLimit);
+    if (key !== undefined) before.set(root, key);
+  }
+  /** Records the fingerprints under each spelling of the command the PostToolUse may carry. */
+  const allowed = (code: number, ...commands: string[]): number => {
+    const dir = before.size > 0 ? stateDir(io) : undefined;
+    if (dir === undefined) return code;
+    const now = (io.now ?? Date.now)();
+    sweepPre(dir, now);
+    for (const [root, key] of before) {
+      for (const c of new Set([command, ...commands])) writeCache(preFileFor(dir, event, c, root), { tool: 'autopsy-guard-pre', version: VERSION, root: path.resolve(root), key, at: now });
+    }
+    return code;
+  };
+  if (steps.length === 0 && !shim) return allowed(GUARD_EXIT.ALLOW);
 
   // An npm install followed by project code in the same command: the code would run on a tree nobody verified yet.
   const firstInstall = steps.findIndex((s) => s.kind === 'installs' && s.manager === 'npm');
@@ -639,7 +824,9 @@ async function decidePre(event: HookEvent, command: string, args: GuardArgs, io:
     return GUARD_EXIT.BLOCK;
   }
 
-  const checks = await verifyAll(projectsOf(steps.filter((s) => s.kind === 'runs-code')), args, io);
+  const roots = projectsOf(steps.filter((s) => s.kind === 'runs-code'));
+  const checks: Check[] = [];
+  for (const root of roots) checks.push(await verify(root, args, io, before.get(root)));
   const monsters = checks.filter((c) => c.status === 'monster');
   if (monsters.length > 0) {
     err([`Autopsy guard: BLOCKED \`${shown(command)}\`: it would run code from a tampered node_modules.`, ...monsters.flatMap(monsterLines), remedy(monsters.map((c) => c.root))].join('\n'));
@@ -656,27 +843,40 @@ async function decidePre(event: HookEvent, command: string, args: GuardArgs, io:
     warnings.push(`Autopsy guard: ${foreign.join(' and ')} install left as it is: Autopsy verifies npm installs only (package-lock.json), so what it installs will not be checked. Install scripts may run; prefer npm, or that manager's --ignore-scripts option.`);
   }
 
+  let final = command;
+  const reasons: string[] = [];
   const scripted = scriptedInstalls(steps);
   if (scripted.length > 0) {
     const rewritten = rewriteInstalls(command, steps);
     const structured = host === 'claude' || host === 'kiro' || args.rewrite;
-    if (rewritten !== undefined && structured) {
-      const reason = 'Autopsy guard added --ignore-scripts to the npm install, so no package code runs while it installs; Autopsy verifies node_modules once it finishes. If the project needs install scripts, run `npm rebuild` afterwards (it is checked first).';
-      out(rewriteOutput(host, event.toolInput ?? {}, rewritten, args.allowRewrite, reason));
-      if (warnings.length > 0) err(warnings.join('\n'));
-      return GUARD_EXIT.ALLOW;
+    if (rewritten === undefined || !structured) {
+      const rerun = rewritten === undefined ? 'add --ignore-scripts to every npm install in it (outside any quoted `sh -c` string or `$(…)`)' : `\`${oneLine(rewritten, 400)}\``;
+      err(
+        `Autopsy guard: blocked \`${shown(command)}\`: npm install scripts run code from packages before anyone can verify them. Rerun it with install scripts off: ${rerun}. Autopsy verifies node_modules after the install; if the project needs install scripts, run \`npm rebuild\` then (it is checked first).`,
+      );
+      return GUARD_EXIT.BLOCK;
     }
-    const rerun = rewritten === undefined ? 'add --ignore-scripts to every npm install in it (outside any quoted `sh -c` string or `$(…)`)' : `\`${oneLine(rewritten, 400)}\``;
-    err(
-      `Autopsy guard: blocked \`${shown(command)}\`: npm install scripts run code from packages before anyone can verify them. Rerun it with install scripts off: ${rerun}. Autopsy verifies node_modules after the install; if the project needs install scripts, run \`npm rebuild\` then (it is checked first).`,
-    );
-    return GUARD_EXIT.BLOCK;
+    final = rewritten;
+    reasons.push('Autopsy guard added --ignore-scripts to the npm install, so no package code runs while it installs; Autopsy verifies node_modules once it finishes. If the project needs install scripts, run `npm rebuild` afterwards (it is checked first).');
+  }
+  if (shim) {
+    const prefixed = shimmed(final, args, io, warnings);
+    if (prefixed !== undefined && prefixed !== final) {
+      final = prefixed;
+      reasons.push('Autopsy guard put its runtime shims first on PATH, so node, npm and npx started by scripts, Makefiles or git hooks are verified too.');
+    }
+  }
+  if (final !== command) {
+    // Exit 0 is needed for the structured decision: the warnings ride in the reason too.
+    out(rewriteOutput(host, event.toolInput ?? {}, final, args.allowRewrite && scripted.length > 0, [...reasons, ...warnings].join(' ')));
+    if (warnings.length > 0) err(warnings.join('\n'));
+    return allowed(GUARD_EXIT.ALLOW, final);
   }
   if (warnings.length > 0) {
     err(warnings.join('\n'));
-    return GUARD_EXIT.WARN;
+    return allowed(GUARD_EXIT.WARN);
   }
-  return GUARD_EXIT.ALLOW;
+  return allowed(GUARD_EXIT.ALLOW);
 }
 
 /** The tool call failed: Kiro reports "Exit Code: N" at the end of tool_response; Claude Code sends PostToolUseFailure instead. */
@@ -693,38 +893,101 @@ export function toolFailed(response: unknown): boolean {
   return false;
 }
 
+/** What the post-command check found in one project worth telling the agent. */
+interface Recheck {
+  status: Check['status'];
+  text: string;
+}
+
+/**
+ * Requirement 9: node_modules is fingerprinted after the command. Unchanged
+ * (since the PreToolUse fingerprint of this very call or, without one, since
+ * the last verdict), nothing is said. Changed, it is verified.
+ */
+async function recheck(root: string, event: HookEvent, command: string, args: GuardArgs, io: GuardIo): Promise<Recheck | undefined> {
+  const key = fingerprint(root, args.watchLimit);
+  if (key === undefined) return undefined;
+  const dir = stateDir(io);
+  const now = (io.now ?? Date.now)();
+  const pre = dir === undefined ? undefined : takePre(preFileFor(dir, event, command, root), root, now);
+  const known = dir === undefined ? [] : [aliveKey(cacheFileFor(dir, root), root), readSeen(seenFileFor(dir, root), root)].filter((k) => k !== undefined);
+  let when: 'during' | 'since' | 'first';
+  if (pre !== undefined) {
+    if (pre === key) return undefined;
+    when = 'during';
+  } else {
+    if (known.includes(key)) return undefined;
+    when = known.length > 0 ? 'since' : 'first';
+  }
+  const check = await verify(root, args, io, key);
+  const where = clean(root);
+  const changed =
+    when === 'during'
+      ? `node_modules in ${where} changed during \`${shown(command)}\``
+      : when === 'since'
+        ? `node_modules in ${where} changed since Autopsy last verified it (during \`${shown(command)}\` or before it)`
+        : `after \`${shown(command)}\`, node_modules in ${where} was verified for the first time`;
+  if (check.status === 'monster') {
+    return { status: 'monster', text: [`Autopsy guard: ${changed}, and it is a MONSTER now. Do not run project code from it.`, ...monsterLines(check), remedy([root])].join('\n') };
+  }
+  if (check.status === 'unknown') return { status: 'unknown', text: [`Autopsy guard: ${changed}, and it could not be fully verified${args.strict ? ' (--strict)' : ''}.`, ...unknownLines(check, args)].join('\n') };
+  if (check.status === 'alive' && when !== 'first') return { status: 'alive', text: `Autopsy guard: ${changed} and was re-verified ALIVE (${plural(check.alive, 'body', 'bodies')}).` };
+  return undefined;
+}
+
 async function decidePost(event: HookEvent, command: string, args: GuardArgs, io: GuardIo): Promise<number> {
   const { out, err } = say(io);
-  const steps = classifyCommand(command, startDir(event, io), io.home ?? os.homedir(), flavorOf(event));
+  const { steps, dirs } = readCommand(command, startDir(event, io), io.home ?? os.homedir(), flavorOf(event));
   const installs = steps.filter((s) => s.kind === 'installs' && s.manager === 'npm');
-  if (installs.length === 0 || toolFailed(event.toolResponse)) return GUARD_EXIT.ALLOW;
   const host = hostOf(event);
-  const checks = await verifyAll(projectsOf(installs), args, io);
+  const blocks: string[] = [];
+  const warns: string[] = [];
+  const notes: string[] = [];
+  const done = new Set<string>();
+
+  if (installs.length > 0 && !toolFailed(event.toolResponse)) {
+    const roots = projectsOf(installs);
+    for (const root of roots) done.add(root);
+    const checks = await verifyAll(roots, args, io);
+    const monsters = checks.filter((c) => c.status === 'monster');
+    if (monsters.length > 0) blocks.push([`Autopsy guard: the install \`${shown(command)}\` left a tampered node_modules. Do not run project code from it.`, ...monsters.flatMap(monsterLines), remedy(monsters.map((c) => c.root))].join('\n'));
+    const unknowns = checks.filter((c) => c.status === 'unknown');
+    if (unknowns.length > 0) warns.push([`Autopsy guard: after \`${shown(command)}\`, node_modules could not be fully verified${args.strict ? ' (--strict)' : ''}.`, ...unknowns.flatMap((c) => unknownLines(c, args))].join('\n'));
+    const alive = checks.filter((c) => c.status === 'alive');
+    if (monsters.length === 0 && unknowns.length === 0 && alive.length > 0) {
+      const bodies = alive.reduce((n, c) => n + c.alive, 0);
+      const skipped = installs.every((s) => s.ignoresScripts === true);
+      const scripts = skipped
+        ? 'install scripts were skipped; if the project needs them, run `npm rebuild` now (Autopsy checks node_modules again before it runs).'
+        : 'install scripts were NOT skipped (no --ignore-scripts), so package code ran during the install, before this check.';
+      const where = alive.length === 1 ? ` in ${clean((alive[0] as Check).root)}` : '';
+      notes.push(`Autopsy guard: node_modules${where} verified ALIVE (${plural(bodies, 'body', 'bodies')}); ${scripts}`);
+    }
+  }
+
+  // Requirement 9: every other project the command worked in, re-verified when its node_modules changed.
+  for (const root of args.watchLimit > 0 ? rootsOf(dirs) : []) {
+    if (done.has(root)) continue;
+    const found = await recheck(root, event, command, args, io);
+    if (found === undefined) continue;
+    (found.status === 'monster' ? blocks : found.status === 'unknown' ? warns : notes).push(found.text);
+  }
+
   const both = (text: string): void => {
     out(text);
     err(text);
   };
-  const monsters = checks.filter((c) => c.status === 'monster');
-  if (monsters.length > 0) {
-    both([`Autopsy guard: the install \`${shown(command)}\` left a tampered node_modules. Do not run project code from it.`, ...monsters.flatMap(monsterLines), remedy(monsters.map((c) => c.root))].join('\n'));
+  if (blocks.length > 0) {
+    both([...blocks, ...warns].join('\n'));
     return GUARD_EXIT.BLOCK;
   }
-  const unknowns = checks.filter((c) => c.status === 'unknown');
-  if (unknowns.length > 0) {
-    both([`Autopsy guard: after \`${shown(command)}\`, node_modules could not be fully verified${args.strict ? ' (--strict)' : ''}.`, ...unknowns.flatMap((c) => unknownLines(c, args))].join('\n'));
+  if (warns.length > 0) {
+    both([...warns, ...notes].join('\n'));
     return args.strict ? GUARD_EXIT.BLOCK : GUARD_EXIT.WARN;
   }
-  const alive = checks.filter((c) => c.status === 'alive');
-  if (alive.length === 0) return GUARD_EXIT.ALLOW;
-  const bodies = alive.reduce((n, c) => n + c.alive, 0);
-  const skipped = installs.every((s) => s.ignoresScripts === true);
-  const scripts = skipped
-    ? 'install scripts were skipped; if the project needs them, run `npm rebuild` now (Autopsy checks node_modules again before it runs).'
-    : 'install scripts were NOT skipped (no --ignore-scripts), so package code ran during the install, before this check.';
-  const where = alive.length === 1 ? ` in ${clean((alive[0] as Check).root)}` : '';
-  const text = `Autopsy guard: node_modules${where} verified ALIVE (${plural(bodies, 'body', 'bodies')}); ${scripts}`;
-  if (host === 'claude') out(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text } }));
-  else out(text);
+  if (notes.length === 0) return GUARD_EXIT.ALLOW;
+  if (host === 'claude') out(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: notes.join('\n') } }));
+  else out(notes.join('\n'));
   return GUARD_EXIT.ALLOW;
 }
 
@@ -759,5 +1022,80 @@ export async function runGuard(argv: readonly string[], io: GuardIo): Promise<nu
     const err = error instanceof Error ? error : new Error(String(error));
     if (io.env['AUTOPSY_DEBUG'] && err.stack) io.stderr.write(`${err.stack}\n`);
     return fail(`internal error: ${err.message.split('\n')[0] ?? ''}`);
+  }
+}
+
+// ───────────────────────────── the runtime shims' check ─────────────────────────────
+
+/**
+ * `autopsy shim check --cwd <dir> --tool <name> -- <args…>` (Requirement 8):
+ * what a runtime shim asks before it runs the real tool. The tool and its
+ * arguments are read as the command line `<tool> <args…>` (shell.ts), and the
+ * projects of the steps that run project code are verified as the guard
+ * does (speed cache, npm cache, then the registry for what it lacks). An
+ * install is left to the guard (it runs no check and is never marked
+ * verified, so the install scripts it starts are each checked on their own).
+ *
+ * Exit 0: run it; stdout names the project verified (AUTOPSY_SHIM_VERIFIED),
+ * empty when nothing was. Exit 2: a MONSTER (stderr says why; the shim exits
+ * 126). Exit 1: the check failed (the shim fails open, or closed under
+ * AUTOPSY_SHIM_FAIL_CLOSED=1). Never throws.
+ */
+export async function runShimCheck(argv: readonly string[], io: GuardIo): Promise<number> {
+  const { out, err } = say(io);
+  try {
+    const split = argv.indexOf('--');
+    if (split < 0) throw new GuardUsageError('autopsy shim check needs -- before the tool\'s arguments');
+    let values;
+    try {
+      ({ values } = parseArgs({ args: argv.slice(0, split), allowPositionals: false, strict: true, options: { cwd: { type: 'string' }, tool: { type: 'string' }, offline: { type: 'boolean' }, strict: { type: 'boolean' } } }));
+    } catch (error) {
+      throw new GuardUsageError((error as Error).message.split('\n')[0] ?? 'bad arguments');
+    }
+    const tool = values.tool ?? '';
+    if (!(SHIM_TOOLS as readonly string[]).includes(tool)) throw new GuardUsageError(`--tool must be one of ${SHIM_TOOLS.join(', ')}, got "${tool}"`);
+    const cwd = path.resolve(io.cwd ?? process.cwd(), values.cwd ?? '.');
+    const args: GuardArgs = {
+      ...parseGuardArgs([]),
+      offline: values.offline === true || io.env['AUTOPSY_SHIM_OFFLINE'] === '1',
+      strict: values.strict === true || io.env['AUTOPSY_SHIM_STRICT'] === '1',
+    };
+    const rest = argv.slice(split + 1);
+    const command = [tool, ...rest].map(shellWord).join(' ');
+    const steps = classifyCommand(command, cwd, io.home ?? os.homedir());
+    const roots = projectsOf(steps.filter((s) => s.kind === 'runs-code'));
+    if (roots.length === 0) return GUARD_EXIT.ALLOW;
+    // The check runs on an absolute node, never one looked up on PATH: a node_modules/.bin/node there is the scan's to judge (BIN_LINK_HIJACKED), not a reason to give up.
+    const sight: GuardIo = { ...io, launcher: { ...(io.launcher ?? currentLauncher(io.env)), pathEnv: '' } };
+    const checks: Check[] = [];
+    for (const root of roots) checks.push(await verify(root, args, sight));
+    const where = `${shown(command)}\` in ${clean(cwd)}`;
+    const monsters = checks.filter((c) => c.status === 'monster');
+    if (monsters.length > 0) {
+      err(
+        [
+          `Autopsy shim: BLOCKED \`${where}: it would run code from a tampered node_modules. A script, Makefile or git hook started ${tool}; the Autopsy shim on PATH verified node_modules first.`,
+          ...monsters.flatMap(monsterLines),
+          remedy(monsters.map((c) => c.root)),
+          'Do not work around the shim: tell the user.',
+        ].join('\n'),
+      );
+      return GUARD_EXIT.BLOCK;
+    }
+    const unknowns = checks.filter((c) => c.status === 'unknown');
+    if (unknowns.length > 0) {
+      if (args.strict) {
+        err([`Autopsy shim: blocked \`${where} (AUTOPSY_SHIM_STRICT=1): node_modules could not be fully verified.`, ...unknowns.flatMap((c) => unknownLines(c, args))].join('\n'));
+        return GUARD_EXIT.BLOCK;
+      }
+      err(unknowns.flatMap((c) => unknownLines(c, args)).map((l) => `Autopsy shim: ${l} Running ${tool} anyway (AUTOPSY_SHIM_STRICT=1 refuses instead).`).join('\n'));
+    }
+    if (!steps.some((s) => s.kind === 'installs')) out(path.resolve(roots[0] as string));
+    return GUARD_EXIT.ALLOW;
+  } catch (error) {
+    const e = error instanceof Error ? error : new Error(String(error));
+    if (io.env['AUTOPSY_DEBUG'] && e.stack) io.stderr.write(`${e.stack}\n`);
+    err(`autopsy shim check: ${oneLine(e.message, 400)}`);
+    return GUARD_EXIT.WARN;
   }
 }

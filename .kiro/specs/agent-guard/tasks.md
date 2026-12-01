@@ -29,3 +29,20 @@
   - _Requirements: 3.2, 4.2, 5.1, 5.2_
 - [ ] 11. Live check that a PostToolUse message reaches the agent (not only the user) in Kiro CLI V3
   - _Requirements: 5.2_
+- [x] 12. `shim.ts`: shim script generation (POSIX sh, single-quoted baked values, loop guard, real-tool lookup after the folder, project walk, `AUTOPSY_SHIM_VERIFIED`/`BYPASS`/`FAIL_CLOSED`, exit 126), `ensureShims` (private 0700 folder, tools found on PATH only, atomic, never overwrites a foreign file), `removeShims`, `shimState`, the PATH line and `withShimPath`; `autopsy shim install|uninstall|status|session-start` in `cli.ts`
+  - `test/shim.test.ts` (generation, install/status/uninstall, real `/bin/sh` runs with fake tools and a stand-in check, a Makefile, a script, a `.bin` shebang and a git hook, session-start, the built CLI end to end); Properties 5 and 6
+  - _Requirements: 8.1–8.4, 8.6–8.8_
+- [x] 13. `autopsy shim check` (`guard.ts runShimCheck`): the tool's arguments read as a command line, the guard's verification with PATH out of the launcher check, the `Autopsy shim: BLOCKED` message, UNKNOWN and `AUTOPSY_SHIM_STRICT`/`OFFLINE`, installs never marked, exit 1 (never 2) on failure; `failureCode` for `shim check` and `session-start`. `--shim` for the PreToolUse guard (Kiro V3 prefix with `"ask"`, merged with the `--ignore-scripts` rewrite, idempotent); `shell.ts` reads assignments with expansions as assignments
+  - `test/guard.test.ts` (`autopsy shim check`, `guard --shim`); `test/shell.test.ts`; Property 7
+  - _Requirements: 8.5, 8.9, 8.10_
+- [x] 14. Re-verification after any command: `readCommand` directories, pre-command fingerprints keyed by session, `tool_use_id`, command and project (swept after an hour), the last judged fingerprint per project (`seen-`), `recheck` with attribution, `--watch-limit`; a faster `fingerprint` (numbers hashed as raw doubles: 0.17 s → 0.1 s on 30,000 entries) with an entry limit
+  - `test/guard.test.ts` (`re-verifying node_modules after any command`), `test/shell.test.ts` (`readCommand`)
+  - _Requirements: 9.1–9.5_
+- [x] 15. Hooks and docs: `.kiro/hooks/guard-shell-commands.json` (`--shim`; the PostToolUse after every shell command), `.claude/settings.json` (SessionStart `shim session-start`), snippets in `README.md`, `cli/README.md` and the power's `SKILL.md`, shim and re-verification docs and limits; steering `structure.md`
+  - _Requirements: 7.3, 7.4, 8_
+- [x] 16. Manual end to end with the built CLI (scratchpad `shimtest/`): an `is-odd@3.0.1` project whose `make test` runs `npm test`, whose `./run.sh` runs `node -e "require('is-odd')"` and whose git pre-commit hook runs `npx -c "node -e …"`; with the shims first on PATH and `index.js` tampered, all three are refused (exit 126; make and git fail) and nothing runs; restored, all three run. A PreToolUse/PostToolUse pair for `./setup.sh`, which appends to `node_modules/is-odd/index.js`, reports a MONSTER attributed to `./setup.sh`; cache-hit shim overhead on zoo/big 0.22 s
+  - _Requirements: 8, 9_
+- [ ] 17. Live check in a Kiro CLI V3 session (`--trust-all-tools`, then with permission rules): the `--shim` rewrite is applied under `"ask"` without a new prompt, `make test` on a tampered project is refused by the shim and the agent relays it, and the PostToolUse report after a `./setup.sh` reaches the agent
+  - _Requirements: 8.9, 9.3_
+- [ ] 18. Live check in a Claude Code session: the SessionStart hook puts the shims first on PATH for Bash commands (`command -v node`), `make test` on a tampered project exits 126 with the shim's message, and the PostToolUse report after a `./setup.sh` reaches the agent
+  - _Requirements: 8.8, 9.3_

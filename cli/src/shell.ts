@@ -360,6 +360,8 @@ interface Context {
   depth: number;
   steps: Step[];
   stack: string[];
+  /** Every directory the command works in: where it starts, each `cd` and `--prefix` target (shared by nested contexts). */
+  dirs: Set<string>;
 }
 
 /** Option words that take a value, per tool, before the subcommand. */
@@ -408,12 +410,19 @@ function optionValue(words: readonly string[], names: readonly string[]): string
 
 function push(ctx: Context, step: Step): void {
   ctx.steps.push(step);
+  ctx.dirs.add(step.dir);
+}
+
+function moveTo(ctx: Context, dir: string): void {
+  ctx.cwd = dir;
+  ctx.dirs.add(dir);
 }
 
 function npmStep(ctx: Context, words: readonly Word[], raw: string): void {
   const texts = words.map((w) => w.text);
   const prefix = optionValue(texts, ['--prefix', '-C']);
   const dir = prefix !== undefined ? path.resolve(ctx.cwd, expandHome(prefix, ctx.home)) : ctx.cwd;
+  ctx.dirs.add(dir);
   let sub: Word | undefined;
   let at = 0;
   for (let i = 1; i < words.length; i++) {
@@ -477,6 +486,7 @@ function managerStep(ctx: Context, manager: 'yarn' | 'pnpm' | 'bun', words: read
   const texts = words.map((w) => w.text);
   const dirOption = optionValue(texts, manager === 'yarn' ? ['--cwd'] : manager === 'pnpm' ? ['-C', '--dir', '--prefix'] : ['--cwd']);
   const dir = dirOption !== undefined ? path.resolve(ctx.cwd, expandHome(dirOption, ctx.home)) : ctx.cwd;
+  ctx.dirs.add(dir);
   const valued = new Set(['--cwd', '-C', '--dir', '--prefix', '--filter', '-F', '--workspace', '--registry', '--cache-folder', '--modules-folder', '--loglevel', '--reporter']);
   let sub: string | undefined;
   for (let i = 1; i < texts.length; i++) {
@@ -553,9 +563,9 @@ function unwrap(name: string, words: readonly Word[], ctx: Context): Word[] | un
     if (name === 'env' && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w.text)) continue;
     if (!w.text.startsWith('-') || w.text === '-') break;
     if (name === 'env' && (w.text === '-C' || w.text === '--chdir') && words[i + 1] !== undefined) {
-      ctx.cwd = path.resolve(ctx.cwd, expandHome((words[i + 1] as Word).text, ctx.home));
+      moveTo(ctx, path.resolve(ctx.cwd, expandHome((words[i + 1] as Word).text, ctx.home)));
     } else if (name === 'env' && w.text.startsWith('--chdir=')) {
-      ctx.cwd = path.resolve(ctx.cwd, expandHome(w.text.slice('--chdir='.length), ctx.home));
+      moveTo(ctx, path.resolve(ctx.cwd, expandHome(w.text.slice('--chdir='.length), ctx.home)));
     }
     if (!w.text.includes('=') && valued.has(w.text)) i++;
   }
@@ -588,7 +598,8 @@ function classifySegment(segment: Segment, ctx: Context): void {
   const raw = segment.raw;
   for (let guard = 0; guard < 32 && words.length > 0; guard++) {
     const first = words[0] as Word;
-    if (!first.dynamic && (KEYWORDS.has(first.text) || /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(first.text))) {
+    // An assignment is never the command, even one whose value is an expansion (`PATH=…:$PATH npm test`); a substitution in it was read on its own.
+    if ((!first.dynamic && KEYWORDS.has(first.text)) || /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(first.text)) {
       words = words.slice(1);
       continue;
     }
@@ -614,12 +625,12 @@ function classifySegment(segment: Segment, ctx: Context): void {
   if (name === 'cd' || name === 'pushd' || name === 'chdir' || name === 'set-location' || name === 'sl') {
     const target = words.slice(1).find((w) => !w.text.startsWith('-') || w.text === '-');
     if (name === 'pushd') ctx.stack.push(ctx.cwd);
-    if (target === undefined) ctx.cwd = ctx.home;
-    else if (!target.dynamic && target.text !== '-') ctx.cwd = path.resolve(ctx.cwd, expandHome(target.text, ctx.home));
+    if (target === undefined) moveTo(ctx, ctx.home);
+    else if (!target.dynamic && target.text !== '-') moveTo(ctx, path.resolve(ctx.cwd, expandHome(target.text, ctx.home)));
     return;
   }
   if (name === 'popd') {
-    ctx.cwd = ctx.stack.pop() ?? ctx.cwd;
+    moveTo(ctx, ctx.stack.pop() ?? ctx.cwd);
     return;
   }
   if (name === 'npm') return npmStep(ctx, words, raw);
@@ -683,14 +694,27 @@ function classifySegment(segment: Segment, ctx: Context): void {
  * order. Everything else (ls, git, cat, grep, …) yields no step. Never throws.
  */
 export function classifyCommand(command: string, cwd: string, home: string = homedir(), flavor: Flavor = 'posix'): Step[] {
-  const ctx: Context = { cwd: path.resolve(cwd), flavor, home, topLevel: true, depth: 0, steps: [], stack: [] };
+  return readCommand(command, cwd, home, flavor).steps;
+}
+
+export interface CommandReading {
+  /** The steps that run project code or install, in order (classifyCommand). */
+  steps: Step[];
+  /** Every directory the command works in, absolute: the start, each `cd`/`pushd`/`env -C` target, each `--prefix`/`--cwd`/`-C` directory, each step's directory. */
+  dirs: string[];
+}
+
+/** classifyCommand, plus the directories the command works in (what `autopsy guard --event post` watches). Never throws. */
+export function readCommand(command: string, cwd: string, home: string = homedir(), flavor: Flavor = 'posix'): CommandReading {
+  const start = path.resolve(cwd);
+  const ctx: Context = { cwd: start, flavor, home, topLevel: true, depth: 0, steps: [], stack: [], dirs: new Set([start]) };
   try {
     classifyText(command, ctx);
   } catch {
     // A reader bug must not turn into a silent pass.
-    if (mentionsNode(command)) return [{ kind: 'runs-code', manager: 'node', dir: path.resolve(cwd), text: command.trim() }];
+    if (mentionsNode(command)) return { steps: [{ kind: 'runs-code', manager: 'node', dir: start, text: command.trim() }], dirs: [...ctx.dirs] };
   }
-  return ctx.steps;
+  return { steps: ctx.steps, dirs: [...ctx.dirs] };
 }
 
 export type CommandKind = 'runs-code' | 'installs' | 'other';

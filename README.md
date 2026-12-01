@@ -115,6 +115,7 @@ autopsy scan [dir]       # examine dir (default: .)
 autopsy seal [dir]       # scan, then record the trusted install in autopsy.seal.json
   --out <file>            # write the seal somewhere else
 autopsy guard            # agent hook: reads a PreToolUse/PostToolUse event on stdin (see Agent guard)
+autopsy shim install     # node/npm/npx wrappers that verify node_modules first (see Agent guard)
 ```
 
 Exit codes: `0` no MONSTER (`? UNVERIFIED` when some bodies are UNKNOWN) · `1` MONSTER · `2` error · `3` UNKNOWN (under `--strict`, or when nothing could be verified). More in [`cli/README.md`](cli/README.md).
@@ -191,6 +192,14 @@ The action builds the CLI from its own source, fails the job on a MONSTER, write
 
 **Verify what's installed, before it runs.** `autopsy guard` is a hook for AI agents. Before the agent runs a shell command that executes project code (`npm test`, `npm run`, `npx`, `node file.js`, `vitest`, `next`, anything in `node_modules/.bin`, …), it verifies `node_modules` and blocks the command (exit 2) if a package was tampered with after publication, telling the agent which package, which finding, one fenced line of evidence and the remedy. npm installs get `--ignore-scripts` (rewritten in place for Kiro CLI 3.4+ and Claude Code) and are verified once they finish. `ls`, `git`, `cat` and the rest pass at once, silently.
 
+**Runtime shims** cover what a command line hides: `make test`, `./run.sh`, `bash scripts/x.sh`, a husky git hook, any `#!/usr/bin/env node` script. `autopsy shim install` writes POSIX `sh` wrappers named `node`, `npm`, `npx`, `yarn`, `pnpm`, `corepack`, `bun`, … (for each tool found on PATH) into a private folder, `~/.autopsy/shims` (mode 0700). Put first on PATH, a shim finds the real tool after its own folder; in an npm project it first runs `autopsy shim check` (an absolute `node` on Autopsy's own `dist/cli.js`, never project code), which verifies `node_modules` with the guard's speed cache, the npm cache and the registry. A MONSTER is refused with the guard's message and exit **126**; the tool never starts. An ALIVE project is exported as `AUTOPSY_SHIM_VERIFIED`, so the `node` processes a test runner or npm spawns for the same project run at once: one check per command tree, about 0.2 s with a warm cache on an 818-package tree. Outside an npm project a shim costs a few milliseconds. A failed check runs the tool with a warning (`AUTOPSY_SHIM_FAIL_CLOSED=1` refuses instead); `AUTOPSY_SHIM_BYPASS=1` skips it.
+
+How the shim folder gets on the agent's PATH:
+- **Claude Code**: a SessionStart hook, `autopsy shim session-start`, installs the shims and appends `export PATH="<shims>:${PATH#<shims>:}"` to `$CLAUDE_ENV_FILE`, which Claude Code runs before every Bash command.
+- **Kiro CLI V3** has no documented way to set the agent shell's environment (agent `env` is for MCP servers), so `autopsy guard --event pre --shim` installs the shims and rewrites each shell command to start with that same `export PATH=…;` line, as `updatedInput` with `permissionDecision: "ask"`, which keeps whatever permission prompt the call would have shown and never approves it.
+
+**After every shell command**, the PostToolUse hook fingerprints `node_modules` again (one `lstat` per entry, about 0.1 s for 30,000; trees beyond `--watch-limit`, 100,000 entries by default, are skipped) and compares it with the fingerprint the PreToolUse hook took just before. Unchanged: silent. Changed: verified, and a MONSTER is reported (exit 2) naming the command that changed it, the tampered package and file, and the remedy; a change that is still ALIVE is one line for the agent.
+
 Kiro (`.kiro/hooks/autopsy-guard.json`, after `npm i -g autopsy-cli@0.1.0`; this repository ships its own in [`.kiro/hooks/guard-shell-commands.json`](.kiro/hooks/guard-shell-commands.json), which runs the local build):
 
 ```json
@@ -198,28 +207,31 @@ Kiro (`.kiro/hooks/autopsy-guard.json`, after `npm i -g autopsy-cli@0.1.0`; this
   "version": "v1",
   "hooks": [
     { "name": "Autopsy guard", "trigger": "PreToolUse", "matcher": "shell",
-      "action": { "type": "command", "command": "autopsy guard --event pre" }, "timeout": 120 },
-    { "name": "Autopsy guard after installs", "trigger": "PostToolUse", "matcher": "shell",
+      "action": { "type": "command", "command": "autopsy guard --event pre --shim" }, "timeout": 120 },
+    { "name": "Autopsy guard after shell commands", "trigger": "PostToolUse", "matcher": "shell",
       "action": { "type": "command", "command": "autopsy guard --event post" }, "timeout": 120 }
   ]
 }
 ```
 
-Claude Code (`.claude/settings.json`). This repository ships one that runs its own build (`node "$CLAUDE_PROJECT_DIR/cli/dist/cli.js" guard …`; build the CLI first). In your projects, after `npm i -g autopsy-cli@0.1.0`:
+Claude Code (`.claude/settings.json`). This repository ships one that runs its own build (`node "$CLAUDE_PROJECT_DIR/cli/dist/cli.js" …`; build the CLI first). In your projects, after `npm i -g autopsy-cli@0.1.0`:
 
 ```json
 {
   "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "autopsy shim session-start", "timeout": 30 }] }],
     "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "autopsy guard --event pre", "timeout": 120 }] }],
     "PostToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "autopsy guard --event post", "timeout": 120 }] }]
   }
 }
 ```
 
+Anywhere else (a terminal, CI): `eval "$(autopsy shim install --print-path)"`. `autopsy shim status` says what is wrapped and where the folder sits on PATH; `autopsy shim uninstall` removes only what it wrote.
+
 - **It fails open.** When the guard itself cannot decide (an unreadable event, a bug), it warns and exits 1, and the command runs: a broken hook must not lock the agent out of its shell. `--fail-closed` blocks instead. An UNKNOWN body is a warning too; `--strict` blocks.
 - **The speed cache is a shortcut, not a security boundary.** An ALIVE verdict is reused while the lockfile and the size, mode and times (mtime, ctime) of every file in `node_modules` are unchanged, for at most `--max-age` seconds (default 600). Any write moves a file's ctime, but a changed clock or a disk rewritten underneath can forge times. MONSTER and UNKNOWN are never cached.
-- **The rewrite does not approve the install.** The host's own permission check still applies to the rewritten command, unless `--allow-rewrite`.
-- It reads the command line, not the scripts it calls (`make test`, a husky git hook), and it is no substitute for the CI gate. More in [`cli/README.md`](cli/README.md#agent-guard).
+- **The rewrite does not approve the command.** The host's own permission check still applies to the rewritten install or the shim prefix, unless `--allow-rewrite` (installs only). In Kiro, permission rules are matched per sub-command, so a rule that pre-approves `npm *` does not cover the added `export PATH=…`: such a session may see a prompt for it.
+- **A shim is defence in depth, not a sandbox.** A binary called by its absolute path (`/usr/bin/node`, `$NODE`, `process.execPath`) never meets it; `AUTOPSY_SHIM_BYPASS` and `AUTOPSY_SHIM_VERIFIED` are ordinary environment variables; inside `npm run`, npm puts `node_modules/.bin` ahead of PATH (a planted `.bin/node` is caught by the check that ran before, as `BIN_LINK_HIJACKED`). None of this replaces the CI gate. More in [`cli/README.md`](cli/README.md#agent-guard).
 
 ## Finding codes
 
@@ -270,7 +282,7 @@ Besides comparing each package with its true body, graph-drift takes a census of
 cli/                 the npm package autopsy-cli (binary: autopsy)
   src/               types; engine (sri, tarball, lockfile, disk, census, cache, registry, reanimate, patches);
                      crew/ (the four organs), consult/ (seal, advisories), catalogue, verdict, scan, gate, render/, mcp,
-                     shell + guard (the agent hook), cli, index (API)
+                     shell + guard (the agent hook) + shim (runtime shims), cli, index (API)
   test/              unit tests; test/crew/ per organ, test/properties/ the property-based tests
   scripts/demo.sh    the live tamper demo
 web/                 landing site and downloads (Next.js static export)

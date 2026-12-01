@@ -3,19 +3,19 @@
   "hooks": [
     {
       "name": "Autopsy guard before shell commands",
-      "description": "Before the agent runs a shell command that executes project code (npm test/run/start/exec, npx, node, vitest, tsx, node_modules/.bin/…), verify node_modules with Autopsy and block the command (exit 2) if a package was tampered with after publication. npm installs get --ignore-scripts. Anything else (ls, git, cat, …) is allowed at once. Uses this repository's own build (npm --prefix cli run build); if cli/dist is missing the hook fails open with a warning.",
+      "description": "Before the agent runs a shell command that executes project code (npm test/run/start/exec, npx, node, vitest, tsx, node_modules/.bin/…), verify node_modules with Autopsy and block the command (exit 2) if a package was tampered with after publication. npm installs get --ignore-scripts. With --shim, every shell command is also rewritten to run with Autopsy's runtime shims first on PATH (export PATH=\"~/.autopsy/shims:…\"; …, answered \"ask\", so the usual permission prompt still applies), so node, npm and npx started indirectly (make test, ./run.sh, a git hook) are verified too. Records the node_modules fingerprint before the command for the check after it. Uses this repository's own build (npm --prefix cli run build); if cli/dist is missing the hook fails open with a warning.",
       "trigger": "PreToolUse",
       "matcher": "shell",
       "action": {
         "type": "command",
-        "command": "node cli/dist/cli.js guard --event pre"
+        "command": "node cli/dist/cli.js guard --event pre --shim"
       },
       "timeout": 120,
       "enabled": true
     },
     {
-      "name": "Autopsy guard after npm installs",
-      "description": "After the agent runs an npm install (install, ci, add, update, …), verify the node_modules it left and tell the agent: ALIVE (install scripts were skipped; run npm rebuild if they are needed), or MONSTER with the evidence and the remedy.",
+      "name": "Autopsy guard after shell commands",
+      "description": "After the agent runs an npm install (install, ci, add, update, …), verify the node_modules it left and tell the agent: ALIVE (install scripts were skipped; run npm rebuild if they are needed), or MONSTER with the evidence and the remedy. After any other shell command, fingerprint node_modules again: unchanged is silent; changed is re-verified, and a MONSTER is reported (exit 2) naming the command that changed it.",
       "trigger": "PostToolUse",
       "matcher": "shell",
       "action": {

@@ -50,6 +50,7 @@ Something was stitched into node_modules after publication. Reinstall with `npm 
 | `scan [dir]` | The autopsy (the default command). `dir` holds `package-lock.json` or `npm-shrinkwrap.json`, or is that lockfile itself. Default: `.`. From a subdirectory, the nearest parent with a lockfile is scanned, as npm would, and stderr says which one. A path that does not exist, or a file that is not a lockfile, is an error (exit 2) |
 | `seal [dir]` | Scan, then record the trusted install in a seal (see [The seal](#the-seal)). Refused when a body is a MONSTER |
 | `guard` | An agent hook for Kiro and Claude Code: verify `node_modules` before a shell command runs project code (see [Agent guard](#agent-guard)) |
+| `shim install\|uninstall\|status\|session-start` | Runtime shims: `node`, `npm`, `npx`, … wrappers that verify `node_modules` before a script, Makefile or git hook runs them (see [Runtime shims](#runtime-shims-what-the-command-line-hides)) |
 | `mcp` | Serve the autopsy as MCP tools over stdio (see below) |
 | `--offline` | Use the npm cache only and never touch the network. The provenance organ abstains, and bodies missing from the cache are UNKNOWN |
 | `--strict` | Exit 3 when any body is UNKNOWN |
@@ -202,7 +203,32 @@ Its outputs: `verdict` (`ALIVE`, `UNVERIFIED`, `UNKNOWN`, `MONSTER`, or `ERROR` 
 
 - Before a command that **runs project code** (`npm test`, `npm run …`, `npm start`, `npm exec`, `npx …`, `node file.js`, `tsx`, `vitest`, `jest`, `next`, `vite`, `webpack`, anything in `node_modules/.bin`, `pnpm`/`yarn` run, `npm rebuild`), it verifies the project's `node_modules`. A MONSTER blocks the command (exit 2) and tells the agent which package, which finding codes, one line of fenced evidence and the remedy. An UNKNOWN body is a warning (exit 1; `--strict` blocks). It reads the npm cache first and asks the registry only for the bodies the cache lacks, so a cold cache never passes silently.
 - An **npm install** (`install`, `i`, `ci`, `add`, `update`, …) gets `--ignore-scripts`: Kiro CLI 3.4+ and Claude Code receive the rewritten command as `updatedInput` (every other `tool_input` field is kept); other hosts get a block (exit 2) with the command to rerun. After the install, the PostToolUse hook verifies `node_modules` and tells the agent it is ALIVE, and to run `npm rebuild` if the project needs its install scripts (that command is verified first too). An install followed by project code in one command (`npm ci && npm test`) is blocked: the agent is told to run the install alone first. yarn, pnpm and bun installs are left alone, with a warning that Autopsy verifies npm installs only.
-- **Anything else** (`ls`, `git`, `cat`, `grep`, `echo npm test`, …) is allowed at once, with no scan and no output.
+- **After any shell command** (`./setup.sh`, `make`, `cp`, …), the PostToolUse hook fingerprints `node_modules` of every project the command worked in (its directory, `cd` and `--prefix` targets) and compares it with the fingerprint the PreToolUse hook took just before. Unchanged: silent. Changed: verified. A MONSTER is reported (exit 2) naming the command that changed it, the package and file, and the remedy; a change that is still ALIVE is one line for the agent (``node_modules … changed during `<cmd>` and was re-verified ALIVE``). A PostToolUse with no matching PreToolUse falls back to the last verdict recorded for the project. A tree with more than `--watch-limit` entries (default 100,000) is skipped. On an 818-package tree (30,000 entries) each hook spends about 0.1 s on the fingerprint.
+- **Anything else** (`ls`, `git`, `cat`, `grep`, `echo npm test`, …) runs no scan and prints nothing.
+
+### Runtime shims: what the command line hides
+
+The guard reads command lines, so `make test`, `./run.sh`, `bash scripts/ci.sh` or a husky git hook that runs `npx` gets past it. Runtime shims close that gap: `autopsy shim install` writes POSIX `sh` wrappers named `node`, `npm`, `npx`, `yarn`, `pnpm`, `corepack`, `bun`, … (one per tool found on PATH, so `command -v yarn` keeps its answer) into a private folder, `~/.autopsy/shims` by default (mode 0700; a folder that is a symlink or writable by group or others is refused). With that folder first on PATH, every `node` or `npm` a script starts, and every `#!/usr/bin/env node` script, including those in `node_modules/.bin`, meets a shim first:
+
+- The shim finds the real tool (the next match on PATH after its own folder) and the npm project above the directory it works in (for `node <file>`, the file's folder). With no project, or no `node_modules`, it runs the tool at once.
+- Otherwise it runs `autopsy shim check` with an absolute `node` on Autopsy's own `dist/cli.js` (both baked in at install time, with `NODE_OPTIONS` and `NODE_PATH` cleared: the check never runs project code and never goes through a shim). The check reads the tool and its arguments as a command line (so `npm --version`, `npm i -g`, `corepack enable` and a folder without `node_modules` cost no scan) and verifies the project with the guard's speed cache, npm cache and registry fallback.
+- **ALIVE**: the tool runs with `AUTOPSY_SHIM_VERIFIED=<project>` exported, so every `node` it spawns for the same project (a test runner's workers, npm's own scripts) runs at once. Verification happens once per command tree.
+- **MONSTER**: the shim prints the same agent-oriented message as the guard (package, codes, fenced evidence, remedy) and exits **126** ("found but cannot be executed"), never running the tool. 126 is distinct from a test failure (1), a usage error (2) and a missing command (127), so `make`, git hooks and agents see a refusal.
+- **The check failed** (a bug, its node gone): the tool runs with a warning (fail open), or exits 126 under `AUTOPSY_SHIM_FAIL_CLOSED=1`. `AUTOPSY_SHIM_STRICT=1` refuses UNKNOWN bodies too, and `AUTOPSY_SHIM_OFFLINE=1` keeps the check off the network. `AUTOPSY_SHIM_BYPASS=1` runs the real tool unchecked (the check itself runs that way, so it never recurses).
+- An **npm install** through a shim runs without a check and is never marked verified: the guard rewrites installs and verifies them after, and each install script npm then starts (`node install.js`) meets the `node` shim and is checked against the tree as it stands.
+
+Cost: a project with a warm speed cache adds about 0.2 s to the first `node` of a command tree (0.22 s measured on an 818-package, 30,000-entry tree; the fingerprint is most of it); children that inherit `AUTOPSY_SHIM_VERIFIED`, and folders outside any npm project, add a few milliseconds.
+
+```sh
+autopsy shim install                 # writes ~/.autopsy/shims; prints the PATH line
+eval "$(autopsy shim install --print-path)"   # export PATH="$HOME/.autopsy/shims:…"
+autopsy shim status                  # what is wrapped, and where the folder is on PATH
+autopsy shim uninstall               # removes only the files it wrote
+```
+
+**Getting the shims on the agent's PATH.**
+- **Claude Code**: a SessionStart hook runs `autopsy shim session-start`, which installs the shims and appends `export PATH="<shims>:${PATH#<shims>:}"` to the file named by `$CLAUDE_ENV_FILE`; Claude Code runs that file before each Bash command. The PreToolUse and PostToolUse guard hooks stay as they are.
+- **Kiro CLI V3**: Kiro documents no way to set the agent shell's PATH (hooks, agent configs and settings set environment variables for MCP servers only), so `autopsy guard --event pre --shim` installs the shims when needed and rewrites each shell command to start with the same `export PATH=…;` line, sent as `updatedInput` with `permissionDecision: "ask"`: Kiro "keeps the prompt" the call would ordinarily show, and never auto-approves it. The prefix is idempotent, harmless for commands that never start node, and skipped for a shim folder whose path a shell line cannot carry safely. One caveat: Kiro evaluates permission rules per sub-command, so an approval rule for `npm *` does not cover the added `export PATH=…` part; a session that pre-approves commands by rule may see a prompt for it.
 
 **Kiro** (`.kiro/hooks/autopsy-guard.json` in a workspace, or `~/.kiro/hooks/` for every workspace in CLI V3), after `npm i -g autopsy-cli@0.1.0`:
 
@@ -211,8 +237,8 @@ Its outputs: `verdict` (`ALIVE`, `UNVERIFIED`, `UNKNOWN`, `MONSTER`, or `ERROR` 
   "version": "v1",
   "hooks": [
     { "name": "Autopsy guard", "trigger": "PreToolUse", "matcher": "shell",
-      "action": { "type": "command", "command": "autopsy guard --event pre" }, "timeout": 120 },
-    { "name": "Autopsy guard after installs", "trigger": "PostToolUse", "matcher": "shell",
+      "action": { "type": "command", "command": "autopsy guard --event pre --shim" }, "timeout": 120 },
+    { "name": "Autopsy guard after shell commands", "trigger": "PostToolUse", "matcher": "shell",
       "action": { "type": "command", "command": "autopsy guard --event post" }, "timeout": 120 }
   ]
 }
@@ -223,6 +249,9 @@ Its outputs: `verdict` (`ALIVE`, `UNVERIFIED`, `UNKNOWN`, `MONSTER`, or `ERROR` 
 ```json
 {
   "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "autopsy shim session-start", "timeout": 30 }] }
+    ],
     "PreToolUse": [
       { "matcher": "Bash", "hooks": [{ "type": "command", "command": "autopsy guard --event pre", "timeout": 120 }] }
     ],
@@ -241,16 +270,19 @@ Its outputs: `verdict` (`ALIVE`, `UNVERIFIED`, `UNKNOWN`, `MONSTER`, or `ERROR` 
 | `--max-age <s>` | Reuse an ALIVE verdict for at most this long while `node_modules` looks unchanged (default 600; `0` never) |
 | `--fail-closed` | Block (exit 2) when the guard itself fails, instead of failing open |
 | `--rewrite` | Print the structured `updatedInput` rewrite whatever the host |
-| `--allow-rewrite` | Approve the rewritten install (`permissionDecision: "allow"`). By default the host's own permission check still applies (Kiro gets `"ask"`, Claude Code no decision) |
+| `--allow-rewrite` | Approve the rewritten install (`permissionDecision: "allow"`). By default the host's own permission check still applies (Kiro gets `"ask"`, Claude Code no decision). A command rewritten only for `--shim` is never approved |
+| `--shim` | Kiro CLI V3 (or any host with `--rewrite`): install the runtime shims if needed and run every shell command with them first on PATH (`"ask"`) |
+| `--shim-dir <dir>` | The shims' folder (default `~/.autopsy/shims`) |
+| `--watch-limit <n>` | Entries under `node_modules` beyond which the after-command check skips a project (default 100000; `0` turns it off) |
 | `--cache <dir>`, `--registry <url>` | As for `scan` |
 
 Exit codes follow the hook contract: `0` allow, `2` block (stderr goes to the agent), `1` a warning shown to the user, then allow.
 
 **It fails open.** If the guard cannot decide (an unreadable event, a bad option, a bug), it prints a warning and exits 1, so the command runs: a broken hook must not lock the agent out of its shell. Pass `--fail-closed` to block instead. The guard is a convenience in front of the real gate, CI with `npm ci --ignore-scripts`.
 
-**The speed cache is a shortcut, not a security boundary.** An ALIVE verdict is kept in `$TMPDIR/autopsy-guard-<uid>/` (a private folder, one 0600 file per project; the guard's only write) and reused, for at most `--max-age` seconds, while the lockfile's sha512 and the size, mode and times (mtime and ctime) of every file under `node_modules` and `patches/` are unchanged. Checking that key costs one `stat` per file (about 0.15 s for 30,000 files), against seconds for a scan. Any write to a file moves its ctime, so an edit in place is noticed; but whoever can set the clock back or rewrite the disk underneath can forge those times, which is why the verdict expires. MONSTER and UNKNOWN results are never cached. Tool caches in `node_modules/.cache` and other top-level dot folders are left out of the key (no scan reads them).
+**The speed cache is a shortcut, not a security boundary.** An ALIVE verdict is kept in `$TMPDIR/autopsy-guard-<uid>/` (a private folder, 0600 files) and reused, for at most `--max-age` seconds, while the lockfile's sha512 and the size, mode and times (mtime and ctime) of every file under `node_modules` and `patches/` are unchanged. Checking that key costs one `stat` per file (about 0.1 s for 30,000 files), against seconds for a scan. Any write to a file moves its ctime, so an edit in place is noticed; but whoever can set the clock back or rewrite the disk underneath can forge those times, which is why the verdict expires. MONSTER and UNKNOWN results are never cached. Tool caches in `node_modules/.cache` and other top-level dot folders are left out of the key (no scan reads them). The same folder holds the last fingerprint each project was judged at (so a change is reported once) and the fingerprint taken before each command (removed by its PostToolUse, or after an hour).
 
-**Limits.** The guard reads the command line, not the scripts it calls: `make test`, `./run.sh` or a git hook that runs `npx` (husky) are not recognised. It verifies npm projects only.
+**Limits.** The guard verifies npm projects only. A shim is defence in depth, not a sandbox: a binary called by its absolute path (`/usr/bin/node`, `$NODE`, `process.execPath` in a child process) never meets it, `AUTOPSY_SHIM_VERIFIED` and `AUTOPSY_SHIM_BYPASS` are ordinary environment variables that anything in the session can set, and npm puts `node_modules/.bin` ahead of PATH inside `npm run` (a planted `.bin/node` is caught by the scan that ran before, as `BIN_LINK_HIJACKED`). For `node`, the project is the one holding the script it is given; with options before the script (`node --require x y.js`) the shim falls back to the working directory's project.
 
 ## MCP server
 
@@ -297,7 +329,7 @@ if (result.verdict !== 'ALIVE') process.exitCode = 1;
 - The crew compares files by content (sha512 and size), not by mode. A seal records the executable bit, so `--against` catches a mode change since the seal.
 - With `--offline`, a body missing from the npm cache is UNKNOWN, including a package that drifted from the lockfile to a version the cache does not hold. Registries that need authentication are not supported: their bodies are UNKNOWN.
 - The provenance organ checks the registry signature, the SLSA subject digest and the DSSE signature. It does not check the Fulcio certificate chain or Rekor inclusion. `npm audit signatures` does.
-- It never writes to `node_modules`, the npm cache or the lockfile. It writes only the files you name (`--report`, `--sarif`), for `autopsy seal` the seal, and for `autopsy guard` its speed cache in `$TMPDIR/autopsy-guard-<uid>/`.
+- It never writes to `node_modules`, the npm cache or the lockfile. It writes only the files you name (`--report`, `--sarif`), for `autopsy seal` the seal, for `autopsy guard` its speed cache in `$TMPDIR/autopsy-guard-<uid>/`, and for `autopsy shim` its shims (default `~/.autopsy/shims`) and the PATH line it appends to `$CLAUDE_ENV_FILE`.
 
 ## License
 
