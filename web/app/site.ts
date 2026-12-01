@@ -3,8 +3,8 @@
 /** "" locally, "/kiroween" on GitHub Pages (next.config.mjs sets it from PAGES_BASE_PATH). */
 export const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? '';
 
-/** Where the site is published; the page swaps in the real origin once it loads. */
-export const SITE_ORIGIN = 'https://philotheephilix.github.io';
+/** Where the site is published (next.config.mjs: SITE_ORIGIN, the Vercel production domain, or GitHub Pages). */
+export const SITE_ORIGIN = process.env.NEXT_PUBLIC_SITE_ORIGIN || 'https://philotheephilix.github.io';
 
 export const REPO_URL = 'https://github.com/Philotheephilix/kiroween';
 export const POWER_URL = `${REPO_URL}/tree/main/kiro-power`;
