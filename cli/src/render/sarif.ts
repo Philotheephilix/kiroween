@@ -193,7 +193,7 @@ export function toSarif(result: ScanResult, opts: SarifOptions = {}): unknown {
       {
         tool: {
           driver: {
-            name: 'Autopsy',
+            name: 'autopsy',
             semanticVersion: result.tool.version,
             version: result.tool.version,
             informationUri: INFORMATION_URI,

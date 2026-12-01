@@ -38,8 +38,8 @@ function CliPanel({ release }: { release: Release | null }) {
       <CodeBlock title="shell" label="the CLI commands" lang="sh" code={cliCommands(release?.version)} download={tarball(release)} />
       <p className="note">
         Node.js 22 or newer. Never run <code>npx</code> inside the project you check: it puts that project’s{' '}
-        <code>node_modules/.bin</code> first on <code>PATH</code>, so a tampered tree could replace the scanner. And <code>npx autopsy</code>{' '}
-        runs an unrelated package on npm, not this one: use <code>autopsy-cli</code>.
+        <code>node_modules/.bin</code> first on <code>PATH</code>, so a tampered tree could replace the scanner. The bare name{' '}
+        <code>autopsy</code> is an unrelated package on npm: install <code>autopsy-cli</code>.
       </p>
       <Unpublished release={release} />
     </>

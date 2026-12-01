@@ -9,7 +9,7 @@ import { VERSION } from '../version.js';
 /**
  * The seal (.kiro/specs/post-mortem, Requirement 2): a snapshot of every
  * installed package taken right after a trusted install, and a consultant
- * that holds node_modules to it later (`autopsy scan --against seal.json`).
+ * that holds node_modules to it later (`autopsy scan --against autopsy.seal.json`).
  *
  * The crew compares node_modules with what was published. The seal compares
  * it with what was installed, so it still has something to say where no
@@ -320,7 +320,7 @@ export function readSeal(file: string, pinned?: string): SealFile {
     throw new GateError(`${file} is not a seal: not valid JSON`);
   }
   if (!isRecord(json) || json['format'] !== SEAL_FORMAT) {
-    throw new GateError(`${file} is not a Autopsy seal (expected "format": "${SEAL_FORMAT}")`);
+    throw new GateError(`${file} is not an Autopsy seal (expected "format": "${SEAL_FORMAT}")`);
   }
   const ok =
     typeof json['tool'] === 'string' &&
