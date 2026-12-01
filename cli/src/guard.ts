@@ -10,7 +10,7 @@ import { findLockfile, foreignInstall, LedgerError, readLedger } from './lockfil
 import { clean } from './render/report.js';
 import { scan } from './scan.js';
 import { classifyCommand, readCommand, readsOnly, rewriteInstalls, scriptedInstalls } from './shell.js';
-import { cliPath, defaultShimDir, ensureShims, SHIM_TOOLS, shellWord, withShimPath } from './shim.js';
+import { cliPath, defaultShimDir, ensureShims, SHIM_TOOLS, shellWord, withShimPath, withoutShimPath } from './shim.js';
 import type { Flavor, Step } from './shell.js';
 import type { PatientResult, ReanimationReason, ScanOptions, ScanResult } from './types.js';
 import { overallVerdict, summarize } from './verdict.js';
@@ -799,7 +799,7 @@ function unknownLines(check: Check, args: GuardArgs): string[] {
 }
 
 function shown(command: string): string {
-  return oneLine(command, 120);
+  return oneLine(withoutShimPath(command), 120);
 }
 
 // ───────────────────────────── decisions ─────────────────────────────

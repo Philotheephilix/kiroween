@@ -762,7 +762,8 @@ describe('guard --shim: the runtime shims on PATH for Kiro (Requirement 8)', () 
     await tamper();
     const run = await guard(kiroPost(command));
     expect(run.code).toBe(GUARD_EXIT.BLOCK);
-    expect(run.err).toContain('changed during `export PATH=');
+    expect(run.err).toContain('changed during `./setup.sh`');
+    expect(run.err).not.toContain('export PATH=');
   });
 
   it('leaves read-only commands alone: no prefix, no structured output, so no new permission prompt', async () => {

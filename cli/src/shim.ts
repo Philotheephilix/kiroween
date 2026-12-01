@@ -74,6 +74,12 @@ export function withShimPath(command: string, dir: string): string | undefined {
   return command.startsWith(prefix) ? command : `${prefix}${command}`;
 }
 
+/** The command without a leading shim PATH line that withShimPath added (for naming the command in reports). */
+export function withoutShimPath(command: string): string {
+  const m = /^export PATH="(\/[\w@%+=,./~ -]*):\$\{PATH#([^}]*)\}"; /.exec(command);
+  return m && m[2] === `${m[1]}:` ? command.slice(m[0].length) : command;
+}
+
 export interface ShimSpec {
   tool: string;
   /** The shims' folder (absolute). */

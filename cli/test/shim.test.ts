@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { cachePathFor } from '../src/cache.js';
 import { main } from '../src/cli.js';
 import { classifyCommand } from '../src/shell.js';
-import { ensureShims, removeShims, runShim, SHIM_EXIT_BLOCK, SHIM_MARK, shimPathLine, shimScript, shimState, withShimPath } from '../src/shim.js';
+import { ensureShims, removeShims, runShim, SHIM_EXIT_BLOCK, SHIM_MARK, shimPathLine, shimScript, shimState, withShimPath, withoutShimPath } from '../src/shim.js';
 import { parseSri, sriOf } from '../src/sri.js';
 import { buildTgz, makeTempDir, removeDir, writeTree } from './helpers/tarballs.js';
 
@@ -405,5 +405,15 @@ describe.skipIf(!existsSync(DIST_CLI))('shims end to end on the built CLI', () =
     expect(blocked.stdout).toBe('');
     expect(String(blocked.stderr)).toContain('Autopsy shim: BLOCKED');
     expect(String(blocked.stderr)).toContain('FILE_MODIFIED index.js');
+  });
+});
+
+describe('withoutShimPath (naming the command in reports)', () => {
+  it('removes exactly the prefix withShimPath adds, and nothing else', () => {
+    const dir = '/home/u/.autopsy/shims';
+    const original = './setup.sh && ls -la';
+    expect(withoutShimPath(withShimPath(original, dir) as string)).toBe(original);
+    expect(withoutShimPath(original)).toBe(original);
+    expect(withoutShimPath('export PATH="/a:${PATH#/b:}"; ls')).toBe('export PATH="/a:${PATH#/b:}"; ls');
   });
 });
