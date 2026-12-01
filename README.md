@@ -15,10 +15,10 @@ Autopsy, an autopsy for `node_modules`, rebuilds every installed package from it
 | **Problem** | Your lockfile verifies the download. Nothing verifies what is on your disk now. |
 | **What it does** | Rebuilds each installed npm package from its verified published tarball and compares it with `node_modules`: four examiners vote ALIVE, MONSTER or UNKNOWN; a MONSTER exits 1. |
 | **Try it** | `npm i -g autopsy-cli@0.1.0` (not on npm yet: [install from a clone](#install)), then `autopsy scan` in a project with a `package-lock.json` (never `npx` from inside the project: [why](#install)), or the [tamper demo](#30-second-demo) from a clone. |
-| **Runs in** | A terminal, CI (a GitHub Action, with SARIF for code scanning), any MCP client, and Kiro (MCP settings and a Kiro power). |
+| **Runs in** | A terminal, CI (a GitHub Action, with SARIF for code scanning), any MCP client, Kiro (MCP settings and a Kiro power), and as an agent hook in Kiro and Claude Code that checks `node_modules` before the agent runs project code ([agent guard](#agent-guard)). |
 | **Beyond the crew** | `autopsy seal` records a trusted install and `--against` holds `node_modules` to it (git and `file:` bodies, file modes); `--advisories` looks every release up in OSV's malware advisories; `--sarif` writes alerts for GitHub code scanning ([more](#seal-sarif-and-advisories)). |
 | **Frankenstein fit** | It stitches dead sources into a true body, and the tool is itself stitched from parts never meant to meet ([below](#why-it-is-a-frankenstein)). |
-| **Built with Kiro** | Six specs (EARS requirements, designs with numbered correctness properties, tasks), steering, hooks, custom agents, MCP settings and a power ([how](#how-kiro-is-used)). |
+| **Built with Kiro** | Seven specs (EARS requirements, designs with numbered correctness properties, tasks), steering, hooks, custom agents, MCP settings and a power ([how](#how-kiro-is-used)). |
 | **Limits** | Catches tampering *after* publication. A release malicious as published is caught only when an OSV malware advisory names it (`--advisories`). npm lockfiles only ([all limits](#honest-limits)). |
 
 ## Why it is a Frankenstein
@@ -114,6 +114,7 @@ autopsy scan [dir]       # examine dir (default: .)
   --advisories            # also look releases up in OSV's malware advisories
 autopsy seal [dir]       # scan, then record the trusted install in autopsy.seal.json
   --out <file>            # write the seal somewhere else
+autopsy guard            # agent hook: reads a PreToolUse/PostToolUse event on stdin (see Agent guard)
 ```
 
 Exit codes: `0` no MONSTER (`? UNVERIFIED` when some bodies are UNKNOWN) · `1` MONSTER · `2` error · `3` UNKNOWN (under `--strict`, or when nothing could be verified). More in [`cli/README.md`](cli/README.md).
@@ -186,6 +187,40 @@ The action builds the CLI from its own source, fails the job on a MONSTER, write
   ```
   after `npm i -g autopsy-cli@0.1.0`. Do not launch it with `npx` from the workspace: the client starts it there, and npx would run whatever that workspace's `node_modules/.bin` holds.
 
+## Agent guard
+
+**Verify what's installed, before it runs.** `autopsy guard` is a hook for AI agents. Before the agent runs a shell command that executes project code (`npm test`, `npm run`, `npx`, `node file.js`, `vitest`, `next`, anything in `node_modules/.bin`, …), it verifies `node_modules` and blocks the command (exit 2) if a package was tampered with after publication, telling the agent which package, which finding, one fenced line of evidence and the remedy. npm installs get `--ignore-scripts` (rewritten in place for Kiro CLI 3.4+ and Claude Code) and are verified once they finish. `ls`, `git`, `cat` and the rest pass at once, silently.
+
+Kiro (`.kiro/hooks/autopsy-guard.json`, after `npm i -g autopsy-cli@0.1.0`; this repository ships its own in [`.kiro/hooks/guard-shell-commands.json`](.kiro/hooks/guard-shell-commands.json), which runs the local build):
+
+```json
+{
+  "version": "v1",
+  "hooks": [
+    { "name": "Autopsy guard", "trigger": "PreToolUse", "matcher": "shell",
+      "action": { "type": "command", "command": "autopsy guard --event pre" }, "timeout": 120 },
+    { "name": "Autopsy guard after installs", "trigger": "PostToolUse", "matcher": "shell",
+      "action": { "type": "command", "command": "autopsy guard --event post" }, "timeout": 120 }
+  ]
+}
+```
+
+Claude Code (`.claude/settings.json`):
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "autopsy guard --event pre", "timeout": 120 }] }],
+    "PostToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "autopsy guard --event post", "timeout": 120 }] }]
+  }
+}
+```
+
+- **It fails open.** When the guard itself cannot decide (an unreadable event, a bug), it warns and exits 1, and the command runs: a broken hook must not lock the agent out of its shell. `--fail-closed` blocks instead. An UNKNOWN body is a warning too; `--strict` blocks.
+- **The speed cache is a shortcut, not a security boundary.** An ALIVE verdict is reused while the lockfile and the size, mode and times (mtime, ctime) of every file in `node_modules` are unchanged, for at most `--max-age` seconds (default 600). Any write moves a file's ctime, but a changed clock or a disk rewritten underneath can forge times. MONSTER and UNKNOWN are never cached.
+- **The rewrite does not approve the install.** The host's own permission check still applies to the rewritten command, unless `--allow-rewrite`.
+- It reads the command line, not the scripts it calls (`make test`, a husky git hook), and it is no substitute for the CI gate. More in [`cli/README.md`](cli/README.md#agent-guard).
+
 ## Finding codes
 
 Every finding has a stable code, an organ and a severity. One `critical` finding makes a MONSTER; `warn` is a scar (suspicious but explainable); `info` is context. The full catalogue, with meaning and remedy, is the table in [`.kiro/specs/autopsy-crew/design.md`](.kiro/specs/autopsy-crew/design.md), mirrored in [`cli/src/catalogue.ts`](cli/src/catalogue.ts); a test fails if the two disagree, and the MCP tool `explain_finding` answers from it.
@@ -234,7 +269,8 @@ Besides comparing each package with its true body, graph-drift takes a census of
 .kiro/               specs, steering, hooks, custom agents, MCP settings
 cli/                 the npm package autopsy-cli (binary: autopsy)
   src/               types; engine (sri, tarball, lockfile, disk, census, cache, registry, reanimate, patches);
-                     crew/ (the four organs), consult/ (seal, advisories), catalogue, verdict, scan, gate, render/, mcp, cli, index (API)
+                     crew/ (the four organs), consult/ (seal, advisories), catalogue, verdict, scan, gate, render/, mcp,
+                     shell + guard (the agent hook), cli, index (API)
   test/              unit tests; test/crew/ per organ, test/properties/ the property-based tests
   scripts/demo.sh    the live tamper demo
 web/                 landing site and downloads (Next.js static export)
@@ -262,9 +298,9 @@ Built spec-first: the first five specs and the steering were committed before th
 
 | Artifact | What it is | How to use it |
 |---|---|---|
-| **6 specs** in [`.kiro/specs/`](.kiro/specs) | `reanimation-engine`, `autopsy-crew`, `cli-and-ci`, `mcp-server`, `landing-site`, `post-mortem`. Each is `requirements.md` (user stories with EARS criteria: *WHEN … THE engine SHALL …*) → `design.md` → `tasks.md` (each task cites its requirements). Four designs define 24 numbered correctness properties, e.g. *Property 1: SRI round-trip … Validates: Requirements 2.1, 2.2*. | Read a design before changing its module; continue or re-run work from `tasks.md`. Each property-based test in [`cli/test/properties/`](cli/test/properties) names the property it checks (`// Feature: cli-and-ci, Property 1: JSON mode is pure JSON`), and [`catalogue.test.ts`](cli/test/crew/catalogue.test.ts) fails if the finding table in the autopsy-crew design and [`catalogue.ts`](cli/src/catalogue.ts) disagree. |
+| **7 specs** in [`.kiro/specs/`](.kiro/specs) | `reanimation-engine`, `autopsy-crew`, `cli-and-ci`, `mcp-server`, `landing-site`, `post-mortem`, `agent-guard`. Each is `requirements.md` (user stories with EARS criteria: *WHEN … THE engine SHALL …*) → `design.md` → `tasks.md` (each task cites its requirements). Five designs define 28 numbered correctness properties, e.g. *Property 1: SRI round-trip … Validates: Requirements 2.1, 2.2*. | Read a design before changing its module; continue or re-run work from `tasks.md`. Each property-based test in [`cli/test/properties/`](cli/test/properties) names the property it checks (`// Feature: cli-and-ci, Property 1: JSON mode is pure JSON`), and [`catalogue.test.ts`](cli/test/crew/catalogue.test.ts) fails if the finding table in the autopsy-crew design and [`catalogue.ts`](cli/src/catalogue.ts) disagree. |
 | **4 steering files** in [`.kiro/steering/`](.kiro/steering) | `product.md` (vocabulary, verdict rules, honest limits), `tech.md`, `structure.md` (always included) and `crew-organs.md` (included only for files under `cli/src/crew/`, the crew's tests and `cli/src/verdict.ts`). | Nothing to do: Kiro adds them to the agent's context. Edit them when a rule changes. |
-| **3 hooks** in [`.kiro/hooks/`](.kiro/hooks) | [`cli-checks-on-save`](.kiro/hooks/cli-checks-on-save.json): typecheck and offline tests when a `.ts` file under `cli/src` or `cli/test` is saved. [`autopsy-on-lockfile-save`](.kiro/hooks/autopsy-on-lockfile-save.json): an agent prompt that runs `autopsy_project` over MCP when a lockfile is saved and lists every MONSTER and UNKNOWN with its evidence. [`spec-drift-on-stop`](.kiro/hooks/spec-drift-on-stop.json): when the agent stops after editing `cli/src`, compares task checkboxes and the finding table with the code. | Each fires on its trigger once Kiro loads `.kiro/hooks/`; set `"enabled": false` to turn one off. The lockfile hook needs the MCP server below (build the CLI first). |
+| **4 hook files** in [`.kiro/hooks/`](.kiro/hooks) | [`guard-shell-commands`](.kiro/hooks/guard-shell-commands.json): `autopsy guard` (from the local build) before every shell command, blocking project code that would run from a tampered `node_modules`, and after npm installs ([agent guard](#agent-guard)). [`cli-checks-on-save`](.kiro/hooks/cli-checks-on-save.json): typecheck and offline tests when a `.ts` file under `cli/src` or `cli/test` is saved. [`autopsy-on-lockfile-save`](.kiro/hooks/autopsy-on-lockfile-save.json): an agent prompt that runs `autopsy_project` over MCP when a lockfile is saved and lists every MONSTER and UNKNOWN with its evidence. [`spec-drift-on-stop`](.kiro/hooks/spec-drift-on-stop.json): when the agent stops after editing `cli/src`, compares task checkboxes and the finding table with the code. | Each fires on its trigger once Kiro loads `.kiro/hooks/`; set `"enabled": false` to turn one off. The lockfile hook needs the MCP server below, and the guard needs `cli/dist` (build the CLI first; without it the guard fails open with a warning). |
 | **5 custom agents** in [`.kiro/agents/`](.kiro/agents) | [`coroner`](.kiro/agents/coroner.json): runs autopsies over MCP and explains verdicts; file writes and shell are denied. One maintainer per organ ([`byte-diff`](.kiro/agents/byte-diff.json), `script-sniffer`, `provenance`, `graph-drift`): each may write only its organ source and its tests, and runs those tests at session start. Prompts are in [`prompts/`](.kiro/agents/prompts). | Start a Kiro session with one of them: ask the coroner whether `node_modules` in a path was tampered with, or ask an organ's maintainer to change what that organ flags. |
 | **MCP settings** [`.kiro/settings/mcp.json`](.kiro/settings/mcp.json) | This workspace's `autopsy` server, run from the local build (`node cli/dist/cli.js mcp`), with its three read-only tools auto-approved. | `npm --prefix cli ci && npm --prefix cli run build`, then the tools are available to Kiro's agent in this repo. In your own project use the global `autopsy mcp` from [MCP and Kiro](#mcp-and-kiro). |
 | **Kiro power** [`kiro-power/`](kiro-power) | [`plugin.json`](kiro-power/plugin.json) (name and the keywords that activate it), [`mcp.json`](kiro-power/mcp.json) (`autopsy mcp`, after `npm i -g autopsy-cli@0.1.0`) and the [`autopsy` skill](kiro-power/skills/autopsy/SKILL.md) (when to run an autopsy and how to read each verdict). | Powers panel → **Add Custom Power** → import from the repository URL or from the `kiro-power/` folder, then ask whether `node_modules` has been tampered with. |

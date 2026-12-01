@@ -1,0 +1,27 @@
+# Tasks: Agent guard
+
+- [x] 1. `shell.ts`: the command reader (quotes, separators, redirections, substitutions, wrappers, `cd`/`--prefix`, PowerShell flavour) and the classification tables
+  - Unit tests in `test/shell.test.ts`; Properties 1–3 in `test/properties/guard.prop.test.ts`
+  - _Requirements: 2.1–2.7, 4.1_
+- [x] 2. `guard.ts`: event reading (1 MiB cap, timeout), event kind, host detection, fail-open / `--fail-closed`, options
+  - Unit tests in `test/guard.test.ts` (`failing open`, `event parsing`); Property 4
+  - _Requirements: 1.1–1.5_
+- [x] 3. PreToolUse: cache-first then online scan of the misses, MONSTER block message with fenced evidence, UNKNOWN warning and `--strict`, nothing-to-verify cases, install-then-run block
+  - `test/guard.test.ts` (`commands that run project code`)
+  - _Requirements: 3.1–3.6_
+- [x] 4. Installs: `--ignore-scripts` rewrite as Kiro V3 / Claude Code `updatedInput` (every field kept), `ask` by default and `--allow-rewrite`, block with the command to rerun elsewhere, yarn/pnpm/bun warning
+  - `test/guard.test.ts` (`npm installs`, `Claude Code events`)
+  - _Requirements: 4.1–4.4_
+- [x] 5. PostToolUse: verify after a successful npm install; ALIVE line (Claude Code `additionalContext`), MONSTER on stdout and stderr with exit 2
+  - `test/guard.test.ts` (`after an install`)
+  - _Requirements: 5.1–5.4_
+- [x] 6. Speed cache: fingerprint, private folder and atomic 0600 file, ALIVE only, `--max-age`, corrupt and foreign files ignored
+  - `test/guard.test.ts` (`the speed cache`)
+  - _Requirements: 6.1–6.5_
+- [x] 7. `cli.ts`: `autopsy guard` subcommand, help text, process failure code for the guard
+  - `test/guard.test.ts` (`runs through autopsy guard in main`)
+  - _Requirements: 1.4_
+- [x] 8. Hooks and docs: `.kiro/hooks/guard-shell-commands.json`; copy-paste Kiro hook file in the power's skill; Kiro and Claude Code snippets, fail-open choice and cache caveat in `README.md` and `cli/README.md`; steering `structure.md`
+  - _Requirements: 7.1–7.3_
+- [ ] 9. Live check in a Kiro CLI V3 session and a Claude Code session: a tampered project's `npm test` is blocked and the agent reads the reason; an `npm install` runs rewritten; PostToolUse output reaches the agent
+  - _Requirements: 3.2, 4.2, 5.1, 5.2_

@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, lstatSync, readFileSync, realpathSync, rmSy
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { GUARD_EXIT, runGuard } from './guard.js';
 import { checkCacheDir, checkLauncher, currentLauncher, emptyScanError, GateError, gateResult, levenshtein, locateProject, onlyError } from './gate.js';
 import type { Launcher, ProjectLocation } from './gate.js';
 import { advisoryExaminer, AdvisoryError, advisoryScope, createAdvisoryClient, emptyTally, ledgerPairs, lookedNothingUp, publicRegistryHosts, unnamedPorts } from './consult/advisories.js';
@@ -51,6 +52,8 @@ export interface CliIo {
   launcher?: Launcher;
   /** Replaces fetch for the advisory database (tests). */
   fetch?: typeof fetch;
+  /** `autopsy guard`'s speed-cache folder (tests). */
+  guardStateDir?: string;
 }
 
 
@@ -68,6 +71,7 @@ export function safeJson(value: unknown): string {
 
 export const USAGE = `Usage: autopsy [scan] [dir] [options]
        autopsy seal [dir] [--out <file>] [options]
+       autopsy guard [--event pre|post] [options] < hook-event.json
        autopsy mcp
 
 Reanimates every package in node_modules from its published tarball and
@@ -103,6 +107,10 @@ Commands:
                       (--out, default ${DEFAULT_SEAL_FILE} in the project); refused
                       when a body is a MONSTER. Run it right after a trusted install,
                       installed the way it will be scanned (npm ci --ignore-scripts).
+  guard               an agent hook (Kiro, Claude Code): before a shell command
+                      that runs project code, verify node_modules and block it
+                      on a MONSTER; give npm installs --ignore-scripts and verify
+                      them after (\`autopsy guard --help\`)
   mcp                 serve the autopsy as MCP tools over stdio
 
 Exit codes: 0 ALIVE · 1 MONSTER · 2 error · 3 UNKNOWN (under --strict, or
@@ -159,7 +167,7 @@ function usageMessage(error: unknown): string {
   return text.split('\n')[0] ?? text;
 }
 
-const COMMANDS = ['scan', 'seal', 'mcp', 'help', 'version'];
+const COMMANDS = ['scan', 'seal', 'guard', 'mcp', 'help', 'version'];
 
 /** The command a word was probably meant to be: one edit away, or two for a longer word with the right first letter. */
 function commandTypo(word: string): string | undefined {
@@ -590,6 +598,19 @@ function fail(io: CliIo, message: string, json: boolean): number {
 
 /** Runs the CLI and resolves to the exit code; never calls process.exit itself (except on a signal mid-scan). */
 export async function main(argv: readonly string[], io: CliIo = defaultIo()): Promise<number> {
+  // The guard speaks the agent-hook contract (0 allow, 2 block, else warn), with options of its own.
+  if (argv[0] === 'guard') {
+    return runGuard(argv.slice(1), {
+      stdin: io.stdin ?? process.stdin,
+      stdout: io.stdout,
+      stderr: io.stderr,
+      env: io.env,
+      ...(io.cwd !== undefined ? { cwd: io.cwd } : {}),
+      ...(io.scan !== undefined ? { scan: io.scan } : {}),
+      ...(io.launcher !== undefined ? { launcher: io.launcher } : {}),
+      ...(io.guardStateDir !== undefined ? { stateDir: io.guardStateDir } : {}),
+    });
+  }
   let args: CliArgs;
   try {
     args = parseCli(argv, io.cwd ?? process.cwd());
@@ -648,7 +669,7 @@ export interface GuardedProcess {
  * quietly with the verdict's code once it is known. Any other write failure
  * (a full disk) is one line and exit 2. Nothing ever prints a stack trace.
  */
-export function guardProcess(proc: GuardedProcess = process): { settle(code: number): void; readonly decided: boolean } {
+export function guardProcess(proc: GuardedProcess = process, failCode: number = EXIT.ERROR): { settle(code: number): void; readonly decided: boolean } {
   let settled: number | undefined;
   let readerGone = false;
   /** Set when the guard itself ends the run with a message (a crash, a failed write). */
@@ -669,13 +690,13 @@ export function guardProcess(proc: GuardedProcess = process): { settle(code: num
     }
     stopped = true;
     say(`cannot write to stdout: ${error.message}`);
-    proc.exit(EXIT.ERROR);
+    proc.exit(failCode);
   });
   proc.stderr.on('error', () => undefined);
   const crash = (error: unknown): void => {
     stopped = true;
     say(`unexpected error: ${error instanceof Error ? error.message : String(error)}`);
-    proc.exit(EXIT.ERROR);
+    proc.exit(failCode);
   };
   proc.on('uncaughtException', crash);
   proc.on('unhandledRejection', crash);
@@ -690,15 +711,26 @@ export function guardProcess(proc: GuardedProcess = process): { settle(code: num
   };
 }
 
+/**
+ * The exit code for a run that dies before it decides: 2 (error) for the
+ * autopsy; for `autopsy guard`, 1 (warn, allow: it fails open) or 2 under --fail-closed.
+ */
+export function failureCode(argv: readonly string[]): number {
+  if (argv[0] !== 'guard') return EXIT.ERROR;
+  return argv.includes('--fail-closed') ? GUARD_EXIT.BLOCK : GUARD_EXIT.WARN;
+}
+
 if (isEntryPoint()) {
-  const guard = guardProcess();
+  const argv = process.argv.slice(2);
+  const failCode = failureCode(argv);
+  const guard = guardProcess(process, failCode);
   // Should the event loop ever drain before main settles (a lost promise), that is an error, never a pass.
-  process.exitCode = EXIT.ERROR;
+  process.exitCode = failCode;
   process.on('exit', (code) => {
     // 130/143: an interrupt, which guardTerminal has already reported.
     if (!guard.decided && code !== 130 && code !== 143) process.stderr.write('autopsy: the run stopped before it finished; nothing was decided, so this is not a pass\n');
   });
-  void main(process.argv.slice(2)).then((code) => {
+  void main(argv).then((code) => {
     process.exitCode = code;
     guard.settle(code);
     // Idle keep-alive sockets must not hold the verdict hostage.

@@ -1,0 +1,29 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Autopsy guard before shell commands",
+      "description": "Before the agent runs a shell command that executes project code (npm test/run/start/exec, npx, node, vitest, tsx, node_modules/.bin/…), verify node_modules with Autopsy and block the command (exit 2) if a package was tampered with after publication. npm installs get --ignore-scripts. Anything else (ls, git, cat, …) is allowed at once. Uses this repository's own build (npm --prefix cli run build); if cli/dist is missing the hook fails open with a warning.",
+      "trigger": "PreToolUse",
+      "matcher": "shell",
+      "action": {
+        "type": "command",
+        "command": "node cli/dist/cli.js guard --event pre"
+      },
+      "timeout": 120,
+      "enabled": true
+    },
+    {
+      "name": "Autopsy guard after npm installs",
+      "description": "After the agent runs an npm install (install, ci, add, update, …), verify the node_modules it left and tell the agent: ALIVE (install scripts were skipped; run npm rebuild if they are needed), or MONSTER with the evidence and the remedy.",
+      "trigger": "PostToolUse",
+      "matcher": "shell",
+      "action": {
+        "type": "command",
+        "command": "node cli/dist/cli.js guard --event post"
+      },
+      "timeout": 120,
+      "enabled": true
+    }
+  ]
+}

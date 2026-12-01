@@ -143,13 +143,13 @@ export const KIRO: KiroTile[] = [
   {
     path: '.kiro/specs/',
     href: '.kiro/specs',
-    items: ['reanimation-engine', 'autopsy-crew', 'cli-and-ci', 'mcp-server', 'landing-site', 'post-mortem'],
+    items: ['reanimation-engine', 'autopsy-crew', 'cli-and-ci', 'mcp-server', 'landing-site', 'post-mortem', 'agent-guard'],
   },
   { path: '.kiro/steering/', href: '.kiro/steering', items: ['product', 'tech', 'structure', 'crew-organs'] },
   {
     path: '.kiro/hooks/',
     href: '.kiro/hooks',
-    items: ['CLI checks on save', 'autopsy on lockfile save', 'spec drift on stop'],
+    items: ['CLI checks on save', 'autopsy on lockfile save', 'spec drift on stop', 'guard shell commands'],
   },
   { path: '.kiro/agents/', href: '.kiro/agents', items: ['coroner', '4 organ maintainers'] },
   { path: '.kiro/settings/mcp.json', href: '.kiro/settings/mcp.json', items: ['the autopsy MCP server'] },

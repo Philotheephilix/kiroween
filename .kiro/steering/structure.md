@@ -5,7 +5,7 @@ inclusion: always
 # Repository structure
 
 ```
-.kiro/                 specs, steering, hooks, custom agents, MCP settings (this folder)
+.kiro/                 specs, steering, hooks (incl. guard-shell-commands: autopsy guard before shell commands), custom agents, MCP settings (this folder)
 cli/                   the npm package `autopsy-cli` (binary: autopsy)
   src/types.ts         the shared contract; every module codes against it
   src/sri.ts           Subresource-Integrity parse/verify (sha512/384/256/1)
@@ -25,10 +25,13 @@ cli/                   the npm package `autopsy-cli` (binary: autopsy)
   src/gate.ts          around a scan: project lookup, launcher refusal, --cache/--only checks, empty scan, nothing verified ⇒ UNKNOWN
   src/render/          ansi.ts (colour), report.ts (plain report), live.ts (TTY view), github.ts (annotations, step summary)
   src/mcp.ts           MCP server (stdio, JSON-RPC 2.0)
+  src/shell.ts         shell command reader for the guard: steps that run project code / install, their directories, the --ignore-scripts rewrite
+  src/guard.ts         `autopsy guard`: the Kiro / Claude Code PreToolUse+PostToolUse hook (verify before code runs, fail open, ALIVE speed cache in $TMPDIR)
   src/cli.ts           argument parsing, output modes and exit codes
   src/index.ts         public API (scan, formatReport, createStyle, CATALOGUE, types)
   src/version.ts       version read from package.json
-  test/*.test.ts       unit tests, one per module (render/report.ts and live.ts ↔ render.test.ts, render/github.ts ↔ github.test.ts), plus e2e.test.ts
+  test/*.test.ts       unit tests, one per module (render/report.ts and live.ts ↔ render.test.ts, render/github.ts ↔ github.test.ts), plus e2e.test.ts;
+                       guard.test.ts drives `autopsy guard` end to end on fixture projects
   test/crew/           one test per organ, shared.test.ts, catalogue.test.ts (design table = catalogue.ts),
                        real-world.test.ts, provenance.live.test.ts (live registry)
   test/properties/     property-based tests (fast-check), each naming the spec property it checks

@@ -49,6 +49,7 @@ Something was stitched into node_modules after publication. Reinstall with `npm 
 |---|---|
 | `scan [dir]` | The autopsy (the default command). `dir` holds `package-lock.json` or `npm-shrinkwrap.json`, or is that lockfile itself. Default: `.`. From a subdirectory, the nearest parent with a lockfile is scanned, as npm would, and stderr says which one. A path that does not exist, or a file that is not a lockfile, is an error (exit 2) |
 | `seal [dir]` | Scan, then record the trusted install in a seal (see [The seal](#the-seal)). Refused when a body is a MONSTER |
+| `guard` | An agent hook for Kiro and Claude Code: verify `node_modules` before a shell command runs project code (see [Agent guard](#agent-guard)) |
 | `mcp` | Serve the autopsy as MCP tools over stdio (see below) |
 | `--offline` | Use the npm cache only and never touch the network. The provenance organ abstains, and bodies missing from the cache are UNKNOWN |
 | `--strict` | Exit 3 when any body is UNKNOWN |
@@ -195,6 +196,62 @@ Its other inputs are `sarif: true` (writes `$RUNNER_TEMP/autopsy.sarif`; upload 
 
 Its outputs: `verdict` (`ALIVE`, `UNVERIFIED`, `UNKNOWN`, `MONSTER`, or `ERROR` when the scan did not run), `monster`, `alive` and `unknown` (counts), `report`, the path of the JSON report in `$RUNNER_TEMP`, and `sarif`, the path of the SARIF file when `sarif: true`.
 
+## Agent guard
+
+**Verify what's installed, before it runs.** `autopsy guard` is a hook for AI agents. Kiro and Claude Code run it before and after every shell command the agent wants to run, and pipe it the hook event (JSON) on stdin.
+
+- Before a command that **runs project code** (`npm test`, `npm run …`, `npm start`, `npm exec`, `npx …`, `node file.js`, `tsx`, `vitest`, `jest`, `next`, `vite`, `webpack`, anything in `node_modules/.bin`, `pnpm`/`yarn` run, `npm rebuild`), it verifies the project's `node_modules`. A MONSTER blocks the command (exit 2) and tells the agent which package, which finding codes, one line of fenced evidence and the remedy. An UNKNOWN body is a warning (exit 1; `--strict` blocks). It reads the npm cache first and asks the registry only for the bodies the cache lacks, so a cold cache never passes silently.
+- An **npm install** (`install`, `i`, `ci`, `add`, `update`, …) gets `--ignore-scripts`: Kiro CLI 3.4+ and Claude Code receive the rewritten command as `updatedInput` (every other `tool_input` field is kept); other hosts get a block (exit 2) with the command to rerun. After the install, the PostToolUse hook verifies `node_modules` and tells the agent it is ALIVE, and to run `npm rebuild` if the project needs its install scripts (that command is verified first too). An install followed by project code in one command (`npm ci && npm test`) is blocked: the agent is told to run the install alone first. yarn, pnpm and bun installs are left alone, with a warning that Autopsy verifies npm installs only.
+- **Anything else** (`ls`, `git`, `cat`, `grep`, `echo npm test`, …) is allowed at once, with no scan and no output.
+
+**Kiro** (`.kiro/hooks/autopsy-guard.json` in a workspace, or `~/.kiro/hooks/` for every workspace in CLI V3), after `npm i -g autopsy-cli@0.1.0`:
+
+```json
+{
+  "version": "v1",
+  "hooks": [
+    { "name": "Autopsy guard", "trigger": "PreToolUse", "matcher": "shell",
+      "action": { "type": "command", "command": "autopsy guard --event pre" }, "timeout": 120 },
+    { "name": "Autopsy guard after installs", "trigger": "PostToolUse", "matcher": "shell",
+      "action": { "type": "command", "command": "autopsy guard --event post" }, "timeout": 120 }
+  ]
+}
+```
+
+**Claude Code** (`.claude/settings.json`, or `~/.claude/settings.json`):
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "autopsy guard --event pre", "timeout": 120 }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "autopsy guard --event post", "timeout": 120 }] }
+    ]
+  }
+}
+```
+
+| Option | Meaning |
+|---|---|
+| `--event pre\|post` | Which hook this is (default: the event's `hook_event_name`) |
+| `--offline` | Never use the network; bodies missing from the npm cache stay UNKNOWN |
+| `--strict` | Block when a body cannot be verified |
+| `--max-age <s>` | Reuse an ALIVE verdict for at most this long while `node_modules` looks unchanged (default 600; `0` never) |
+| `--fail-closed` | Block (exit 2) when the guard itself fails, instead of failing open |
+| `--rewrite` | Print the structured `updatedInput` rewrite whatever the host |
+| `--allow-rewrite` | Approve the rewritten install (`permissionDecision: "allow"`). By default the host's own permission check still applies (Kiro gets `"ask"`, Claude Code no decision) |
+| `--cache <dir>`, `--registry <url>` | As for `scan` |
+
+Exit codes follow the hook contract: `0` allow, `2` block (stderr goes to the agent), `1` a warning shown to the user, then allow.
+
+**It fails open.** If the guard cannot decide (an unreadable event, a bad option, a bug), it prints a warning and exits 1, so the command runs: a broken hook must not lock the agent out of its shell. Pass `--fail-closed` to block instead. The guard is a convenience in front of the real gate, CI with `npm ci --ignore-scripts`.
+
+**The speed cache is a shortcut, not a security boundary.** An ALIVE verdict is kept in `$TMPDIR/autopsy-guard-<uid>/` (a private folder, one 0600 file per project; the guard's only write) and reused, for at most `--max-age` seconds, while the lockfile's sha512 and the size, mode and times (mtime and ctime) of every file under `node_modules` and `patches/` are unchanged. Checking that key costs one `stat` per file (about 0.15 s for 30,000 files), against seconds for a scan. Any write to a file moves its ctime, so an edit in place is noticed; but whoever can set the clock back or rewrite the disk underneath can forge those times, which is why the verdict expires. MONSTER and UNKNOWN results are never cached. Tool caches in `node_modules/.cache` and other top-level dot folders are left out of the key (no scan reads them).
+
+**Limits.** The guard reads the command line, not the scripts it calls: `make test`, `./run.sh` or a git hook that runs `npx` (husky) are not recognised. It verifies npm projects only.
+
 ## MCP server
 
 `autopsy mcp` speaks MCP over stdio (JSON-RPC 2.0, one message per line; logs go to stderr). It has three read-only tools:
@@ -240,7 +297,7 @@ if (result.verdict !== 'ALIVE') process.exitCode = 1;
 - The crew compares files by content (sha512 and size), not by mode. A seal records the executable bit, so `--against` catches a mode change since the seal.
 - With `--offline`, a body missing from the npm cache is UNKNOWN, including a package that drifted from the lockfile to a version the cache does not hold. Registries that need authentication are not supported: their bodies are UNKNOWN.
 - The provenance organ checks the registry signature, the SLSA subject digest and the DSSE signature. It does not check the Fulcio certificate chain or Rekor inclusion. `npm audit signatures` does.
-- It never writes to `node_modules`, the npm cache or the lockfile. It writes only the files you name (`--report`, `--sarif`) and, for `autopsy seal`, the seal.
+- It never writes to `node_modules`, the npm cache or the lockfile. It writes only the files you name (`--report`, `--sarif`), for `autopsy seal` the seal, and for `autopsy guard` its speed cache in `$TMPDIR/autopsy-guard-<uid>/`.
 
 ## License
 
