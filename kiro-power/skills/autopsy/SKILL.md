@@ -64,7 +64,7 @@ What it does to your shell commands, and how to react:
 - **An install and project code in one command** (`npm ci && npm test`) is blocked: run the install alone, then the rest.
 - A warning that bodies `could not verify` means UNKNOWN, not ALIVE: say so to the user.
 - **Every shell command starts with `export PATH="…/.autopsy/shims:…";`** (`--shim`): that puts Autopsy's runtime shims first on PATH, so the `node`, `npm` and `npx` that `make`, a script or a git hook starts are verified too. Kiro shows the rewritten command in its usual permission prompt, if it would have shown one. Leave the prefix as it is; do not strip it, and do not call node by an absolute path to avoid it.
-- **`Autopsy shim: BLOCKED …` and exit code 126** from a command you ran (`make test`, `./run.sh`, `git commit`) means a shim refused to start node or npm on a tampered `node_modules`. React exactly as to a guard block: tell the user and follow the remedy; never set `AUTOPSY_SHIM_BYPASS`.
+- **`Autopsy shim: BLOCKED …` and exit code 126** from a command you ran (`make test`, `./run.sh`, `git commit`) means a shim refused to start node or npm on a tampered `node_modules`. React exactly as to a guard block: tell the user and follow the remedy; never bypass the shim.
 - **After any command**, the hook checks whether `node_modules` changed. ``changed during `<cmd>`, and it is a MONSTER now`` means that command (a setup script, a copy, a generator) altered installed packages: stop, tell the user which command and which files, and do not run project code until the tree is reinstalled. `… and was re-verified ALIVE` needs no action.
 
 ## Reading the verdict

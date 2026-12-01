@@ -1027,6 +1027,11 @@ export async function runGuard(argv: readonly string[], io: GuardIo): Promise<nu
 
 // ───────────────────────────── the runtime shims' check ─────────────────────────────
 
+/** npm's own name for a command that changes node_modules (`$npm_command` in the scripts it runs). */
+const NPM_INSTALL_COMMANDS: ReadonlySet<string> = new Set(['install', 'ci', 'update', 'uninstall', 'dedupe', 'prune', 'link', 'install-test', 'install-ci-test', 'audit']);
+/** The lifecycle scripts npm runs while it installs (`$npm_lifecycle_event`). */
+const INSTALL_LIFECYCLE: ReadonlySet<string> = new Set(['preinstall', 'install', 'postinstall', 'preprepare', 'prepare', 'postprepare']);
+
 /**
  * `autopsy shim check --cwd <dir> --tool <name> -- <args…>` (Requirement 8):
  * what a runtime shim asks before it runs the real tool. The tool and its
@@ -1070,6 +1075,25 @@ export async function runShimCheck(argv: readonly string[], io: GuardIo): Promis
     const checks: Check[] = [];
     for (const root of roots) checks.push(await verify(root, args, sight));
     const where = `${shown(command)}\` in ${clean(cwd)}`;
+    // An install script run while npm is still installing sees a tree the lockfile does not describe yet (a new
+    // link, a new folder): layout findings alone (graph-drift) do not block it; the guard verifies the tree when the
+    // install ends. A changed file, an added install script or a broken signature still does.
+    const installing = NPM_INSTALL_COMMANDS.has(io.env['npm_command'] ?? '') && INSTALL_LIFECYCLE.has(io.env['npm_lifecycle_event'] ?? '');
+    const settling: string[] = [];
+    if (installing) {
+      for (const c of checks) {
+        if (c.status !== 'monster' || c.result === undefined) continue;
+        const layoutOnly = (p: PatientResult): boolean => p.organs.every((o) => o.organ === 'graph-drift' || o.findings.every((f) => f.severity !== 'critical'));
+        const monsters = c.result.patients.filter((p) => p.verdict === 'MONSTER');
+        if (monsters.every(layoutOnly)) {
+          settling.push(...monsters.map((p) => oneLine(p.id, 120)));
+          c.status = 'alive';
+        }
+      }
+    }
+    if (settling.length > 0) {
+      err(`Autopsy shim: npm is installing (${oneLine(io.env['npm_lifecycle_event'] ?? '', 20)} script); ${settling.slice(0, 3).join(', ')}${settling.length > 3 ? ` (+${settling.length - 3} more)` : ''} ${settling.length === 1 ? 'differs' : 'differ'} from the lockfile only in layout, as an install in progress does. Running ${tool}; Autopsy verifies node_modules once the install ends.`);
+    }
     const monsters = checks.filter((c) => c.status === 'monster');
     if (monsters.length > 0) {
       err(
@@ -1090,7 +1114,7 @@ export async function runShimCheck(argv: readonly string[], io: GuardIo): Promis
       }
       err(unknowns.flatMap((c) => unknownLines(c, args)).map((l) => `Autopsy shim: ${l} Running ${tool} anyway (AUTOPSY_SHIM_STRICT=1 refuses instead).`).join('\n'));
     }
-    if (!steps.some((s) => s.kind === 'installs')) out(path.resolve(roots[0] as string));
+    if (!steps.some((s) => s.kind === 'installs') && !installing) out(path.resolve(roots[0] as string));
     return GUARD_EXIT.ALLOW;
   } catch (error) {
     const e = error instanceof Error ? error : new Error(String(error));

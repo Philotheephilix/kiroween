@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, symlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -767,6 +767,24 @@ describe('autopsy shim check: what a shim asks before it runs a tool', () => {
     expect(await check('node', ['-e', '1'], '/')).toMatchObject({ code: 0, out: '', scans: [] });
     await mkdir(path.join(work, 'bare'));
     expect(await check('npx', ['cowsay'], path.join(work, 'bare'))).toMatchObject({ code: 0, out: '', scans: [] });
+  });
+
+  it('lets an install script run while npm is still laying the tree out, but not on a changed file', async () => {
+    await cleanProject();
+    await mkdir(path.join(work, 'localpkg'));
+    await writeFile(path.join(work, 'localpkg/package.json'), '{"name":"localpkg","version":"1.0.0"}');
+    await symlink(path.join(work, 'localpkg'), path.join(root, 'node_modules/localpkg'));
+    const env = { npm_command: 'install', npm_lifecycle_event: 'postinstall' };
+    // Outside an install, the unrecorded link is a MONSTER (graph-drift).
+    expect((await check('node', ['-e', '1'])).code).toBe(GUARD_EXIT.BLOCK);
+    const during = await check('node', ['-e', '1'], path.join(root, 'node_modules/localpkg'), env);
+    expect(during.code).toBe(0);
+    expect(during.out).toBe('');
+    expect(during.err).toContain('npm is installing (postinstall script); node_modules/localpkg differs from the lockfile only in layout');
+    // npm rebuild changes nothing: no leniency there.
+    expect((await check('node', ['-e', '1'], root, { npm_command: 'rebuild', npm_lifecycle_event: 'postinstall' })).code).toBe(GUARD_EXIT.BLOCK);
+    await tamper();
+    expect((await check('node', ['-e', '1'], root, env)).code).toBe(GUARD_EXIT.BLOCK);
   });
 
   it('warns about an UNKNOWN body and runs the tool, or blocks under AUTOPSY_SHIM_STRICT=1', async () => {
