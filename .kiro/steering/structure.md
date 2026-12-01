@@ -6,6 +6,7 @@ inclusion: always
 
 ```
 .kiro/                 specs, steering, hooks (incl. guard-shell-commands: autopsy guard before shell commands), custom agents, MCP settings (this folder)
+.claude/settings.json  Claude Code hooks: the same autopsy guard before and after Bash commands (runs cli/dist)
 cli/                   the npm package `autopsy-cli` (binary: autopsy)
   src/types.ts         the shared contract; every module codes against it
   src/sri.ts           Subresource-Integrity parse/verify (sha512/384/256/1)

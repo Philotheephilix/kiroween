@@ -25,5 +25,7 @@
   - _Requirements: 7.1–7.3_
 - [x] 9. Live check in a Kiro CLI V3 session (Kiro CLI 3.8.0, headless, `--trust-all-tools`): a tampered project's `npm test` is blocked before it runs and the agent reads and relays the reason; the agent's `npm install is-even` runs as `npm install --ignore-scripts is-even` (rewrite applied under the `ask` decision); on a clean project `npm test` is allowed and runs
   - _Requirements: 3.2, 4.2, 5.1_
-- [ ] 10. Live check that PostToolUse output reaches the agent in Kiro CLI V3, and the same checks in a Claude Code session
+- [x] 10. Live check in a Claude Code session (Claude Code 2.1.333, `claude -p`, project `.claude/settings.json`): a tampered project's `npm test` is blocked before it runs and the agent relays the reason; `npm install <canary.tgz>` runs as `npm install --ignore-scripts …` and the canary's postinstall never runs; the PostToolUse check runs and reports an unverifiable (file:) body; on a clean project `npm test` is allowed and runs. This repository ships `.claude/settings.json` with the guard hooks
+  - _Requirements: 3.2, 4.2, 5.1, 5.2_
+- [ ] 11. Live check that a PostToolUse message reaches the agent (not only the user) in Kiro CLI V3
   - _Requirements: 5.2_

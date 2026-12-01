@@ -205,7 +205,7 @@ Kiro (`.kiro/hooks/autopsy-guard.json`, after `npm i -g autopsy-cli@0.1.0`; this
 }
 ```
 
-Claude Code (`.claude/settings.json`):
+Claude Code (`.claude/settings.json`). This repository ships one that runs its own build (`node "$CLAUDE_PROJECT_DIR/cli/dist/cli.js" guard …`; build the CLI first). In your projects, after `npm i -g autopsy-cli@0.1.0`:
 
 ```json
 {
