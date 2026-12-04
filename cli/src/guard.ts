@@ -836,7 +836,7 @@ function shimmed(command: string, args: GuardArgs, io: GuardIo, warnings: string
     warnings.push(`Autopsy guard: could not install the runtime shims in ${clean(dir)}: ${oneLine((error as Error).message, 300)}; the command runs without them.`);
     return undefined;
   }
-  const prefixed = withShimPath(command, dir);
+  const prefixed = withShimPath(command, dir, io.env['SHELL']);
   if (prefixed === undefined) warnings.push(`Autopsy guard: the shim folder ${clean(dir)} has characters a PATH prefix cannot carry safely; pass --shim-dir with a plain path. The command runs without the shims.`);
   return prefixed;
 }
