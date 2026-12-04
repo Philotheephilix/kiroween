@@ -1663,3 +1663,39 @@ html:not(.js) .tab-heading {
     text-align: center;
   }
 }
+
+/* ───────────────────────────── one section per screen ───────────────────────────── */
+
+/*
+ * Every landing section fills at least the screen, its content centred in what
+ * the fixed header leaves, and scrolling settles on one section at a time
+ * (proximity: a section taller than the screen still scrolls freely). Sections
+ * pad for the header themselves, so a snapped section starts at the very top
+ * and nothing of its neighbours shows.
+ */
+html {
+  scroll-padding-top: 0;
+  scroll-snap-type: y proximity;
+}
+
+main > .hero,
+main > .band {
+  scroll-snap-align: start;
+}
+
+main > .band {
+  box-sizing: border-box;
+  min-height: 100vh;
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding-top: calc(var(--header) + clamp(24px, 4vh, 48px));
+  padding-bottom: clamp(32px, 6vh, 64px);
+}
+
+/* A follow-on band is its own screen now: same air and hairline as the rest. */
+main > .band-follow {
+  border-top: 1px solid var(--line);
+  padding-top: calc(var(--header) + clamp(24px, 4vh, 48px));
+}
