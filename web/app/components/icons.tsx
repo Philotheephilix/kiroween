@@ -37,7 +37,7 @@ export function PlayIcon() {
   );
 }
 
-const ORGAN_PATHS: Record<Organ, ReactNode> = {
+export const ORGAN_PATHS: Record<Organ, ReactNode> = {
   // Lines of a file, one of them added.
   'byte-diff': <path d="M4 6h11M4 10h7M4 14h11M4 18h5M17.5 15v6M14.5 18h6" />,
   // A prompt inside a script.
