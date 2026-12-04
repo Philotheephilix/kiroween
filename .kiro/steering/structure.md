@@ -42,7 +42,8 @@ cli/                   the npm package `autopsy-cli` (binary: autopsy)
   test/helpers/        synthetic bodies, fake signed registry (bodies.ts) and tarball builders (tarballs.ts)
   scripts/demo.sh      the live tamper demo
 web/                   Next.js landing + downloads (static export)
-  app/sections/        the page's plates; Crew.tsx checks the codes it names against the CLI catalogue at build time
+  app/sections/        the page's plates; HowItWorks.tsx checks the codes it names against the CLI catalogue at build time
+  app/components/      Field.tsx (the living dot field), diagrams/ (shared with the pitch deck in app/pitch/)
   scripts/             pack-cli.mjs (tarball, release.json, catalogue.json), record-demo.mjs (demo-run.json)
   test/                node --test unit tests (replay, ansi)
 kiro-power/            Kiro power: install Autopsy's MCP + skill into Kiro

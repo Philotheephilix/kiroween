@@ -3,7 +3,7 @@ import { repoFile, repoTree } from '../site.ts';
 
 export function Kiro() {
   return (
-    <section className="band" id="kiro" aria-labelledby="kiro-title">
+    <section className="band scene" id="kiro" aria-labelledby="kiro-title" data-scene="" data-scene-level="0.4" data-scene-tone="0" data-scene-fps="30">
       <h2 id="kiro-title">Built with Kiro</h2>
       <p className="lede">The specs and steering came first, then the code. All of it is in the repository.</p>
       <ul className="kiro">

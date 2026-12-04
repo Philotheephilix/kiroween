@@ -9,7 +9,7 @@ import { repoFile } from '../site.ts';
 
 export function Limits() {
   return (
-    <section className="band" id="limits" aria-labelledby="limits-title">
+    <section className="band scene" id="limits" aria-labelledby="limits-title" data-scene="" data-scene-level="0.35" data-scene-tone="1" data-scene-fps="30">
       <h2 id="limits-title">What it doesn’t catch</h2>
       <p className="lede">
         The edges of the method, in short. <a href={`${repoFile('README.md')}#honest-limits`}>All of them</a> are in the README.

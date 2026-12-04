@@ -9,12 +9,12 @@
  * when the site is built): until it is, the slide says so and gives the
  * tarball command that works today. Rebuilding after `npm publish` flips it.
  */
-import { useEffect, useRef } from 'react';
+import { useRef } from 'react';
 import { CopyButton } from '../../components/CopyButton.tsx';
 import { GitHubIcon, Mark } from '../../components/icons.tsx';
 import { Terminal } from '../../components/Terminal.tsx';
 import type { DemoLine } from '../../replay.ts';
-import { fieldEvent } from '../Field.tsx';
+import { useVerdictFlash } from '../../components/Field.tsx';
 
 export interface LiveRelease {
   version: string;
@@ -40,26 +40,7 @@ export function Live({ release, demo, links, active }: { release: LiveRelease | 
   const live = release?.onRegistry === true;
 
   // The MONSTER verdict turns the field red for a moment, then the green returns.
-  useEffect(() => {
-    const host = term.current;
-    if (!active || !host) return;
-    let timer = 0;
-    let was = host.querySelector('.lamps-verdict')?.getAttribute('data-verdict') ?? null;
-    const observer = new MutationObserver(() => {
-      const now = host.querySelector('.lamps-verdict')?.getAttribute('data-verdict') ?? null;
-      if (now === was) return;
-      was = now;
-      if (now !== 'MONSTER') return;
-      fieldEvent(host, { kind: 'tone', tone: 'red' });
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => fieldEvent(host, { kind: 'tone', tone: 'green' }), RED_HOLD);
-    });
-    observer.observe(host, { subtree: true, attributes: true, attributeFilter: ['data-verdict'] });
-    return () => {
-      observer.disconnect();
-      window.clearTimeout(timer);
-    };
-  }, [active]);
+  useVerdictFlash(term, () => active, RED_HOLD);
 
   return (
     <div className="pitch-frame p7" data-live={live}>

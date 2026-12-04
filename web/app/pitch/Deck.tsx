@@ -8,13 +8,14 @@
  * so a reload stays put and back and forward work. Navigation itself is pure
  * (deck.ts); this file listens for events and draws.
  */
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { TouchEvent as ReactTouchEvent, MouseEvent as ReactMouseEvent } from 'react';
 import type { DemoLine } from '../replay.ts';
 import { SLIDES, START, announcement, clickCommand, fromHash, hashFor, keyCommand, parseHash, reduce, swipeCommand } from './deck.ts';
 import type { DeckAction, DeckState } from './deck.ts';
-import { Field } from './Field.tsx';
-import { usePortrait } from './hooks.ts';
+import { Field } from '../components/Field.tsx';
+import type { FieldMood } from '../components/Field.tsx';
+import { usePortrait } from '../components/hooks.ts';
 import { How } from './slides/How.tsx';
 import { Live } from './slides/Live.tsx';
 import type { LiveLinks, LiveRelease } from './slides/Live.tsx';
@@ -31,6 +32,17 @@ interface SlideProps {
 }
 
 const HINT_KEY = 'autopsy-pitch-hint-seen';
+
+/** The dot field's mood on each slide (deck.ts SLIDES). */
+const MOODS: readonly FieldMood[] = [
+  { level: 1, tone: 0 }, // title: the hero at full life
+  { level: 0.8, tone: 0 }, // the hacks: green until the first one lands, then it floods red
+  { level: 0.85, tone: 1 }, // how they get in
+  { level: 0.85, tone: 1 }, // the solution: red until the checkpoint heals it
+  { level: 0.6, tone: 0 }, // how it works
+  { level: 0.6, tone: 0 }, // when it checks
+  { level: 0.85, tone: 0 }, // live on npm
+];
 
 type Navigate = DeckAction | { type: 'hash'; slide: number };
 
@@ -153,6 +165,12 @@ export function Deck({ release, demo, links }: { release: LiveRelease | null; de
     if (command) go({ type: command });
   };
 
+  const visit = visits[state.slide] ?? 0;
+  const scene = useMemo(
+    () => ({ scope: `[data-slide-index="${state.slide}"]`, mood: MOODS[state.slide] ?? MOODS[0]!, visit, step: state.step }),
+    [state.slide, state.step, visit],
+  );
+
   /** One slide's content; `key` remounts it on every visit so its animation replays. */
   const content = (i: number, { step, portrait: p, active }: SlideProps, key: number) => {
     switch (SLIDES[i]?.id) {
@@ -176,8 +194,15 @@ export function Deck({ release, demo, links }: { release: LiveRelease | null; de
   };
 
   return (
-    <div className="pitch" data-tone={red ? 'red' : 'green'} data-mounted={mounted} onClick={onClick} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
-      <Field slide={state.slide} step={state.step} visit={visits[state.slide] ?? 0} onTone={setRed} />
+    <div
+      className="pitch"
+      data-tone={red ? 'red' : 'green'}
+      data-mounted={mounted}
+      onClick={onClick}
+      onTouchStart={onTouchStart}
+      onTouchEnd={onTouchEnd}
+    >
+      <Field scene={scene} onTone={setRed} className="pitch-field" pointer />
       <main className="pitch-stage" aria-roledescription="slide deck" aria-label="Autopsy pitch">
         {SLIDES.map((meta, i) => {
           const active = i === state.slide;
@@ -222,9 +247,19 @@ export function Deck({ release, demo, links }: { release: LiveRelease | null; de
             ))}
           </ol>
         </nav>
-        <button type="button" className="pitch-fs" onClick={toggleFullscreen} aria-label={fullscreen ? 'Leave full screen (f)' : 'Full screen (f)'} aria-pressed={fullscreen}>
+        <button
+          type="button"
+          className="pitch-fs"
+          onClick={toggleFullscreen}
+          aria-label={fullscreen ? 'Leave full screen (f)' : 'Full screen (f)'}
+          aria-pressed={fullscreen}
+        >
           <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-            {fullscreen ? <path d="M6 2.5V6H2.5M10 2.5V6h3.5M6 13.5V10H2.5M10 13.5V10h3.5" /> : <path d="M2.5 6V2.5H6M13.5 6V2.5H10M2.5 10v3.5H6M13.5 10v3.5H10" />}
+            {fullscreen ? (
+              <path d="M6 2.5V6H2.5M10 2.5V6h3.5M6 13.5V10H2.5M10 13.5V10h3.5" />
+            ) : (
+              <path d="M2.5 6V2.5H6M13.5 6V2.5H10M2.5 10v3.5H6M13.5 10v3.5H10" />
+            )}
           </svg>
         </button>
       </div>

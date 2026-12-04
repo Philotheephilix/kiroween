@@ -1,0 +1,1687 @@
+/*
+ * Diagrams shared by the pitch deck and the landing page (components/diagrams/), the laptop and
+ * avatar drawings (components/art.tsx), and the tone colours they are painted with.
+ *
+ * Tone: forest green by default; deep blood red on the hacks and every MONSTER moment. The dot
+ * field (components/Field.tsx) recolours the dots and reports the tone; the page sets
+ * data-tone="red" on its root and these registered colours ease across in about a second.
+ *
+ * Each diagram's resting style is its final frame; animations only run *from* earlier states,
+ * so reduced motion shows the end. Inside [data-play="false"] (the landing page, before a
+ * section scrolls into view) every animation waits at its first frame.
+ */
+
+@property --tone-ground {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #14281d;
+}
+
+@property --tone-panel {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #1a3326;
+}
+
+@property --tone-wire {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #447654;
+}
+
+@property --tone-wire-soft {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #2a4e37;
+}
+
+@property --tone-muted {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #a7b9ab;
+}
+
+:root {
+  --tone-ground: #14281d;
+  --tone-panel: #1a3326;
+  --tone-wire: #447654;
+  --tone-wire-soft: #2a4e37;
+  --tone-muted: #a7b9ab; /* 7.5:1 on #14281d */
+  --tone-paper: #ebe9dc;
+  --tone-ink: #261316;
+}
+
+[data-tone] {
+  transition:
+    --tone-ground 1s ease,
+    --tone-panel 1s ease,
+    --tone-wire 1s ease,
+    --tone-wire-soft 1s ease,
+    --tone-muted 1s ease;
+}
+
+[data-tone='red'] {
+  --tone-ground: #2a0f12;
+  --tone-panel: #3b141a;
+  --tone-wire: #94434a;
+  --tone-wire-soft: #5a1d24;
+  --tone-muted: #d4b3ae; /* 9.4:1 on #2a0f12 */
+}
+
+.field-anchor {
+  fill: none;
+  stroke: none;
+}
+
+.art {
+  overflow: visible;
+  font-family: var(--sans);
+}
+
+/* ───────────────────────────── shared motion ───────────────────────────── */
+
+@keyframes art-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+
+@keyframes art-draw-back {
+  from {
+    stroke-dashoffset: -1;
+  }
+}
+
+@keyframes art-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ───────────────────────────── the cases (toe tags) ───────────────────────────── */
+
+.lt-screen,
+.lt-base {
+  fill: var(--tone-panel);
+  stroke: var(--cream-100);
+  stroke-width: 3.5;
+  stroke-linejoin: round;
+}
+
+.lt-glass {
+  fill: rgb(0 0 0 / 0.28);
+}
+
+.lt-line {
+  fill: var(--tone-wire);
+  transition: fill 0.4s ease;
+}
+
+.lt-line-red {
+  fill: var(--monster);
+  animation: lt-burn 0.5s ease both;
+  animation-delay: 500ms;
+}
+
+/* Landing page: the screen burns line by line as the tags arrive. */
+.tag-auto .lt-line-red {
+  animation-delay: calc(500ms + var(--i, 0) * 350ms);
+}
+
+@keyframes lt-burn {
+  from {
+    fill: var(--tone-wire);
+  }
+}
+
+.lt-notch {
+  stroke: var(--cream-100);
+  stroke-width: 3.5;
+  stroke-linecap: round;
+}
+
+.tag-glow {
+  fill: var(--monster);
+  opacity: 0;
+  filter: blur(60px);
+  transition: opacity 1.2s ease;
+}
+
+.tag-laptop[data-hits='1'] .tag-glow {
+  opacity: 0.1;
+}
+
+.tag-laptop[data-hits='2'] .tag-glow {
+  opacity: 0.16;
+}
+
+.tag-laptop[data-hits='3'] .tag-glow {
+  opacity: 0.22;
+}
+
+.tag-laptop[data-hits='4'] .tag-glow {
+  opacity: 0.28;
+}
+
+.tag-hit {
+  fill: none;
+  stroke: var(--monster);
+  stroke-width: 4;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.tag-hit[data-on='true'] {
+  animation: tag-hit 1.3s ease-out;
+  animation-delay: calc(var(--tag-delay, 0s) + 0.45s);
+}
+
+@keyframes tag-hit {
+  from {
+    opacity: 0.9;
+    transform: scale(0.75);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.7);
+  }
+}
+
+.tag-case {
+  visibility: hidden;
+}
+
+.tag-case[data-on='true'] {
+  visibility: visible;
+}
+
+.tag-string {
+  fill: none;
+  stroke: #d8cfb8;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+}
+
+.tag-case[data-on='true'] .tag-string {
+  animation: art-draw-back 0.45s ease-out both;
+  animation-delay: var(--tag-delay, 0s);
+}
+
+.tag-tag,
+.tag-tag-swing {
+  transform-box: view-box;
+  transform-origin: var(--ox) var(--oy);
+}
+
+.tag-case[data-on='true'] .tag-tag {
+  animation: tag-drop 1s cubic-bezier(0.3, 0.7, 0.4, 1) both;
+  animation-delay: calc(var(--tag-delay, 0s) + 0.32s);
+}
+
+@keyframes tag-drop {
+  0% {
+    opacity: 0;
+    transform: rotate(-30deg);
+  }
+  45% {
+    opacity: 1;
+    transform: rotate(9deg);
+  }
+  72% {
+    transform: rotate(-4deg);
+  }
+  100% {
+    transform: rotate(0);
+  }
+}
+
+/* Hanging tags keep swaying a little. */
+.tag-case[data-on='true'] .tag-tag-swing {
+  animation: tag-sway 5s ease-in-out infinite alternate;
+  animation-delay: calc(1.4s + var(--i) * 0.9s + var(--tag-delay, 0s));
+}
+
+@keyframes tag-sway {
+  from {
+    transform: rotate(-1.3deg);
+  }
+  to {
+    transform: rotate(1.3deg);
+  }
+}
+
+.tag-tag-body {
+  fill: var(--tone-paper);
+  filter: drop-shadow(0 18px 24px rgb(0 0 0 / 0.35));
+}
+
+.tag-hole-ring {
+  fill: none;
+  stroke: #c9c1a8;
+  stroke-width: 5;
+}
+
+.tag-hole {
+  fill: var(--tone-ground);
+}
+
+.tag-name {
+  fill: var(--tone-ink);
+  font-weight: 750;
+  letter-spacing: -0.02em;
+}
+
+.tag-date {
+  fill: #6e4b48; /* 6.0:1 on the tag */
+  font-weight: 550;
+}
+
+.tag-figure {
+  fill: #a01d27; /* 6.6:1 on the tag */
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.tag-tilde {
+  font-weight: 600;
+}
+
+.tag-what {
+  fill: #a01d27;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+/* ───────────────────────────── how they get in (the lure) ───────────────────────────── */
+
+.lure-wire {
+  fill: none;
+  stroke: var(--cream-300);
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  animation: art-draw 0.5s ease-out both;
+  animation-delay: calc(600ms + var(--i) * 750ms);
+}
+
+.lure-wire[data-bad='true'] {
+  stroke: var(--monster);
+}
+
+.lure-ring {
+  fill: var(--tone-panel);
+  stroke: var(--cream-100);
+  stroke-width: 3.5;
+  animation: lure-light 0.5s ease both;
+  animation-delay: calc(400ms + var(--i) * 750ms);
+}
+
+.lure-link[data-bad='true'] .lure-ring {
+  stroke: var(--monster);
+  fill: #4a161c;
+}
+
+@keyframes lure-light {
+  from {
+    stroke: var(--tone-wire);
+  }
+}
+
+.lure-halo {
+  fill: none;
+  stroke: var(--cream-100);
+  stroke-width: 3;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: lure-halo 1.1s ease-out;
+  animation-delay: calc(400ms + var(--i) * 750ms);
+}
+
+.lure-link[data-bad='true'] .lure-halo {
+  stroke: var(--monster);
+}
+
+@keyframes lure-halo {
+  from {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.75);
+  }
+}
+
+.lure-icon,
+.lure-label,
+.lure-note,
+.lure-loot {
+  animation: art-fade 0.5s ease both;
+  animation-delay: calc(400ms + var(--i) * 750ms);
+}
+
+.lure-icon {
+  color: var(--cream-100);
+}
+
+.lure-link[data-bad='true'] .lure-icon,
+.lure-loot {
+  color: var(--monster);
+}
+
+.lure-label {
+  fill: var(--cream-100);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.lure-link[data-bad='true'] .lure-label {
+  fill: var(--monster);
+}
+
+.lure-mono {
+  font-family: var(--mono);
+  font-weight: 550;
+  letter-spacing: 0;
+}
+
+.lure-note {
+  fill: var(--tone-muted);
+  font-style: italic;
+}
+
+/* Secrets keep leaving the laptop. */
+.lure-loot-item {
+  animation: lure-loot 2.8s ease-in infinite;
+  animation-delay: calc(3.6s + var(--k) * 0.45s);
+}
+
+@keyframes lure-loot {
+  0%,
+  40% {
+    opacity: 1;
+    transform: translate(0, 0);
+  }
+  72% {
+    opacity: 0;
+    transform: translate(70px, -90px);
+  }
+  73% {
+    opacity: 0;
+    transform: translate(0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(0, 0);
+  }
+}
+
+.lure-trust {
+  visibility: hidden;
+}
+
+.lure-trust[data-on='true'] {
+  visibility: visible;
+}
+
+.lure-caption {
+  fill: var(--cream-100);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.lure-trust[data-on='true'] .lure-caption {
+  animation: art-fade 0.6s ease both;
+  animation-delay: var(--trust-delay, 0s);
+}
+
+.lure-person {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.lure-trust[data-on='true'] .lure-person {
+  animation: lure-arrive 0.6s cubic-bezier(0.2, 1.4, 0.4, 1) both;
+  animation-delay: calc(var(--trust-delay, 0s) + 250ms + var(--k) * 180ms);
+}
+
+@keyframes lure-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(24px) scale(0.85);
+  }
+}
+
+.av-disc {
+  fill: var(--tone-panel);
+  stroke: var(--cream-100);
+  stroke-width: 3.5;
+}
+
+.av-head,
+.av-body {
+  fill: none;
+  stroke: var(--cream-100);
+  stroke-width: 3.5;
+  stroke-linecap: round;
+}
+
+.lure-who {
+  fill: var(--cream-100);
+  font-weight: 550;
+}
+
+.lure-feed {
+  fill: none;
+  stroke: var(--monster);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  opacity: 0.8;
+}
+
+.lure-trust[data-on='true'] .lure-feed {
+  animation: art-draw 0.7s ease-out both;
+  animation-delay: calc(var(--trust-delay, 0s) + 1500ms + var(--k) * 260ms);
+}
+
+.lure-badge {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.lure-badge path {
+  fill: none;
+  stroke-width: 4.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.lure-badge-ok circle {
+  fill: var(--alive);
+}
+
+.lure-badge-ok path {
+  stroke: #14281d;
+}
+
+.lure-badge-bad circle {
+  fill: var(--monster);
+}
+
+.lure-badge-bad path {
+  stroke: #2a0f12;
+}
+
+/* Trusted, until it isn't: the check flips to a cross. */
+.lure-badge-ok {
+  transform: scaleX(0);
+}
+
+.lure-trust[data-on='true'] .lure-badge-ok {
+  animation: lure-flip-out 0.3s ease-in both;
+  animation-delay: calc(var(--trust-delay, 0s) + 1300ms + var(--k) * 260ms);
+}
+
+.lure-trust[data-on='true'] .lure-badge-bad {
+  animation: lure-flip-in 0.3s ease-out both;
+  animation-delay: calc(var(--trust-delay, 0s) + 1600ms + var(--k) * 260ms);
+}
+
+@keyframes lure-flip-out {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes lure-flip-in {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+/* ───────────────────────────── the checkpoint ───────────────────────────── */
+
+.ck-lane {
+  fill: none;
+  stroke: var(--tone-wire);
+  stroke-width: 5;
+  stroke-linecap: round;
+  stroke-dasharray: 2 16;
+  animation: ck-belt 0.9s linear infinite;
+}
+
+.ck-lane-jail {
+  stroke: var(--monster);
+  opacity: 0.55;
+  animation: none;
+}
+
+@keyframes ck-belt {
+  to {
+    stroke-dashoffset: -18;
+  }
+}
+
+.ck-source {
+  color: var(--cream-300);
+}
+
+.ck-label {
+  fill: var(--cream-100);
+  font-weight: 600;
+}
+
+.ck-mono {
+  font-family: var(--mono);
+  font-weight: 500;
+}
+
+.ck-gate-label {
+  fill: var(--cream-100);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.ck-laptop .lt-prompt path {
+  fill: none;
+  stroke: var(--alive);
+  stroke-width: 9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ck-laptop .lt-caret {
+  animation: ck-caret 1.1s steps(1) infinite;
+}
+
+@keyframes ck-caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+.ck-arch {
+  fill: rgb(0 0 0 / 0.22);
+  stroke: var(--cream-100);
+  stroke-width: 4;
+}
+
+.ck-flash,
+.ck-flash-red {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ck-flash {
+  fill: var(--alive);
+  animation: ck-flash 6s linear infinite;
+  animation-delay: var(--d);
+}
+
+@keyframes ck-flash {
+  0%,
+  29% {
+    opacity: 0;
+  }
+  32% {
+    opacity: 0.6;
+  }
+  40%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.ck-flash-red {
+  fill: var(--monster);
+  animation: ck-flash-red 3.4s linear both;
+  animation-delay: var(--d);
+}
+
+@keyframes ck-flash-red {
+  0%,
+  59% {
+    opacity: 0;
+  }
+  62% {
+    opacity: 0.8;
+  }
+  70% {
+    opacity: 0.45;
+  }
+  76% {
+    opacity: 0.8;
+  }
+  92%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.ck-mark-tile {
+  fill: var(--tone-panel);
+  stroke: var(--line-strong);
+  stroke-width: 2;
+}
+
+.ck-dot {
+  fill: var(--tone-wire);
+}
+
+.ck-dot-tick {
+  fill: var(--alive);
+  animation: ck-tick 3.4s linear 1.5s both;
+}
+
+/* Solution.tsx MONSTER_DELAY: the tampered body enters 1.5 s in. */
+.ck-dot-cross {
+  fill: var(--monster);
+  opacity: 0;
+  animation: ck-cross 3.4s linear 1.5s both;
+}
+
+@keyframes ck-tick {
+  0%,
+  59%,
+  93%,
+  100% {
+    fill: var(--alive);
+  }
+  62%,
+  90% {
+    fill: var(--tone-wire-soft);
+  }
+}
+
+@keyframes ck-cross {
+  0%,
+  59% {
+    opacity: 0;
+  }
+  62%,
+  90% {
+    opacity: 1;
+  }
+  93%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.ck-jail {
+  fill: rgb(244 151 142 / 0.06);
+  stroke: var(--monster);
+  stroke-width: 3;
+  stroke-dasharray: 8 10;
+  opacity: 0.8;
+}
+
+.ck-packet {
+  transform: translate(var(--sx), var(--sy));
+}
+
+/* At rest (reduced motion) only two clean parcels show; in motion every parcel takes its turn. */
+@media (prefers-reduced-motion: reduce) {
+  .ck-still-hidden {
+    opacity: 0;
+  }
+}
+
+.ck-box {
+  color: var(--cream-100);
+}
+
+.ck-back {
+  fill: var(--tone-panel);
+}
+
+.ck-face {
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 3;
+  stroke-linejoin: round;
+}
+
+.ck-face-top {
+  fill-opacity: 0.3;
+}
+
+.ck-face-left {
+  fill-opacity: 0.16;
+}
+
+.ck-face-right {
+  fill-opacity: 0.07;
+}
+
+.ck-tape {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3;
+  stroke-linecap: round;
+  opacity: 0.75;
+}
+
+.ck-name {
+  fill: var(--cream-200);
+  font-family: var(--mono);
+  font-weight: 500;
+}
+
+.ck-alive {
+  fill: var(--alive);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+/* Labels ride above every stroke on a patch of ground, so no line ever crosses them. */
+.ck-backing {
+  fill: var(--tone-ground);
+  opacity: 0.92;
+}
+
+.ck-tags {
+  transform: translate(var(--sx), var(--sy));
+}
+
+.ck-alive-tag {
+  opacity: 0;
+}
+
+/* At rest (reduced motion) the body past the gate shows what it was found to be. */
+.ck-still-past .ck-box {
+  color: var(--alive);
+}
+
+.ck-still-past .ck-alive-tag {
+  opacity: 1;
+}
+
+.ck-clean {
+  animation: ck-pass 6s linear infinite both;
+  animation-delay: var(--d);
+}
+
+.ck-clean .ck-box {
+  animation: ck-box-ok 6s linear infinite both;
+  animation-delay: var(--d);
+}
+
+.ck-clean-tags {
+  animation: ck-carry 6s linear infinite both;
+  animation-delay: var(--d);
+}
+
+.ck-clean-tags .ck-name-tag {
+  animation: ck-name-show 6s linear infinite both;
+  animation-delay: var(--d);
+}
+
+.ck-clean-tags .ck-alive-tag {
+  animation: ck-alive-show 6s linear infinite both;
+  animation-delay: var(--d);
+}
+
+/* A clean parcel: out of node_modules, through the checkpoint (30–38 %), to rest beside the laptop, then into it. */
+@keyframes ck-pass {
+  0% {
+    opacity: 0;
+    transform: translate(var(--ax), var(--ay)) scale(0.4);
+  }
+  5% {
+    opacity: 1;
+    transform: translate(var(--ax), var(--ay)) scale(1);
+  }
+  30% {
+    transform: translate(var(--gx), var(--gy)) scale(1);
+  }
+  38% {
+    transform: translate(var(--hx), var(--hy)) scale(1);
+  }
+  68% {
+    opacity: 1;
+    transform: translate(var(--ex), var(--ey)) scale(1);
+  }
+  75%,
+  100% {
+    opacity: 0;
+    transform: translate(var(--fx), var(--fy)) scale(0.25);
+  }
+}
+
+/* Its labels follow the same path, without the scaling. */
+@keyframes ck-carry {
+  0%,
+  5% {
+    transform: translate(var(--ax), var(--ay));
+  }
+  30% {
+    transform: translate(var(--gx), var(--gy));
+  }
+  38% {
+    transform: translate(var(--hx), var(--hy));
+  }
+  68%,
+  100% {
+    transform: translate(var(--ex), var(--ey));
+  }
+}
+
+/* The name leaves before its label would touch the checkpoint and returns once it is clear. */
+@keyframes ck-name-show {
+  0% {
+    opacity: 0;
+  }
+  5%,
+  24% {
+    opacity: 1;
+  }
+  25.5%,
+  45% {
+    opacity: 0;
+  }
+  46.5%,
+  66% {
+    opacity: 1;
+  }
+  68%,
+  100% {
+    opacity: 0;
+  }
+}
+
+/* Top to bottom the parcels bunch up after the checkpoint: there a parcel shows only ALIVE, so labels never meet. */
+.ck-portrait .ck-clean-tags .ck-name-tag {
+  animation-name: ck-name-before;
+}
+
+@keyframes ck-name-before {
+  0% {
+    opacity: 0;
+  }
+  5%,
+  24% {
+    opacity: 1;
+  }
+  25.5%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes ck-alive-show {
+  0%,
+  46.5% {
+    opacity: 0;
+  }
+  48%,
+  66% {
+    opacity: 1;
+  }
+  68%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes ck-box-ok {
+  0%,
+  32% {
+    color: var(--cream-100);
+  }
+  35%,
+  100% {
+    color: var(--alive);
+  }
+}
+
+.ck-monster .ck-box {
+  color: var(--monster);
+  animation: ck-box-bad 3.4s linear both;
+  animation-delay: var(--d);
+}
+
+.ck-stitch {
+  fill: none;
+  stroke: #ffd6cf;
+  stroke-width: 3.5;
+  stroke-linecap: round;
+  animation: ck-stitch 3.4s linear both;
+  animation-delay: var(--d);
+}
+
+.ck-monster {
+  animation: ck-caught 3.4s linear both;
+  animation-delay: var(--d);
+}
+
+@keyframes ck-caught {
+  0% {
+    opacity: 0;
+    transform: translate(var(--ax), var(--ay)) scale(0.4);
+  }
+  6% {
+    opacity: 1;
+    transform: translate(var(--ax), var(--ay)) scale(1);
+  }
+  53% {
+    transform: translate(var(--gx), var(--gy));
+  }
+  62% {
+    transform: translate(var(--mx), var(--my));
+  }
+  66% {
+    transform: translate(var(--mx), var(--my)) rotate(-7deg);
+  }
+  70% {
+    transform: translate(var(--mx), var(--my)) rotate(6deg);
+  }
+  74% {
+    transform: translate(var(--mx), var(--my)) rotate(-3deg);
+  }
+  79% {
+    transform: translate(var(--mx), var(--my)) rotate(0deg);
+    animation-timing-function: cubic-bezier(0.5, 0, 0.7, 1);
+  }
+  92%,
+  100% {
+    opacity: 1;
+    transform: translate(var(--qx), var(--qy));
+  }
+}
+
+.ck-monster-tags {
+  animation: ck-carry-caught 3.4s linear both;
+  animation-delay: var(--d);
+}
+
+.ck-monster-tags .ck-name-tag {
+  animation: ck-monster-name 3.4s linear both;
+  animation-delay: var(--d);
+}
+
+@keyframes ck-carry-caught {
+  0%,
+  6% {
+    transform: translate(var(--ax), var(--ay));
+  }
+  53% {
+    transform: translate(var(--gx), var(--gy));
+  }
+  62%,
+  79% {
+    transform: translate(var(--mx), var(--my));
+  }
+  92%,
+  100% {
+    transform: translate(var(--qx), var(--qy));
+  }
+}
+
+/* The tampered body's name hides while it is examined and set aside, and reappears in its cell. */
+@keyframes ck-monster-name {
+  0% {
+    opacity: 0;
+  }
+  6%,
+  43% {
+    opacity: 1;
+  }
+  44.5%,
+  92.5% {
+    opacity: 0;
+  }
+  94%,
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes ck-box-bad {
+  0%,
+  59% {
+    color: var(--cream-100);
+  }
+  62%,
+  100% {
+    color: var(--monster);
+  }
+}
+
+@keyframes ck-stitch {
+  0%,
+  61% {
+    opacity: 0;
+  }
+  66%,
+  100% {
+    opacity: 1;
+  }
+}
+
+.ck-verdict {
+  fill: var(--monster);
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  animation: art-fade 0.5s ease 4.6s both;
+}
+
+/* ───────────────────────────── the pipeline ───────────────────────────── */
+
+.pipe-wire {
+  fill: none;
+  stroke: var(--tone-wire);
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  animation: art-draw var(--len) ease-out var(--at) both;
+}
+
+.pipe-wire-monster {
+  stroke: rgb(244 151 142 / 0.5);
+}
+
+.pipe-node {
+  fill: var(--tone-panel);
+  stroke: var(--cream-100);
+  stroke-width: 3.5;
+  animation: pipe-light 0.5s ease var(--at) both;
+}
+
+@keyframes pipe-light {
+  from {
+    stroke: var(--tone-wire);
+  }
+}
+
+.pipe-icon,
+.pipe-source,
+.pipe-title,
+.pipe-organ-name {
+  animation: art-fade 0.5s ease var(--at) both;
+}
+
+.pipe-icon {
+  color: var(--cream-100);
+}
+
+/* Reanimation: the bolt strikes. */
+.pipe-bolt {
+  color: var(--alive);
+  animation: pipe-zap 0.8s linear var(--at) both;
+}
+
+@keyframes pipe-zap {
+  0% {
+    opacity: 0.2;
+  }
+  12% {
+    opacity: 1;
+  }
+  22% {
+    opacity: 0.3;
+  }
+  34% {
+    opacity: 1;
+  }
+  48% {
+    opacity: 0.5;
+  }
+  64%,
+  100% {
+    opacity: 1;
+  }
+}
+
+.pipe-source {
+  fill: var(--tone-muted);
+  font-family: var(--mono);
+}
+
+.pipe-num {
+  fill: var(--tone-wire-soft);
+}
+
+.pipe-num-text {
+  fill: var(--forest-200);
+  font-family: var(--mono);
+  font-weight: 600;
+}
+
+.pipe-title-text {
+  fill: var(--cream-100);
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+
+.pipe-lamp {
+  fill: var(--tone-panel);
+  stroke: var(--alive);
+  stroke-width: 3;
+  animation:
+    pipe-light 0.45s ease var(--at) both,
+    pipe-examine 16s linear infinite;
+  animation-delay: var(--at), calc(4.2s + var(--k) * 90ms);
+}
+
+.pipe-organ-icon {
+  color: var(--alive);
+}
+
+.pipe-organ-name {
+  fill: var(--cream-100);
+  font-family: var(--mono);
+  font-weight: 500;
+}
+
+/* The loop (How.tsx HOW_TIMES.loop = 4.2 s, 16 s long): run one ends MONSTER (byte-diff condemns), run two ALIVE. */
+@keyframes pipe-examine {
+  0%,
+  13.5%,
+  17.5%,
+  63.5%,
+  67.5%,
+  100% {
+    stroke: var(--alive);
+    fill: var(--tone-panel);
+  }
+  15%,
+  65% {
+    stroke: var(--cream-100);
+    fill: rgb(235 233 220 / 0.18);
+  }
+}
+
+.pipe-organ[data-organ='byte-diff'] .pipe-lamp {
+  animation:
+    pipe-light 0.45s ease var(--at) both,
+    pipe-condemn 16s linear infinite;
+  animation-delay: var(--at), 4.2s;
+}
+
+.pipe-organ[data-organ='byte-diff'] .pipe-organ-icon {
+  animation: pipe-condemn-icon 16s linear 4.2s infinite;
+}
+
+@keyframes pipe-condemn {
+  0%,
+  13.5%,
+  41%,
+  63.5%,
+  67.5%,
+  100% {
+    stroke: var(--alive);
+    fill: var(--tone-panel);
+  }
+  15%,
+  65% {
+    stroke: var(--cream-100);
+    fill: rgb(235 233 220 / 0.18);
+  }
+  17.5%,
+  40% {
+    stroke: var(--monster);
+    fill: rgb(244 151 142 / 0.3);
+  }
+}
+
+@keyframes pipe-condemn-icon {
+  0%,
+  17%,
+  41%,
+  100% {
+    color: var(--alive);
+  }
+  17.5%,
+  40% {
+    color: var(--monster);
+  }
+}
+
+.pipe-comet {
+  fill: none;
+  stroke: var(--alive);
+  stroke-width: 15;
+  stroke-linecap: round;
+  stroke-dasharray: 0.4 300;
+  stroke-dashoffset: 1;
+  opacity: 0;
+}
+
+.pipe-comet-main {
+  animation: pipe-comet-main 16s linear 4.2s infinite;
+}
+
+.pipe-comet-fan {
+  animation: pipe-comet-fan 16s linear 4.2s infinite;
+}
+
+.pipe-comet-in {
+  animation: pipe-comet-in 16s linear 4.2s infinite;
+}
+
+@keyframes pipe-comet-main {
+  0% {
+    stroke-dashoffset: 1;
+    opacity: 0;
+  }
+  0.4% {
+    opacity: 1;
+  }
+  10% {
+    stroke-dashoffset: -100;
+    opacity: 1;
+  }
+  10.4%,
+  49.9% {
+    stroke-dashoffset: -100;
+    opacity: 0;
+  }
+  50% {
+    stroke-dashoffset: 1;
+    opacity: 0;
+  }
+  50.4% {
+    opacity: 1;
+  }
+  60% {
+    stroke-dashoffset: -100;
+    opacity: 1;
+  }
+  60.4%,
+  100% {
+    stroke-dashoffset: -100;
+    opacity: 0;
+  }
+}
+
+@keyframes pipe-comet-fan {
+  0%,
+  10% {
+    stroke-dashoffset: 1;
+    opacity: 0;
+  }
+  10.3% {
+    opacity: 1;
+  }
+  13.75% {
+    stroke-dashoffset: -100;
+    opacity: 1;
+  }
+  14%,
+  59.9% {
+    stroke-dashoffset: -100;
+    opacity: 0;
+  }
+  60% {
+    stroke-dashoffset: 1;
+    opacity: 0;
+  }
+  60.3% {
+    opacity: 1;
+  }
+  63.75% {
+    stroke-dashoffset: -100;
+    opacity: 1;
+  }
+  64%,
+  100% {
+    stroke-dashoffset: -100;
+    opacity: 0;
+  }
+}
+
+@keyframes pipe-comet-in {
+  0%,
+  17.5% {
+    stroke-dashoffset: 1;
+    opacity: 0;
+    stroke: var(--monster);
+  }
+  17.8% {
+    opacity: 1;
+    stroke: var(--monster);
+  }
+  21.25% {
+    stroke-dashoffset: -100;
+    opacity: 1;
+    stroke: var(--monster);
+  }
+  21.5%,
+  67.4% {
+    stroke-dashoffset: -100;
+    opacity: 0;
+  }
+  67.5% {
+    stroke-dashoffset: 1;
+    opacity: 0;
+    stroke: var(--alive);
+  }
+  67.8% {
+    opacity: 1;
+    stroke: var(--alive);
+  }
+  71.25% {
+    stroke-dashoffset: -100;
+    opacity: 1;
+    stroke: var(--alive);
+  }
+  71.5%,
+  100% {
+    stroke-dashoffset: -100;
+    opacity: 0;
+    stroke: var(--alive);
+  }
+}
+
+.pipe-verdict {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pipe-pop 0.5s cubic-bezier(0.2, 1.5, 0.4, 1) var(--at) both;
+}
+
+@keyframes pipe-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+}
+
+.pipe-pill rect {
+  stroke-width: 3;
+}
+
+.pipe-pill text {
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.pipe-pill-alive rect {
+  fill: var(--alive);
+  stroke: var(--alive);
+  animation: pipe-alive-rect 16s linear 4.2s infinite;
+}
+
+.pipe-pill-alive text {
+  fill: #14281d;
+  animation: pipe-alive-text 16s linear 4.2s infinite;
+}
+
+.pipe-pill-monster rect {
+  fill: none;
+  stroke: rgb(244 151 142 / 0.55);
+  animation: pipe-monster-rect 16s linear 4.2s infinite;
+}
+
+.pipe-pill-monster text {
+  fill: var(--monster);
+  animation: pipe-monster-text 16s linear 4.2s infinite;
+}
+
+@keyframes pipe-alive-rect {
+  0%,
+  21%,
+  40.5%,
+  100% {
+    fill: var(--alive);
+    stroke: var(--alive);
+  }
+  21.25%,
+  40% {
+    fill: rgb(176 230 188 / 0);
+    stroke: rgb(176 230 188 / 0.45);
+  }
+}
+
+@keyframes pipe-alive-text {
+  0%,
+  21%,
+  40.5%,
+  100% {
+    fill: #14281d;
+  }
+  21.25%,
+  40% {
+    fill: var(--alive);
+  }
+}
+
+@keyframes pipe-monster-rect {
+  0%,
+  21%,
+  40.5%,
+  100% {
+    fill: rgb(244 151 142 / 0);
+    stroke: rgb(244 151 142 / 0.55);
+  }
+  21.25%,
+  40% {
+    fill: var(--monster);
+    stroke: var(--monster);
+  }
+}
+
+@keyframes pipe-monster-text {
+  0%,
+  21%,
+  40.5%,
+  100% {
+    fill: var(--monster);
+  }
+  21.25%,
+  40% {
+    fill: #2a0f12;
+  }
+}
+
+/* Landing page: the organs are buttons; the chosen one wears a ring. */
+.pipe-hit {
+  fill: transparent;
+}
+
+.pipe-interactive .pipe-organ {
+  cursor: pointer;
+  outline: none;
+}
+
+.pipe-select {
+  fill: none;
+  stroke: var(--cream-100);
+  stroke-width: 2.5;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.pipe-organ[aria-pressed='true'] .pipe-select {
+  opacity: 1;
+}
+
+.pipe-organ:focus-visible .pipe-select {
+  opacity: 1;
+  stroke: var(--forest-200);
+  stroke-dasharray: 5 5;
+}
+
+.pipe-organ[aria-pressed='true'] .pipe-organ-name {
+  fill: var(--alive);
+}
+
+/* ───────────────────────────── the track (when it checks) ───────────────────────────── */
+
+.track-track {
+  fill: none;
+  stroke: var(--tone-wire);
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  animation: art-draw 1.4s ease-out 0.1s both;
+}
+
+.track-guard {
+  fill: none;
+  stroke: var(--alive);
+  stroke-width: 13;
+  stroke-linecap: round;
+  stroke-dasharray: 0.4 300;
+  stroke-dashoffset: 1;
+  opacity: 0;
+  animation: track-guard var(--lap) linear var(--start) infinite;
+}
+
+@keyframes track-guard {
+  0% {
+    stroke-dashoffset: 1;
+    opacity: 0;
+  }
+  1% {
+    opacity: 1;
+  }
+  45% {
+    stroke-dashoffset: -100;
+    opacity: 1;
+  }
+  46%,
+  100% {
+    stroke-dashoffset: -100;
+    opacity: 0;
+  }
+}
+
+.track-group path {
+  fill: none;
+  stroke: var(--tone-wire);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+}
+
+.track-group text {
+  fill: var(--tone-muted);
+  font-weight: 550;
+}
+
+.track-group {
+  animation: art-fade 0.8s ease 0.3s both;
+}
+
+.track-ring {
+  fill: var(--tone-panel);
+  stroke: var(--alive);
+  stroke-width: 3.5;
+  animation:
+    track-light 0.5s ease both,
+    track-pass var(--lap) ease-out infinite;
+  animation-delay: var(--at), var(--pass);
+}
+
+@keyframes track-light {
+  from {
+    stroke: var(--tone-wire);
+  }
+}
+
+@keyframes track-pass {
+  0% {
+    stroke: var(--cream-100);
+    fill: rgb(176 230 188 / 0.3);
+  }
+  14%,
+  100% {
+    stroke: var(--alive);
+    fill: var(--tone-panel);
+  }
+}
+
+.track-halo {
+  fill: none;
+  stroke: var(--alive);
+  stroke-width: 3;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation:
+    track-halo 1s ease-out,
+    track-halo-lap var(--lap) ease-out infinite;
+  animation-delay: var(--at), var(--pass);
+}
+
+@keyframes track-halo {
+  from {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.8);
+  }
+}
+
+@keyframes track-halo-lap {
+  0% {
+    opacity: 0.7;
+    transform: scale(1);
+  }
+  14%,
+  100% {
+    opacity: 0;
+    transform: scale(1.7);
+  }
+}
+
+.track-icon,
+.track-code,
+.track-when {
+  animation: art-fade 0.5s ease var(--at) both;
+}
+
+.track-icon {
+  color: var(--cream-100);
+}
+
+.track-code {
+  fill: var(--cream-300);
+  font-family: var(--mono);
+  font-weight: 500;
+}
+
+/* The install is rewritten: --ignore-scripts arrives a beat after the checkpoint lights. */
+.track-flag {
+  fill: var(--alive);
+  font-weight: 600;
+  animation: art-fade 0.6s ease calc(var(--at) + 500ms) both;
+}
+
+.track-when {
+  fill: var(--cream-100);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+/* ───────────────────────────── waiting for the viewer, and reduced motion ───────────────────────────── */
+
+html.js [data-play='false'] .art,
+html.js [data-play='false'] .art * {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-tone] {
+    transition: none;
+  }
+
+  .art,
+  .art * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

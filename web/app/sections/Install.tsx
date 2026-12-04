@@ -130,7 +130,7 @@ function DownloadPanel({ release }: { release: Release | null }) {
 
 export function Install({ release }: { release: Release | null }) {
   return (
-    <section className="band" id="install" aria-labelledby="install-title">
+    <section className="band scene" id="install" aria-labelledby="install-title" data-scene="" data-scene-level="0.35" data-scene-tone="0" data-scene-fps="30">
       <h2 id="install-title">Install</h2>
       <p className="lede">The same autopsy, verdicts and exit codes in a terminal, in CI and for agents. One runtime dependency.</p>
       <Tabs

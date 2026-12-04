@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import type { RefObject } from 'react';
 
 function media(query: string) {
   return {
@@ -50,4 +51,22 @@ export function useCountUp(target: number, run: boolean, duration = 1400, delay 
     return () => cancelAnimationFrame(raf);
   }, [target, run, duration, delay, reduce]);
   return value;
+}
+
+/**
+ * False while the element sits inside [data-play="false"] (a landing section not yet scrolled into
+ * view), true once it plays or when there is no such ancestor (the deck).
+ */
+export function usePlaying(ref: RefObject<Element | null>): boolean {
+  const [playing, setPlaying] = useState(true);
+  useEffect(() => {
+    const host = ref.current?.closest('[data-play]');
+    if (!host) return;
+    const read = () => setPlaying(host.getAttribute('data-play') !== 'false');
+    read();
+    const watcher = new MutationObserver(read);
+    watcher.observe(host, { attributes: true, attributeFilter: ['data-play'] });
+    return () => watcher.disconnect();
+  }, [ref]);
+  return playing;
 }

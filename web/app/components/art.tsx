@@ -1,6 +1,9 @@
+import './art.css';
+
 /**
- * Line drawings for the deck, in the site's icon style (24-unit grid, round
- * 1.6 strokes, currentColor). Each is placed with <Icon> inside a slide's SVG.
+ * Line drawings for the diagrams (components/diagrams/, shared by the landing
+ * page and the pitch deck), in the site's icon style (24-unit grid, round 1.6
+ * strokes, currentColor). Each is placed with <Icon> inside a diagram's SVG.
  * No brand marks: Kiro and Claude Code appear as words only.
  */
 import type { CSSProperties, ReactNode } from 'react';
@@ -164,7 +167,23 @@ export function Icon({ name, x, y, size, className, style }: IconProps) {
  * A laptop seen from the front, centred on (x, y), screen `w` wide. Its screen shows
  * `lines` code lines; the first `red` of them are drawn as infected.
  */
-export function Laptop({ x, y, w, lines = 8, red = 0, className, prompt = false }: { x: number; y: number; w: number; lines?: number; red?: number; className?: string; prompt?: boolean }) {
+export function Laptop({
+  x,
+  y,
+  w,
+  lines = 8,
+  red = 0,
+  className,
+  prompt = false,
+}: {
+  x: number;
+  y: number;
+  w: number;
+  lines?: number;
+  red?: number;
+  className?: string;
+  prompt?: boolean;
+}) {
   const h = w * 0.64;
   const left = x - w / 2;
   const top = y - h / 2 - w * 0.04;
@@ -207,7 +226,10 @@ export function Avatar({ x, y, r, className }: { x: number; y: number; r: number
     <g className={className}>
       <circle className="av-disc" cx={x} cy={y} r={r} />
       <circle className="av-head" cx={x} cy={y - r * 0.18} r={r * 0.3} />
-      <path className="av-body" d={`M${x - r * 0.6} ${y + r * 0.72} c${r * 0.08} ${-r * 0.44} ${r * 0.3} ${-r * 0.62} ${r * 0.6} ${-r * 0.62} s${r * 0.52} ${r * 0.18} ${r * 0.6} ${r * 0.62}`} />
+      <path
+        className="av-body"
+        d={`M${x - r * 0.6} ${y + r * 0.72} c${r * 0.08} ${-r * 0.44} ${r * 0.3} ${-r * 0.62} ${r * 0.6} ${-r * 0.62} s${r * 0.52} ${r * 0.18} ${r * 0.6} ${r * 0.62}`}
+      />
     </g>
   );
 }

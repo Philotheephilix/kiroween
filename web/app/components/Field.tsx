@@ -1,71 +1,123 @@
 'use client';
 
 /**
- * The deck's living background: the landing hero's dot matrix (the same
- * 11 px grid, four tiers, two slow sine waves), full screen behind every
- * slide, with a mood per slide that it eases into over about a second.
+ * The living dot field: an 11 px dot matrix in four tiers moved by two slow
+ * sine waves, fixed behind the whole page (the landing page and every slide
+ * of the pitch deck). The page tells it which *scene* is in front (a slide,
+ * or the landing section in view) and the field eases into that scene's mood
+ * (brightness, tone) over about a second.
  *
- * Moods are read from the active slide's DOM, so each slide places its own
- * effects where its drawing is:
+ * Effects are read from the scene's DOM, so each drawing places its own:
  *   data-field="focus"   dims the field in a soft ellipse behind the element (legibility)
  *   data-field="word"    draws the element's text in dots (the title wordmark)
  *   data-field="infect"  hot specks spreading from the element (data-field-size: share of the screen diagonal)
  *   data-field="tone"    a front that recolours the whole field from the element: data-field-tone="red|green"
  *   data-field="pulse"   a ripple from the element: data-field-tone="life|rot"
  * plus data-field-step (the build step that arms it), data-field-at (ms after
- * that) and data-field-every (repeat period, ms). Slides can also dispatch
- * FIELD_EVENT on window for a one-off tone front or ripple.
+ * that) and data-field-every (repeat period, ms). Anchors that are not
+ * rendered (display: none) are skipped. A page can also dispatch FIELD_EVENT
+ * on window for a one-off tone front or ripple (fieldEvent()).
  *
  * Tone: green is the landing page's forest; red is a deep blood red for the
  * hacks and every MONSTER moment. The ground and all four tiers follow it.
  *
- * Cost control as in the hero: separable waves, bitmap capped at 2x device
- * pixels, 30 fps on small or touch screens, no drawing in hidden tabs. With
- * reduced motion it paints still frames of each slide's final state, and
- * colours switch at once.
+ * Cost control: one canvas; separable waves (one sine per column, row and
+ * diagonal, not per dot); the bitmap capped at 2x device pixels; 30 fps on
+ * small or touch screens and a lower rate where a scene asks for it; no
+ * drawing in hidden tabs. With reduced motion it paints still frames of each
+ * scene's final state, and colours switch at once.
  */
 import { useEffect, useRef } from 'react';
+import type { RefObject } from 'react';
 
-export const FIELD_EVENT = 'autopsy-pitch:field';
+export const FIELD_EVENT = 'autopsy:field';
 
 export type FieldEventDetail =
-  | { kind: 'tone'; tone: 'red' | 'green'; x: number; y: number }
+  | { kind: 'tone'; tone: 'red' | 'green'; x: number; y: number; speed?: number }
   | { kind: 'ripple'; tone: 'life' | 'rot'; x: number; y: number };
 
-/** Ask the field for a front or a ripple centred on an element. */
-export function fieldEvent(element: Element | null, detail: { kind: 'tone'; tone: 'red' | 'green' } | { kind: 'ripple'; tone: 'life' | 'rot' }) {
+/** Ask the field for a front (speed in px per ms) or a ripple centred on an element. */
+export function fieldEvent(
+  element: Element | null,
+  detail: { kind: 'tone'; tone: 'red' | 'green'; speed?: number } | { kind: 'ripple'; tone: 'life' | 'rot' },
+) {
   if (!element) return;
   const box = element.getBoundingClientRect();
-  window.dispatchEvent(new CustomEvent<FieldEventDetail>(FIELD_EVENT, { detail: { ...detail, x: box.left + box.width / 2, y: box.top + box.height / 2 } as FieldEventDetail }));
+  window.dispatchEvent(
+    new CustomEvent<FieldEventDetail>(FIELD_EVENT, {
+      detail: { ...detail, x: box.left + box.width / 2, y: box.top + box.height / 2 } as FieldEventDetail,
+    }),
+  );
 }
 
-interface Mood {
+/**
+ * Flush the field red when a replay terminal inside `ref` reaches a MONSTER verdict, and let the
+ * green return `hold` ms later. `active` says whether the terminal is the scene in front.
+ */
+export function useVerdictFlash(ref: RefObject<HTMLElement | null>, active: () => boolean, hold = 2600) {
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  useEffect(() => {
+    const host = ref.current;
+    if (!host) return;
+    let timer = 0;
+    const read = () => host.querySelector('.lamps-verdict')?.getAttribute('data-verdict') ?? null;
+    let was = read();
+    const watcher = new MutationObserver(() => {
+      const now = read();
+      if (now === was) return;
+      was = now;
+      if (now !== 'MONSTER' || !activeRef.current()) return;
+      // Fast: the front starts behind the terminal and should be seen at once.
+      fieldEvent(host, { kind: 'tone', tone: 'red', speed: 2.6 });
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => fieldEvent(host, { kind: 'tone', tone: 'green', speed: 1.6 }), hold);
+    });
+    watcher.observe(host, { subtree: true, attributes: true, attributeFilter: ['data-verdict'] });
+    return () => {
+      watcher.disconnect();
+      window.clearTimeout(timer);
+    };
+  }, [ref, hold]);
+}
+
+export interface FieldMood {
   /** Brightness of the waves, 0–1. */
   level: number;
   /** 0 forest, 1 blood red, on arrival. */
   tone: number;
+  /** Frame-rate cap for calm scenes (default 60; 30 on small or touch screens either way). */
+  fps?: number;
 }
 
-/** One per slide (deck.ts SLIDES). */
-const MOODS: readonly Mood[] = [
-  { level: 1, tone: 0 }, // title: the hero at full life
-  { level: 0.8, tone: 0 }, // the hacks: green until the first one lands, then it floods red
-  { level: 0.85, tone: 1 }, // how they get in
-  { level: 0.85, tone: 1 }, // the solution: red until the checkpoint heals it
-  { level: 0.6, tone: 0 }, // how it works
-  { level: 0.6, tone: 0 }, // when it checks
-  { level: 0.85, tone: 0 }, // live on npm
-];
+export interface FieldScene {
+  /** Selector of the element whose data-field anchors are live. */
+  scope: string;
+  mood: FieldMood;
+  /** Changes on every arrival in the scene. */
+  visit: number | string;
+  /** Build step (the deck's fragments); 0 when there are none. */
+  step?: number;
+  /** performance.now() when the scene's clock started, if before this arrival (its drawing is already playing). */
+  since?: number;
+  /** The scene has played before: its one-off tone changes and pulses are not replayed; their end state applies at once. */
+  settled?: boolean;
+}
 
 type Rgb = readonly [number, number, number];
-const hex = (value: string): Rgb => [Number.parseInt(value.slice(1, 3), 16), Number.parseInt(value.slice(3, 5), 16), Number.parseInt(value.slice(5, 7), 16)];
+const hex = (value: string): Rgb => [
+  Number.parseInt(value.slice(1, 3), 16),
+  Number.parseInt(value.slice(3, 5), 16),
+  Number.parseInt(value.slice(5, 7), 16),
+];
 
 const GREEN = { ground: hex('#14281d'), tiers: ['#2a4e37', '#447654', '#68ac7b', '#b0e6bc'].map(hex), hot: hex('#f4978e') };
 // Cream text on #2a0f12 is 14.6:1; the muted copy colour (#d4b3ae) 9.4:1.
 const RED = { ground: hex('#2a0f12'), tiers: ['#501a20', '#7d272e', '#b33d43', '#ea7a75'].map(hex), hot: hex('#ffa79c') };
 const WORD = ['#b0e6bc', '#ebe9dc'];
 
-const mix = (a: Rgb, b: Rgb, t: number) => `rgb(${Math.round(a[0] + (b[0] - a[0]) * t)} ${Math.round(a[1] + (b[1] - a[1]) * t)} ${Math.round(a[2] + (b[2] - a[2]) * t)})`;
+const mix = (a: Rgb, b: Rgb, t: number) =>
+  `rgb(${Math.round(a[0] + (b[0] - a[0]) * t)} ${Math.round(a[1] + (b[1] - a[1]) * t)} ${Math.round(a[2] + (b[2] - a[2]) * t)})`;
 
 interface Palette {
   ground: string;
@@ -111,6 +163,8 @@ interface Front {
   y: number;
   born: number;
   to: number;
+  /** px per ms */
+  speed: number;
 }
 
 interface Scheduled {
@@ -125,20 +179,23 @@ interface Scheduled {
 }
 
 export interface FieldProps {
-  /** Active slide (0-based) and its build step. */
-  slide: number;
-  step: number;
-  /** Changes every time the slide is entered, so its mood replays. */
-  visit: number;
-  /** Told when the field turns red or back to green, so the slide chrome can follow. */
+  scene: FieldScene;
+  /** Told when the field turns red or back to green, so the page chrome can follow. */
   onTone?: (red: boolean) => void;
+  className?: string;
+  /** The page scrolls over the field: keep text dimming and specks on their elements. */
+  follow?: boolean;
+  /** Small ripples under the mouse, as on the landing hero. */
+  pointer?: boolean;
 }
 
-export function Field({ slide, step, visit, onTone }: FieldProps) {
+export function Field({ scene, onTone, className, follow = false, pointer = false }: FieldProps) {
   const ref = useRef<HTMLCanvasElement>(null);
-  const api = useRef<{ update: (slide: number, visit: number, step: number) => void } | null>(null);
+  const api = useRef<{ update: (scene: FieldScene) => void } | null>(null);
   const toneRef = useRef(onTone);
   toneRef.current = onTone;
+  const options = useRef({ follow, pointer });
+  options.current = { follow, pointer };
 
   useEffect(() => {
     const canvas = ref.current;
@@ -167,8 +224,8 @@ export function Field({ slide, step, visit, onTone }: FieldProps) {
     let buckets: Int32Array[] = [];
     const counts = new Int32Array(16);
 
-    let mood: Mood = MOODS[0]!;
-    let current = 0;
+    let mood: FieldMood = { level: 1, tone: 0 };
+    let scope = '';
     let currentStep = 0;
     const stepAt: number[] = [];
     let level = mood.level;
@@ -193,8 +250,10 @@ export function Field({ slide, step, visit, onTone }: FieldProps) {
       }
     };
 
-    const activeSlide = () => document.querySelector(`[data-slide-index="${current}"]`);
-    const anchors = (kind: string) => Array.from(activeSlide()?.querySelectorAll(`[data-field="${kind}"]`) ?? []);
+    const scopeElement = () => (scope ? document.querySelector(scope) : null);
+    // Rendered anchors only: a diagram may carry a hidden variant for another screen shape.
+    const anchors = (kind: string) =>
+      Array.from(scopeElement()?.querySelectorAll(`[data-field="${kind}"]`) ?? []).filter((el) => el.getClientRects().length > 0);
     const centre = (el: Element) => {
       const box = el.getBoundingClientRect();
       return { x: box.left + box.width / 2, y: box.top + box.height / 2, box };
@@ -206,15 +265,21 @@ export function Field({ slide, step, visit, onTone }: FieldProps) {
 
     /** Dims behind the slide's text: 0.32 inside each ellipse, easing to 1 outside. */
     const measureFocus = () => {
-      dimTarget = new Float32Array(cols * rows).fill(1);
+      if (dimTarget.length === cols * rows) dimTarget.fill(1);
+      else dimTarget = new Float32Array(cols * rows).fill(1);
       for (const el of anchors('focus')) {
         const { x: cx, y: cy, box } = centre(el);
         if (box.width === 0) continue;
         const rx = Math.max(box.width / 2 + 60, 120);
         const ry = Math.max(box.height / 2 + 50, 80);
-        for (let r = 0; r < rows; r++) {
+        // Only dots within the ellipse's reach (1.3 radii) are dimmed; the rest stay at 1.
+        const r0 = Math.max(0, Math.floor((cy - ry * 1.3) / spacing));
+        const r1 = Math.min(rows - 1, Math.ceil((cy + ry * 1.3) / spacing));
+        const c0 = Math.max(0, Math.floor((cx - rx * 1.3) / spacing));
+        const c1 = Math.min(cols - 1, Math.ceil((cx + rx * 1.3) / spacing));
+        for (let r = r0; r <= r1; r++) {
           const dy = (r * spacing + spacing / 2 - cy) / ry;
-          for (let c = 0; c < cols; c++) {
+          for (let c = c0; c <= c1; c++) {
             const dx = (c * spacing + spacing / 2 - cx) / rx;
             const t = Math.min(1, Math.max(0, (Math.sqrt(dx * dx + dy * dy) - 0.8) / 0.5));
             const i = r * cols + c;
@@ -245,7 +310,8 @@ export function Field({ slide, step, visit, onTone }: FieldProps) {
       if (!m) return;
       m.scale(1 / spacing, 1 / spacing);
       m.font = `${style.fontWeight} ${size}px ${style.fontFamily}`;
-      if ('letterSpacing' in m) (m as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = style.letterSpacing === 'normal' ? '0px' : style.letterSpacing;
+      if ('letterSpacing' in m)
+        (m as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = style.letterSpacing === 'normal' ? '0px' : style.letterSpacing;
       m.textAlign = 'center';
       m.textBaseline = 'middle';
       m.fillStyle = '#fff';
@@ -270,7 +336,7 @@ export function Field({ slide, step, visit, onTone }: FieldProps) {
       // Infection sources follow their elements when the layout moves.
       for (const el of anchors('infect')) {
         const key = el.getAttribute('data-field-key') ?? '';
-        const source = sources.find((s) => s.key === `${current}:${key}`);
+        const source = sources.find((s) => s.key === `${scope}:${key}`);
         if (source) Object.assign(source, centre(el));
       }
     };
@@ -300,13 +366,18 @@ export function Field({ slide, step, visit, onTone }: FieldProps) {
       rowWave = new Float32Array(rows);
       diagWave = new Float32Array(cols + rows);
       buckets = Array.from({ length: 16 }, () => new Int32Array(n));
-      frameGap = width < 768 || coarse.matches ? 1000 / 30 : 1000 / 60;
+      setFrameGap();
       measureAll();
       dim = Float32Array.from(dimTarget);
       paintNow();
     };
 
-    const startFront = (x: number, y: number, to: number, now: number) => {
+    function setFrameGap() {
+      const cap = width < 768 || coarse.matches ? 30 : 60;
+      frameGap = 1000 / Math.min(cap, mood.fps ?? 60);
+    }
+
+    const startFront = (x: number, y: number, to: number, now: number, speed = FRONT_SPEED) => {
       if (front) {
         tone = front.to;
         if (front.to === 0) clearSources();
@@ -317,7 +388,7 @@ export function Field({ slide, step, visit, onTone }: FieldProps) {
         front = null;
         if (to === 0) clearSources();
       } else {
-        front = { x, y, born: now, to };
+        front = { x, y, born: now, to, speed };
       }
       report();
     };
@@ -326,10 +397,10 @@ export function Field({ slide, step, visit, onTone }: FieldProps) {
       sources = [];
     };
 
-    const ripple = (x: number, y: number, rot: boolean, now: number) => {
+    const ripple = (x: number, y: number, rot: boolean, now: number, reach = Math.hypot(width, height) * 0.55) => {
       if (reduce.matches) return;
       if (ripples.length >= 8) ripples.shift();
-      ripples.push({ x, y, born: now, rot, reach: Math.hypot(width, height) * 0.55 });
+      ripples.push({ x, y, born: now, rot, reach });
     };
 
     /** The slide's infection sources for the current step: new ones grow, removed ones fade. */
@@ -337,7 +408,7 @@ export function Field({ slide, step, visit, onTone }: FieldProps) {
       const wanted = new Set<string>();
       for (const el of anchors('infect')) {
         if (num(el, 'step', 0) > currentStep) continue;
-        const key = `${current}:${el.getAttribute('data-field-key') ?? ''}`;
+        const key = `${scope}:${el.getAttribute('data-field-key') ?? ''}`;
         wanted.add(key);
         if (sources.some((s) => s.key === key)) {
           const s = sources.find((x) => x.key === key)!;
@@ -348,14 +419,16 @@ export function Field({ slide, step, visit, onTone }: FieldProps) {
         const delay = num(el, 'at', 0);
         sources.push({ key, x, y, born: now + delay, size: num(el, 'size', 0.3), strength: 0, target: 1 });
       }
-      for (const s of sources) if (s.key.startsWith(`${current}:`) && !wanted.has(s.key)) s.target = 0;
+      for (const s of sources) if (s.key.startsWith(`${scope}:`) && !wanted.has(s.key)) s.target = 0;
     };
 
-    const enter = (index: number, now: number) => {
-      current = index;
-      mood = MOODS[index] ?? MOODS[0]!;
+    const enter = (next: FieldScene, now: number) => {
+      scope = next.scope;
+      mood = next.mood;
+      setFrameGap();
+      const since = Math.min(now, next.since ?? now);
       stepAt.length = 0;
-      for (let k = 0; k <= currentStep; k++) stepAt[k] = now;
+      for (let k = 0; k <= currentStep; k++) stepAt[k] = since;
       if (front) {
         tone = front.to;
         if (front.to === 0) clearSources();
@@ -364,20 +437,30 @@ export function Field({ slide, step, visit, onTone }: FieldProps) {
       toneTarget = mood.tone;
       if (reduce.matches) tone = toneTarget;
       // Infection lingers into the next slide only if it is still red there; otherwise it fades.
-      for (const s of sources) if (!s.key.startsWith(`${index}:`) && toneTarget === 0) s.target = 0;
+      for (const s of sources) if (!s.key.startsWith(`${scope}:`) && toneTarget === 0) s.target = 0;
       ripples.length = 0;
       scheduled = [];
       for (const kind of ['tone', 'pulse'] as const) {
         for (const el of anchors(kind)) {
-          scheduled.push({ el, kind, tone: el.getAttribute('data-field-tone') ?? '', step: num(el, 'step', 0), at: num(el, 'at', 0), every: num(el, 'every', 0), fired: 0 });
+          scheduled.push({
+            el,
+            kind,
+            tone: el.getAttribute('data-field-tone') ?? '',
+            step: num(el, 'step', 0),
+            at: num(el, 'at', 0),
+            every: num(el, 'every', 0),
+            fired: 0,
+          });
         }
       }
-      // Arriving on a slide already built past a one-off tone change (going back), take that tone at once:
-      // the flood already happened on the way forward.
-      for (const job of scheduled) {
-        if (job.kind !== 'tone' || job.every > 0 || job.step === 0 || job.step > currentStep) continue;
+      // Arriving on a scene that has already played (a section scrolled back to), or on a slide already
+      // built past a one-off tone change (going back): take that tone at once, the flood already happened.
+      const done = scheduled
+        .filter((job) => job.every === 0 && (next.settled ? job.step <= currentStep : job.step > 0 && job.step <= currentStep))
+        .sort((a, b) => a.step - b.step || a.at - b.at);
+      for (const job of done) {
         job.fired = 1;
-        toneTarget = job.tone === 'red' ? 1 : 0;
+        if (job.kind === 'tone') toneTarget = job.tone === 'red' ? 1 : 0;
       }
       const hadWord = wordOn;
       wordOn = anchors('word').length > 0;
@@ -452,9 +535,15 @@ export function Field({ slide, step, visit, onTone }: FieldProps) {
         if (s.target === 0 && s.strength < 0.02) sources.splice(i, 1);
       }
 
-      const frontRadius = front ? (now - front.born) * FRONT_SPEED : 0;
+      // A front started from an event can be stamped a moment after this frame's time: never a negative radius.
+      const frontRadius = front ? Math.max(0, (now - front.born) * front.speed) : 0;
       if (front) {
-        const far = Math.max(Math.hypot(front.x, front.y), Math.hypot(width - front.x, front.y), Math.hypot(front.x, height - front.y), Math.hypot(width - front.x, height - front.y));
+        const far = Math.max(
+          Math.hypot(front.x, front.y),
+          Math.hypot(width - front.x, front.y),
+          Math.hypot(front.x, height - front.y),
+          Math.hypot(width - front.x, height - front.y),
+        );
         if (frontRadius > far + FRONT_BAND) {
           tone = front.to;
           if (front.to === 0) clearSources();
@@ -471,7 +560,7 @@ export function Field({ slide, step, visit, onTone }: FieldProps) {
       rotBand.fill(0);
       for (let i = ripples.length - 1; i >= 0; i--) {
         const rp = ripples[i]!;
-        const radius = (now - rp.born) * RIPPLE_SPEED;
+        const radius = Math.max(0, (now - rp.born) * RIPPLE_SPEED);
         if (radius > rp.reach) {
           ripples.splice(i, 1);
           continue;
@@ -596,9 +685,12 @@ export function Field({ slide, step, visit, onTone }: FieldProps) {
       paint(15, WORD[1]!, Math.min(spacing - 3, dot * 2.5));
     };
 
+    // While the page scrolls, the field draws at most every other frame: scrolling stays smooth.
+    let scrollingUntil = 0;
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
-      if (now - last < frameGap - 1) return;
+      const gap = now < scrollingUntil ? Math.max(frameGap, 1000 / 30) : frameGap;
+      if (now - last < gap - 1) return;
       last = now;
       draw(now, false);
     };
@@ -628,28 +720,56 @@ export function Field({ slide, step, visit, onTone }: FieldProps) {
       const now = performance.now();
       if (detail.kind === 'tone') {
         if (reduce.matches) return; // a passing flash is motion; the slide's own tone stands
-        startFront(detail.x, detail.y, detail.tone === 'red' ? 1 : 0, now);
+        startFront(detail.x, detail.y, detail.tone === 'red' ? 1 : 0, now, detail.speed);
       } else ripple(detail.x, detail.y, detail.tone === 'rot', now);
     };
 
-    let seenVisit = -1;
+    let seen: string | number | null = null;
+    let seenScope = '';
     let pending = 0;
     api.current = {
-      update: (index, visit, step) => {
-        if (visit !== seenVisit || index !== current) {
-          seenVisit = visit;
-          // A new visit: wait for the slide's layout (and its swap from hidden) before measuring anchors.
+      update: (next) => {
+        if (next.visit !== seen || next.scope !== seenScope) {
+          seen = next.visit;
+          seenScope = next.scope;
+          // A new arrival: wait for the scene's layout (and its swap from hidden) before measuring anchors.
           cancelAnimationFrame(pending);
           pending = requestAnimationFrame(() => {
-            currentStep = step;
-            enter(index, performance.now());
+            currentStep = next.step ?? 0;
+            enter(next, performance.now());
             paintNow();
           });
           return;
         }
-        setStep(step, performance.now());
+        setStep(next.step ?? 0, performance.now());
         paintNow();
       },
+    };
+
+    // The page scrolls over a fixed field: move text dimming and specks with their elements.
+    let scrollPending = 0;
+    const onScroll = () => {
+      if (!options.current.follow) return;
+      scrollingUntil = performance.now() + 160;
+      if (scrollPending) return;
+      scrollPending = requestAnimationFrame(() => {
+        scrollPending = 0;
+        measureAll(true);
+        dim.set(dimTarget);
+        paintNow();
+      });
+    };
+
+    // Ripples under the mouse: one per 90 ms and 24 px of travel at most.
+    let lastPointer = { at: 0, x: -1e3, y: -1e3 };
+    const onPointer = (event: PointerEvent) => {
+      if (!options.current.pointer || !running()) return;
+      if (event.type === 'pointermove' && event.pointerType !== 'mouse') return;
+      const now = performance.now();
+      const moved = Math.hypot(event.clientX - lastPointer.x, event.clientY - lastPointer.y);
+      if (event.type === 'pointermove' && (now - lastPointer.at < 90 || moved < 24)) return;
+      lastPointer = { at: now, x: event.clientX, y: event.clientY };
+      ripple(event.clientX, event.clientY, false, now, 160);
     };
 
     resize();
@@ -663,23 +783,30 @@ export function Field({ slide, step, visit, onTone }: FieldProps) {
     document.addEventListener('visibilitychange', sync);
     reduce.addEventListener('change', sync);
     window.addEventListener(FIELD_EVENT, onEvent);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('pointermove', onPointer, { passive: true });
+    window.addEventListener('pointerdown', onPointer, { passive: true });
     sync();
 
     return () => {
       cancelAnimationFrame(raf);
       cancelAnimationFrame(pending);
+      cancelAnimationFrame(scrollPending);
       raf = 0;
       api.current = null;
       window.removeEventListener('resize', onResize);
       document.removeEventListener('visibilitychange', sync);
       reduce.removeEventListener('change', sync);
       window.removeEventListener(FIELD_EVENT, onEvent);
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('pointermove', onPointer);
+      window.removeEventListener('pointerdown', onPointer);
     };
   }, []);
 
   useEffect(() => {
-    api.current?.update(slide, visit, step);
-  }, [slide, visit, step]);
+    api.current?.update(scene);
+  }, [scene]);
 
-  return <canvas ref={ref} className="pitch-field" aria-hidden="true" />;
+  return <canvas ref={ref} className={className} aria-hidden="true" />;
 }

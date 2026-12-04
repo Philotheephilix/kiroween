@@ -1,8 +1,10 @@
 /*
- * Forest and cream. A dot-matrix field under the hero, glass pills for
- * navigation, hairline-separated centred sections, rounded cards.
+ * Forest and cream. A living dot-matrix field behind the whole page (it turns
+ * blood red where the page is about attacks and at every MONSTER moment), glass
+ * pills for navigation, hairline-separated centred sections, rounded cards.
  * Colour carries meaning only in the verdicts: green ALIVE, rose MONSTER,
- * amber UNKNOWN. Everything else is forest and cream.
+ * amber UNKNOWN. Everything else is forest and cream. The drawings and the
+ * tone colours are in components/art.css.
  */
 
 :root {
@@ -48,7 +50,11 @@
 }
 
 html {
-  background: var(--forest-900);
+  /* Until the field paints (and without scripts), a still dot field in the darkest tier. */
+  background-color: var(--forest-900);
+  background-image: radial-gradient(circle, #2a4e37 0.9px, transparent 1.2px);
+  background-size: 11px 11px;
+  background-attachment: fixed;
   color: var(--cream-200);
   font-family: var(--sans);
   -webkit-text-size-adjust: 100%;
@@ -67,7 +73,8 @@ html {
 body {
   margin: 0;
   min-height: 100vh;
-  background: var(--forest-900);
+  /* Transparent: the page's dot field (fixed, behind everything) is the background. */
+  background: transparent;
   font-size: 1rem;
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
@@ -251,7 +258,7 @@ p {
 }
 
 .site-header[data-scrolled='true'] {
-  background: rgb(20 40 29 / 0.8);
+  background: color-mix(in srgb, var(--tone-ground) 82%, transparent);
   border-bottom-color: var(--line);
   -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
@@ -341,39 +348,6 @@ p {
   min-height: 100svh;
   padding: calc(var(--header) + 32px) var(--gutter) 96px;
   overflow: hidden;
-  /* Until the canvas paints (and without scripts), a still dot field in the darkest tier. */
-  background-color: var(--forest-900);
-  background-image: radial-gradient(circle, #2a4e37 0.9px, transparent 1.2px);
-  background-size: 11px 11px;
-  background-position: 0 0;
-}
-
-.matrix {
-  position: absolute;
-  inset: 0;
-  z-index: -2;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
-}
-
-.matrix[data-ready] {
-  opacity: 1;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .matrix {
-    transition: opacity 0.9s ease;
-  }
-}
-
-.mist {
-  position: absolute;
-  inset: auto 0 0;
-  z-index: -1;
-  height: 35vh;
-  pointer-events: none;
-  background: linear-gradient(to bottom, rgb(20 40 29 / 0), rgb(20 40 29 / 0.75) 55%, var(--forest-900));
 }
 
 .hero-copy {
@@ -517,7 +491,7 @@ p {
 
 .band {
   border-top: 1px solid var(--line);
-  padding: clamp(64px, 9vw, 88px) var(--gutter);
+  padding: clamp(48px, 7vw, 76px) var(--gutter);
   text-align: center;
 }
 
@@ -984,126 +958,7 @@ html:not(.js) .term-controls {
   }
 }
 
-/* ───────────────────────────── how it works ───────────────────────────── */
-
-.steps {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 14px;
-  max-width: 1080px;
-  margin: 40px auto 0;
-  padding: 0;
-  list-style: none;
-  text-align: left;
-}
-
-.step {
-  position: relative;
-  padding: 18px 16px 18px;
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  background: var(--card);
-}
-
-/* A hairline from each step to the next: the order is the point. */
-.step:not(:last-child)::after {
-  content: '';
-  position: absolute;
-  top: 31px;
-  right: -15px;
-  width: 15px;
-  height: 1px;
-  background: var(--forest-500);
-}
-
-.step-num {
-  display: inline-grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 999px;
-  background: var(--forest-700);
-  color: var(--forest-200);
-  font: 500 0.8125rem/1 var(--mono);
-}
-
-.step h3 {
-  margin: 14px 0 0;
-  font-size: 1rem;
-  font-weight: 600;
-  color: var(--cream-100);
-}
-
-.step-source {
-  margin: 2px 0 0;
-  font: 400 0.75rem/1.5 var(--mono);
-  color: var(--forest-300);
-}
-
-.step-text {
-  margin: 10px 0 0;
-  font-size: 0.875rem;
-  line-height: 1.55;
-  color: var(--cream-300);
-}
-
-@media (max-width: 959px) {
-  .steps {
-    grid-template-columns: minmax(0, 1fr);
-    max-width: 520px;
-    gap: 12px;
-  }
-
-  .step {
-    display: grid;
-    grid-template-columns: 26px minmax(0, 1fr);
-    column-gap: 14px;
-    padding: 16px;
-  }
-
-  .step-num {
-    grid-row: 1 / span 3;
-  }
-
-  .step h3 {
-    margin-top: 2px;
-  }
-
-  .step:not(:last-child)::after {
-    top: auto;
-    right: auto;
-    left: 29px;
-    bottom: -13px;
-    width: 1px;
-    height: 12px;
-  }
-}
-
-/* ───────────────────────────── crew ───────────────────────────── */
-
-.crew {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
-  max-width: 1080px;
-  margin: 40px auto 0;
-  padding: 0;
-  list-style: none;
-  text-align: left;
-}
-
-@media (max-width: 1023px) {
-  .crew {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    max-width: 720px;
-  }
-}
-
-@media (max-width: 599px) {
-  .crew {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
+/* ───────────────────────────── crew cards (the consults use them too) ───────────────────────────── */
 
 .organ {
   display: flex;
@@ -1156,15 +1011,6 @@ html:not(.js) .term-controls {
     margin: 0;
   }
 
-  .crew .organ p {
-    grid-column: 1 / -1;
-    margin-top: 12px;
-  }
-
-  .crew .organ .organ-example {
-    margin-top: 14px;
-    padding-top: 0;
-  }
 }
 
 .organ .organ-example {
@@ -1266,12 +1112,12 @@ html:not(.js) .term-controls {
     width: 100%;
     max-width: 280px;
     border-radius: 18px;
-    padding: 8px 6px;
+    padding: 6px;
   }
 
   .verdict-item {
     justify-content: space-between;
-    padding: 5px 12px;
+    padding: 4px 12px;
   }
 }
 
@@ -1331,6 +1177,42 @@ html:not(.js) .term-controls {
   }
 }
 
+@media (max-width: 599px) {
+  /* Small screens: the three additions as a tight list, no icon tiles. */
+  .consults {
+    gap: 10px;
+    margin-top: 24px;
+  }
+
+  .consults .organ {
+    display: block;
+    padding: 14px 16px;
+  }
+
+  .consults .organ-tile {
+    display: none;
+  }
+
+  .consults .organ h3 {
+    display: inline;
+    margin-right: 10px;
+  }
+
+  .consults .organ .consult-command {
+    display: inline;
+  }
+
+  .consults .organ p:not(.consult-command):not(.organ-example) {
+    margin-top: 6px;
+    font-size: 0.875rem;
+    line-height: 1.5;
+  }
+
+  .consults .organ .organ-example {
+    margin-top: 8px;
+  }
+}
+
 /* ───────────────────────────── limits ───────────────────────────── */
 
 .limits {
@@ -1361,6 +1243,13 @@ html:not(.js) .term-controls {
   .limits {
     grid-template-columns: minmax(0, 1fr);
     max-width: 520px;
+    margin-top: 24px;
+  }
+
+  .limits li {
+    padding: 12px 0 13px;
+    font-size: 0.875rem;
+    line-height: 1.5;
   }
 }
 
@@ -1583,7 +1472,16 @@ html:not(.js) .tab-heading {
 
 @media (max-width: 539px) {
   .kiro {
-    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    margin-top: 24px;
+  }
+
+  .kiro-tile {
+    padding: 12px;
+  }
+
+  .kiro-path {
+    overflow-wrap: anywhere;
   }
 }
 
@@ -1615,6 +1513,114 @@ html:not(.js) .tab-heading {
   font-size: 0.75rem;
   line-height: 1.55;
   color: var(--cream-400);
+}
+
+/* ───────────────────────────── the living page ───────────────────────────── */
+
+/* One dot field, fixed behind everything (components/PageField.tsx). */
+.page-field {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.9s ease;
+}
+
+.page-field[data-ready] {
+  opacity: 1;
+}
+
+/* Each drawing comes wide and tall; the screen picks one, so nothing shifts once scripts run. */
+.figure {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 28px auto 0;
+}
+
+.figure-wide {
+  max-width: 1160px;
+}
+
+.figure-tall {
+  display: none;
+  max-width: 480px;
+}
+
+@media (max-width: 899px) {
+  .figure-wide {
+    display: none;
+  }
+
+  .figure-tall {
+    display: block;
+  }
+}
+
+/* The second half of a story continues the band before it: no hairline, less air. */
+.band-follow {
+  border-top: 0;
+  padding-top: 8px;
+}
+
+/* The organ picked in the pipeline: its one-line job and a finding it raises. */
+.organ-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 16px;
+  max-width: 780px;
+  min-height: 5.25rem;
+  margin: 18px auto 0;
+  padding: 14px 20px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--card);
+}
+
+.organ-card p {
+  margin: 0;
+}
+
+.organ-card-name code {
+  padding: 0;
+  background: none;
+  color: var(--alive);
+  font-size: 0.9375rem;
+}
+
+.organ-card-text {
+  flex: 1 1 22rem;
+  text-align: left;
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  color: var(--cream-200);
+}
+
+.organ-card-code code {
+  display: inline-block;
+  padding: 3px 10px;
+  border: 1px solid rgb(244 151 142 / 0.22);
+  border-radius: 999px;
+  background: rgb(244 151 142 / 0.08);
+  color: var(--monster);
+  font-size: 0.75rem;
+}
+
+@media (max-width: 599px) {
+  .organ-card {
+    flex-direction: column;
+    align-items: flex-start;
+    min-height: 10rem;
+  }
+
+  .organ-card-text {
+    flex: none;
+  }
 }
 
 /* ───────────────────────────── footer ───────────────────────────── */

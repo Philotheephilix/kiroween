@@ -1,6 +1,5 @@
 import { heroCommand } from '../content.ts';
 import { CopyButton } from '../components/CopyButton.tsx';
-import { DotMatrix } from '../components/DotMatrix.tsx';
 import { PlayIcon } from '../components/icons.tsx';
 import { ReplayButton } from '../components/ReplayButton.tsx';
 import type { Release } from '../release.ts';
@@ -15,9 +14,8 @@ export function Hero({ release }: { release: Release | null }) {
   const command = heroCommand(release?.version);
   const [install, scan] = command.split(' && ');
   return (
-    <section className="hero" aria-labelledby="hero-title">
-      <DotMatrix focus=".hero-copy" />
-      <div className="hero-copy">
+    <section className="hero" id="hero" aria-labelledby="hero-title" data-scene="" data-scene-level="1" data-scene-tone="0">
+      <div className="hero-copy" data-field="focus">
         <ul className="hero-routes" aria-label="Ways to run it">
           {ROUTES.map(([href, label]) => (
             <li key={href}>
@@ -34,8 +32,8 @@ export function Hero({ release }: { release: Release | null }) {
           <span className="h1-soft">before it runs.</span>
         </h1>
         <p className="hero-sub">
-          Autopsy rebuilds every package’s published body from your lockfile, npm cache and registry. Then an autopsy crew rules
-          each copy in <code>node_modules</code>: ALIVE or MONSTER.
+          Autopsy rebuilds every package’s published body from your lockfile, npm cache and registry. Then an autopsy crew rules each copy in{' '}
+          <code>node_modules</code>: ALIVE or MONSTER.
         </p>
         <div className="hero-actions">
           <div className="pill pill-solid hero-cmd" data-copy-scope="">
@@ -55,7 +53,6 @@ export function Hero({ release }: { release: Release | null }) {
           </p>
         ) : null}
       </div>
-      <div className="mist" aria-hidden="true" />
     </section>
   );
 }

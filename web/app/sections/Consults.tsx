@@ -5,7 +5,7 @@ import { repoFile } from '../site.ts';
 /** The seal, advisories and SARIF: opt-in, after the crew has voted. */
 export function Consults() {
   return (
-    <section className="band" id="post-mortem" aria-labelledby="post-mortem-title">
+    <section className="band scene" id="post-mortem" aria-labelledby="post-mortem-title" data-scene="" data-scene-level="0.4" data-scene-tone="0" data-scene-fps="30">
       <h2 id="post-mortem-title">After the autopsy</h2>
       <p className="lede">
         Three opt-in additions. The seal and the advisories vote like an organ, and never acquit what the crew could not verify.{' '}
