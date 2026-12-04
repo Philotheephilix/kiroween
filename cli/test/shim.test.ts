@@ -320,7 +320,7 @@ describe('shims at run time (/bin/sh, fake real tools, the real node running a s
     expect(loop.stderr).toContain('a loop on PATH');
   });
 
-  it('answers 127 like the shell when there is no real tool behind it', () => {
+  it.skipIf(['/usr/bin/node', '/bin/node'].some((p) => existsSync(p)))('answers 127 like the shell when there is no real tool behind it (needs no system node)', () => {
     const l = lab();
     const r = spawnSync('/bin/sh', ['-c', 'node -e 1'], { cwd: '/', env: { PATH: `${l.shims}:/usr/bin:/bin` }, encoding: 'utf8' });
     expect(r.status).toBe(127);
@@ -407,6 +407,18 @@ describe.skipIf(!existsSync(DIST_CLI))('shims end to end on the built CLI', () =
     expect(blocked.stdout).toBe('');
     expect(String(blocked.stderr)).toContain('Autopsy shim: BLOCKED');
     expect(String(blocked.stderr)).toContain('FILE_MODIFIED index.js');
+  });
+});
+
+describe('fish shell prefix', () => {
+  it('uses a fish-valid, idempotent prefix that withoutShimPath removes', () => {
+    const dir = '/home/me/.autopsy/shims';
+    const once = withShimPath('npm test', dir, '/usr/bin/fish') as string;
+    expect(once).toBe("set -gx PATH '/home/me/.autopsy/shims' (string match -v -- '/home/me/.autopsy/shims' $PATH); npm test");
+    expect(once).not.toContain('${');
+    expect(withShimPath(once, dir, '/bin/fish')).toBe(once);
+    expect(withoutShimPath(once)).toBe('npm test');
+    expect(withShimPath('npm test', dir, '/bin/bash')).toBe(withShimPath('npm test', dir));
   });
 });
 

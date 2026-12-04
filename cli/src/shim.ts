@@ -66,9 +66,21 @@ export function shimPathLine(dir: string): string | undefined {
   return `export PATH="${clean}:\${PATH#${clean}:}"`;
 }
 
-/** The command run with the shims first on PATH (Kiro, `autopsy guard --shim`). Idempotent; undefined when the folder cannot be carried. */
-export function withShimPath(command: string, dir: string): string | undefined {
-  const line = shimPathLine(dir);
+/** True for fish, which has no ${PATH#…} and needs its own PATH line. */
+export function isFishShell(shell: string | undefined): boolean {
+  return shell !== undefined && /(^|\/)fish$/.test(shell);
+}
+
+/** The fish line that puts `dir` first on PATH, once. Undefined for a folder whose name the line cannot carry. */
+function fishPathLine(dir: string): string | undefined {
+  const clean = dir.length > 1 ? dir.replace(/\/+$/, '') : dir;
+  if (!PLAIN_DIR.test(clean)) return undefined;
+  return `set -gx PATH '${clean}' (string match -v -- '${clean}' $PATH)`;
+}
+
+/** The command run with the shims first on PATH (Kiro, `autopsy guard --shim`). Idempotent; undefined when the folder cannot be carried. `shell` is the user's $SHELL: fish gets its own prefix. */
+export function withShimPath(command: string, dir: string, shell?: string): string | undefined {
+  const line = isFishShell(shell) ? fishPathLine(dir) : shimPathLine(dir);
   if (line === undefined) return undefined;
   const prefix = `${line}; `;
   return command.startsWith(prefix) ? command : `${prefix}${command}`;
@@ -77,7 +89,9 @@ export function withShimPath(command: string, dir: string): string | undefined {
 /** The command without a leading shim PATH line that withShimPath added (for naming the command in reports). */
 export function withoutShimPath(command: string): string {
   const m = /^export PATH="(\/[\w@%+=,./~ -]*):\$\{PATH#([^}]*)\}"; /.exec(command);
-  return m && m[2] === `${m[1]}:` ? command.slice(m[0].length) : command;
+  if (m && m[2] === `${m[1]}:`) return command.slice(m[0].length);
+  const f = /^set -gx PATH '(\/[\w@%+=,./~ -]*)' \(string match -v -- '([^']*)' \$PATH\); /.exec(command);
+  return f && f[2] === f[1] ? command.slice(f[0].length) : command;
 }
 
 export interface ShimSpec {
