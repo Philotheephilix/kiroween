@@ -4,6 +4,12 @@
 >
 > **For judges & reviewing agents:** [Built with Kiro](#built-with-kiro) (specs · PBT · agents · hooks · steering · MCP · Workflows · power) · [Try it on a real project](#install) · [`.kiro/` index](.kiro/README.md) · [`AGENTS.md`](AGENTS.md)
 
+[![npm version](https://img.shields.io/npm/v/autopsy-cli?color=cb3837&logo=npm)](https://www.npmjs.com/package/autopsy-cli)
+[![CI](https://github.com/Philotheephilix/kiroween/actions/workflows/ci.yml/badge.svg)](https://github.com/Philotheephilix/kiroween/actions/workflows/ci.yml)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Node ≥ 22](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white)](https://nodejs.org)
+[![one runtime dependency](https://img.shields.io/badge/runtime%20deps-1-success)](cli/package.json)
+
 **Is the code in `node_modules` still the code that was published?**
 
 `npm install` verifies a tarball's integrity **once**, at download time. After that, nothing ever re-checks `node_modules`. One appended line, or a stitched-in `postinstall`, runs on every build, every test, every `npx` — silently — until someone deletes the folder. Your lockfile proves the *download* was authentic. It proves nothing about the bytes on your disk **right now**.
@@ -20,6 +26,15 @@
    ✓ graph-drift     matches the ledger
 VERDICT ☠ MONSTER · 1 monster · 1 alive · 0 unknown · 2 examined in 0.15s
 ```
+
+**Quick start** (Node.js 22+):
+
+```sh
+npm i -g autopsy-cli      # live on npm
+autopsy scan              # in any project with a package-lock.json
+```
+
+▶ **[Live site](https://autopsy-kiro.vercel.app/)** · **[Pitch deck](https://autopsy-kiro.vercel.app/pitch)** · **[npm](https://www.npmjs.com/package/autopsy-cli)**
 
 ---
 
@@ -53,6 +68,17 @@ And **the tool itself is a Frankenstein** — stitched from parts that were neve
 
 For a supply-chain integrity tool, pulling in a forest of transitive dependencies to verify supply-chain integrity would be self-refuting. So we didn't: SRI, tar parsing, npm-cache lookup, registry access, signature verification, and the MCP server are all implemented **in-house**. The shipped runtime depends on exactly **one** package (`diff`).
 
+| Stitched in by hand | Instead of | From an ecosystem that never meets the others |
+|---|---|---|
+| SRI parse + verify (`cli/src/sri.ts`) | — | Subresource Integrity |
+| a ~500-line tar reader (`cli/src/tarball.ts`) | `node-tar` | tar / PAX / GNU long-names |
+| cacache content-store lookup (`cli/src/cache.ts`) | `cacache` | npm's on-disk cache |
+| registry client with SSRF guards (`cli/src/registry.ts`) | a fetch wrapper | HTTP + the npm registry |
+| ECDSA + DSSE + in-toto SLSA (`cli/src/crew/provenance.ts`) | `sigstore` / `sigstore-js` | Sigstore + SLSA + in-toto |
+| a JSON-RPC MCP server (`cli/src/mcp.ts`) | `@modelcontextprotocol/sdk` | Model Context Protocol |
+
+Six ecosystems, reimplemented from scratch and stitched into one body — on **one** runtime dependency.
+
 The last twist: the product condemns anything *stitched in after publication* as a monster — while the category rewards the stitching. We leaned all the way in.
 
 ---
@@ -62,6 +88,18 @@ The last twist: the product condemns anything *stitched in after publication* as
 Autopsy was not documented-with-Kiro after the fact. **Kiro was the development method**, and the git history proves it: commit [`1977b76`](https://github.com/Philotheephilix/kiroween/commit/1977b76) — *"Spec the autopsy crew before any code"* — holds the specs and shared types with **no engine, crew, or CLI**. The implementation commits follow. Open the folder in Kiro and it reads `.kiro/` from the root.
 
 Everything below is in the repository, in [`.kiro/`](.kiro).
+
+```text
+ .kiro/specs/   ──(EARS acceptance criteria + 28 numbered properties)──▶  the contract
+      │
+      ├─ steering/    feed the right context (crew-organs.md loads only under cli/src/crew/)
+      ├─ agents/      6 scoped agents: coroner + 4 organ maintainers + chief-examiner
+      ├─ workflows/   autopsy-crew: coroner → 4 organs in parallel → verdict
+      ├─ hooks/       guard · save-checks · lockfile-autopsy · spec-drift  (keep spec ⇄ code honest)
+      ├─ settings/    the autopsy MCP server (3 read-only tools), auto-approved
+      └─ kiro-power/  packages the MCP server + an autopsy skill for any repo
+ cli/test/properties/  — property-based tests (6 suites) exercise each numbered property
+```
 
 > **Built *by* Kiro — and runs *inside* Kiro.** Autopsy isn't just made with Kiro; it plugs back into it. Drop `autopsy guard` into a project's [`.kiro/hooks/`](.kiro/hooks) and Kiro verifies `node_modules` against its published source **before your agent runs any project code** — blocking a command that would execute out of a tampered install. The tool Kiro built becomes a guardrail for every Kiro project ([Agent guard](#agent-guard)), and the roadmap extends it across a whole [Kiro Crew](#autopsy-for-kiro-crew-safer-autonomous-coding).
 
@@ -78,6 +116,17 @@ The difference from vibe coding was night and day: instead of improvising an eng
 ### Property-based testing
 
 The 28 correctness properties aren't prose — each is exercised by a **`fast-check` property-based test** in [`cli/test/properties/`](cli/test/properties) (six suites: engine, crew, cli, guard, mcp, verdict), and each names the property it checks in a comment. PBT caught the class of bug unit tests miss here: an *adversarial* `node_modules` — a decoy hash, a symlinked package dir, a lockfile flag forged to hide a package from verification — is exactly the kind of input a human fixture author never thinks to write, but a property generator finds in seconds. [`catalogue.test.ts`](cli/test/crew/catalogue.test.ts) is a property in spirit too: it **fails the build if the finding table in the design and [`catalogue.ts`](cli/src/catalogue.ts) disagree**, so the spec and the code physically cannot drift apart.
+
+Each suite maps to a spec and catches a different class of bug:
+
+| PBT suite (`cli/test/properties/`) | Spec | What the properties check |
+|---|---|---|
+| `engine.prop` | reanimation-engine | SRI round-trips, tar extraction, deterministic reanimation |
+| `crew.prop` | autopsy-crew | organ findings on an adversarial `node_modules` (decoy hashes, forged flags) |
+| `verdict.prop` | autopsy-crew | one `critical` ⇒ MONSTER; unrebuildable ⇒ UNKNOWN, never a silent pass |
+| `cli.prop` | cli-and-ci | `--json` output is pure JSON; exit codes |
+| `guard.prop` | agent-guard | shell-command classification; fail-open |
+| `mcp.prop` | mcp-server | protocol framing; tools stay read-only |
 
 ### Custom agents — least privilege by construction
 
@@ -284,14 +333,15 @@ A coroner who overstates the cause of death is useless, so:
 - **Malicious as published.** A typosquat or a hijacked maintainer's release matches its own hash. The crew catches post-publication *tampering*, not upstream evil — `--advisories` catches such a release only once an OSV advisory names it.
 - **Code that runs first.** A scan triggered by `postinstall` is a convenience; malware can run before it. CI is the trustworthy gate, and only when `npm ci --ignore-scripts` ran before it.
 - **npm only.** Lockfile v2/v3. pnpm/yarn/bun projects are *refused* (exit 2), never misjudged.
-- **Bytes, not modes** (the seal records the executable bit); and `provenance` checks the signature, SLSA subject digest, and DSSE signature, but not the Fulcio chain or Rekor inclusion.
+- **Bytes, not modes.** The crew compares file contents (sha512 + size); the seal additionally records the executable bit.
+- **Provenance is partial, by design.** `provenance` verifies the registry signature, the SLSA subject digest, and the DSSE signature against the bundle's own leaf certificate — but **not** the Fulcio certificate chain or Rekor transparency-log inclusion. A forged attestation bundle carrying a self-signed cert is out of scope; run `npm audit signatures` for the full chain.
 
 The full list is in [`cli/README.md`](cli/README.md).
 
 ## Repository layout
 
 ```
-.kiro/               specs (7), steering (4), hooks (4), custom agents (5), MCP settings
+.kiro/               specs (7), steering (4), hooks (4), agents (6), workflow (1), MCP settings
 cli/                 the npm package autopsy-cli (binary: autopsy)
   src/               engine (sri, tarball, lockfile, disk, census, cache, registry, reanimate);
                      crew/ (4 organs), consult/ (seal, advisories), catalogue, verdict, scan, gate,
