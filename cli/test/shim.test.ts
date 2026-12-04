@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -25,7 +25,9 @@ const HAS = (bin: string): boolean => spawnSync('sh', ['-c', `command -v ${bin}`
 let work: string;
 
 beforeEach(async () => {
-  work = await makeTempDir('autopsy-shimtest-');
+  // Resolve symlinks (macOS /var → /private/var) so paths match $PWD inside
+  // spawned /bin/sh processes, where the kernel resolves cwd through symlinks.
+  work = realpathSync(await makeTempDir('autopsy-shimtest-'));
 });
 
 afterEach(async () => {
