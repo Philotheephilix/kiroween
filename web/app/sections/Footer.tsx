@@ -1,4 +1,4 @@
-import { REPO_URL, repoFile } from '../site.ts';
+import { REPO_URL, repoFile, sitePath } from '../site.ts';
 
 export function Footer() {
   return (
@@ -11,6 +11,9 @@ export function Footer() {
         </li>
         <li>
           <a href={REPO_URL}>GitHub</a>
+        </li>
+        <li>
+          <a href={sitePath('/pitch/')}>Pitch deck</a>
         </li>
       </ul>
     </footer>

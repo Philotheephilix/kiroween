@@ -1,0 +1,2168 @@
+/*
+ * The pitch deck (/pitch). Everything is scoped under .pitch or prefixed pitch-/p1–p7 so the
+ * landing page is untouched. A 16:9 stage is a size container: 1u = 1% of its width
+ * (19.2 px at 1920×1080), so the deck scales as one picture. Portrait screens get a
+ * reflowed stage with a larger unit. Each slide's resting style is its final frame;
+ * animations only run *from* earlier states, so reduced motion simply shows the end.
+ *
+ * Tone: forest green by default; deep blood red on the hacks and every MONSTER moment.
+ * The canvas (Field.tsx) recolours the dots; these variables recolour the chrome.
+ */
+
+@property --pitch-panel {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #1a3326;
+}
+
+@property --pitch-wire {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #447654;
+}
+
+@property --pitch-wire-soft {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #2a4e37;
+}
+
+@property --pitch-muted {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #a7b9ab;
+}
+
+@property --pitch-ground {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #14281d;
+}
+
+.pitch {
+  --pitch-ground: #14281d;
+  --pitch-panel: #1a3326;
+  --pitch-wire: #447654;
+  --pitch-wire-soft: #2a4e37;
+  --pitch-muted: #a7b9ab; /* 7.5:1 on #14281d */
+  --pitch-paper: #ebe9dc;
+  --pitch-ink: #261316;
+
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  isolation: isolate;
+  color: var(--cream-100);
+  font-family: var(--sans);
+  /* Until the canvas paints (and without scripts), the hero's still dot field. */
+  background-color: var(--pitch-ground);
+  background-image: radial-gradient(circle, #2a4e37 0.9px, transparent 1.2px);
+  background-size: 11px 11px;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+  transition:
+    --pitch-ground 1s ease,
+    --pitch-panel 1s ease,
+    --pitch-wire 1s ease,
+    --pitch-wire-soft 1s ease,
+    --pitch-muted 1s ease;
+}
+
+.pitch[data-tone='red'] {
+  --pitch-ground: #2a0f12;
+  --pitch-panel: #3b141a;
+  --pitch-wire: #94434a;
+  --pitch-wire-soft: #5a1d24;
+  --pitch-muted: #d4b3ae; /* 9.4:1 on #2a0f12 */
+}
+
+.pitch code {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.pitch-field {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  transition: opacity 0.8s ease;
+}
+
+.pitch-field[data-ready] {
+  opacity: 1;
+}
+
+/* ───────────────────────────── stage ───────────────────────────── */
+
+.pitch-stage {
+  --u: 1cqw;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: min(100vw, 100dvh * 16 / 9);
+  height: min(100dvh, 100vw * 9 / 16);
+  transform: translate(-50%, -50%);
+  container: stage / size;
+}
+
+html.js .pitch-stage {
+  opacity: 0;
+}
+
+html.js .pitch[data-mounted='true'] .pitch-stage {
+  opacity: 1;
+  transition: opacity 0.45s ease;
+}
+
+.pitch-slide {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 0.5s ease,
+    visibility 0s linear 0.5s;
+}
+
+.pitch-slide[data-active='true'] {
+  opacity: 1;
+  visibility: visible;
+  transition:
+    opacity 0.55s ease 0.08s,
+    visibility 0s;
+}
+
+.pitch-frame {
+  position: absolute;
+  inset: 0;
+  padding: calc(var(--u) * 4.2) calc(var(--u) * 5.5);
+}
+
+.pitch-h {
+  position: relative;
+  z-index: 1;
+  max-width: 64%;
+  margin: 0;
+  font-size: calc(var(--u) * 3.6);
+  font-weight: 600;
+  line-height: 1.06;
+  letter-spacing: -0.032em;
+  color: var(--cream-100);
+  text-wrap: balance;
+  text-shadow: 0 2px 30px var(--pitch-ground);
+}
+
+.pitch-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  font-family: var(--sans);
+}
+
+.p2-anchor {
+  fill: none;
+  stroke: none;
+}
+
+/* ───────────────────────────── controls ───────────────────────────── */
+
+.pitch-ui {
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 5;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 64px;
+  padding: 0 16px max(6px, env(safe-area-inset-bottom));
+  pointer-events: none;
+}
+
+.pitch-progress ol {
+  display: flex;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  pointer-events: auto;
+}
+
+.pitch-dot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  transition: width 0.35s ease;
+}
+
+.pitch-dot::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--pitch-wire);
+  transition:
+    width 0.35s ease,
+    background-color 0.35s ease;
+}
+
+.pitch-dot[aria-current] {
+  width: 46px;
+}
+
+.pitch-dot[aria-current]::before {
+  width: 32px;
+  background: var(--cream-100);
+}
+
+/* A slide with build steps fills its pill step by step. */
+.pitch-dot:has(.pitch-dot-fill)::before {
+  background: var(--pitch-wire);
+}
+
+.pitch-dot-fill {
+  position: absolute;
+  left: 7px;
+  top: 10px;
+  height: 8px;
+  max-width: 32px;
+  border-radius: 999px;
+  background: var(--cream-100);
+  transition: width 0.35s ease;
+}
+
+.pitch-dot:hover::before {
+  background: var(--cream-300);
+}
+
+.pitch-dot:focus-visible {
+  outline-offset: -2px;
+  border-radius: 999px;
+}
+
+.pitch-fs {
+  position: absolute;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: rgb(0 0 0 / 0.16);
+  color: var(--cream-300);
+  cursor: pointer;
+  pointer-events: auto;
+  transition:
+    color 0.2s,
+    border-color 0.2s;
+}
+
+.pitch-fs:hover {
+  color: var(--cream-100);
+  border-color: rgb(235 233 220 / 0.4);
+}
+
+.pitch-fs svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.pitch-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 62px;
+  margin: 0;
+  padding: 8px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: rgb(0 0 0 / 0.28);
+  color: var(--cream-100);
+  font: 500 0.875rem/1.2 var(--sans);
+  white-space: nowrap;
+  transform: translateX(-50%);
+  opacity: 0;
+  transition: opacity 0.6s ease;
+}
+
+.pitch-hint[data-on='true'] {
+  opacity: 1;
+}
+
+/* ───────────────────────────── shared motion ───────────────────────────── */
+
+@keyframes pitch-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+
+@keyframes pitch-draw-back {
+  from {
+    stroke-dashoffset: -1;
+  }
+}
+
+@keyframes pitch-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ───────────────────────────── 1: title ───────────────────────────── */
+
+.p1 {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  text-align: center;
+}
+
+.p1-word {
+  margin: 0;
+  font-size: calc(var(--u) * 13);
+  font-weight: 780;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  color: var(--cream-100);
+}
+
+/* The field draws the word in dots (Field.tsx); the text stays for readers, search and copy. */
+html[data-pitch-wordmark] .p1-word {
+  color: transparent;
+}
+
+.p1-line {
+  margin: calc(var(--u) * 2.6) 0 0;
+  font-size: calc(var(--u) * 3.3);
+  font-weight: 450;
+  letter-spacing: -0.022em;
+  color: var(--cream-100);
+  text-shadow: 0 2px 24px var(--pitch-ground);
+  animation: pitch-fade 0.9s ease 1.05s both;
+}
+
+.p1-meta {
+  position: absolute;
+  left: calc(var(--u) * 5.5);
+  bottom: calc(var(--u) * 3.4);
+  margin: 0;
+  font-size: max(12px, calc(var(--u) * 1.05));
+  font-weight: 500;
+  color: var(--pitch-muted);
+  animation: pitch-fade 0.9s ease 1.6s both;
+}
+
+/* ───────────────────────────── 2: the hacks ───────────────────────────── */
+
+.lt-screen,
+.lt-base {
+  fill: var(--pitch-panel);
+  stroke: var(--cream-100);
+  stroke-width: 3.5;
+  stroke-linejoin: round;
+}
+
+.lt-glass {
+  fill: rgb(0 0 0 / 0.28);
+}
+
+.lt-line {
+  fill: var(--pitch-wire);
+  transition: fill 0.4s ease;
+}
+
+.lt-line-red {
+  fill: var(--monster);
+  animation: lt-burn 0.5s ease both;
+  animation-delay: calc(500ms + var(--i, 0) % 2 * 140ms);
+}
+
+@keyframes lt-burn {
+  from {
+    fill: var(--pitch-wire);
+  }
+}
+
+.lt-notch {
+  stroke: var(--cream-100);
+  stroke-width: 3.5;
+  stroke-linecap: round;
+}
+
+.p2-glow {
+  fill: var(--monster);
+  opacity: 0;
+  filter: blur(60px);
+  transition: opacity 1.2s ease;
+}
+
+.p2-laptop[data-hits='1'] .p2-glow {
+  opacity: 0.1;
+}
+
+.p2-laptop[data-hits='2'] .p2-glow {
+  opacity: 0.16;
+}
+
+.p2-laptop[data-hits='3'] .p2-glow {
+  opacity: 0.22;
+}
+
+.p2-laptop[data-hits='4'] .p2-glow {
+  opacity: 0.28;
+}
+
+.p2-hit {
+  fill: none;
+  stroke: var(--monster);
+  stroke-width: 4;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.p2-hit[data-on='true'] {
+  animation: p2-hit 1.3s ease-out 0.45s;
+}
+
+@keyframes p2-hit {
+  from {
+    opacity: 0.9;
+    transform: scale(0.75);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.7);
+  }
+}
+
+.p2-case {
+  visibility: hidden;
+}
+
+.p2-case[data-on='true'] {
+  visibility: visible;
+}
+
+.p2-string {
+  fill: none;
+  stroke: #d8cfb8;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+}
+
+.p2-case[data-on='true'] .p2-string {
+  animation: pitch-draw-back 0.45s ease-out both;
+}
+
+.p2-tag,
+.p2-tag-swing {
+  transform-box: view-box;
+  transform-origin: var(--ox) var(--oy);
+}
+
+.p2-case[data-on='true'] .p2-tag {
+  animation: p2-drop 1s cubic-bezier(0.3, 0.7, 0.4, 1) 0.32s both;
+}
+
+@keyframes p2-drop {
+  0% {
+    opacity: 0;
+    transform: rotate(-30deg);
+  }
+  45% {
+    opacity: 1;
+    transform: rotate(9deg);
+  }
+  72% {
+    transform: rotate(-4deg);
+  }
+  100% {
+    transform: rotate(0);
+  }
+}
+
+/* Hanging tags keep swaying a little. */
+.p2-case[data-on='true'] .p2-tag-swing {
+  animation: p2-sway 5s ease-in-out infinite alternate;
+  animation-delay: calc(1.4s + var(--i) * 0.9s);
+}
+
+@keyframes p2-sway {
+  from {
+    transform: rotate(-1.3deg);
+  }
+  to {
+    transform: rotate(1.3deg);
+  }
+}
+
+.p2-tag-body {
+  fill: var(--pitch-paper);
+  filter: drop-shadow(0 18px 24px rgb(0 0 0 / 0.35));
+}
+
+.p2-hole-ring {
+  fill: none;
+  stroke: #c9c1a8;
+  stroke-width: 5;
+}
+
+.p2-hole {
+  fill: var(--pitch-ground);
+}
+
+.p2-name {
+  fill: var(--pitch-ink);
+  font-weight: 750;
+  letter-spacing: -0.02em;
+}
+
+.p2-date {
+  fill: #6e4b48; /* 6.0:1 on the tag */
+  font-weight: 550;
+}
+
+.p2-figure {
+  fill: #a01d27; /* 6.6:1 on the tag */
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.p2-tilde {
+  font-weight: 600;
+}
+
+.p2-what {
+  fill: #a01d27;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+/* ───────────────────────────── 3: how they get in ───────────────────────────── */
+
+.p3-wire {
+  fill: none;
+  stroke: var(--cream-300);
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  animation: pitch-draw 0.5s ease-out both;
+  animation-delay: calc(600ms + var(--i) * 750ms);
+}
+
+.p3-wire[data-bad='true'] {
+  stroke: var(--monster);
+}
+
+.p3-ring {
+  fill: var(--pitch-panel);
+  stroke: var(--cream-100);
+  stroke-width: 3.5;
+  animation: p3-light 0.5s ease both;
+  animation-delay: calc(400ms + var(--i) * 750ms);
+}
+
+.p3-link[data-bad='true'] .p3-ring {
+  stroke: var(--monster);
+  fill: #4a161c;
+}
+
+@keyframes p3-light {
+  from {
+    stroke: var(--pitch-wire);
+  }
+}
+
+.p3-halo {
+  fill: none;
+  stroke: var(--cream-100);
+  stroke-width: 3;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: p3-halo 1.1s ease-out;
+  animation-delay: calc(400ms + var(--i) * 750ms);
+}
+
+.p3-link[data-bad='true'] .p3-halo {
+  stroke: var(--monster);
+}
+
+@keyframes p3-halo {
+  from {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.75);
+  }
+}
+
+.p3-icon,
+.p3-label,
+.p3-note,
+.p3-loot {
+  animation: pitch-fade 0.5s ease both;
+  animation-delay: calc(400ms + var(--i) * 750ms);
+}
+
+.p3-icon {
+  color: var(--cream-100);
+}
+
+.p3-link[data-bad='true'] .p3-icon,
+.p3-loot {
+  color: var(--monster);
+}
+
+.p3-label {
+  fill: var(--cream-100);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.p3-link[data-bad='true'] .p3-label {
+  fill: var(--monster);
+}
+
+.p3-mono {
+  font-family: var(--mono);
+  font-weight: 550;
+  letter-spacing: 0;
+}
+
+.p3-note {
+  fill: var(--pitch-muted);
+  font-style: italic;
+}
+
+/* Secrets keep leaving the laptop. */
+.p3-loot-item {
+  animation: p3-loot 2.8s ease-in infinite;
+  animation-delay: calc(3.6s + var(--k) * 0.45s);
+}
+
+@keyframes p3-loot {
+  0%,
+  40% {
+    opacity: 1;
+    transform: translate(0, 0);
+  }
+  72% {
+    opacity: 0;
+    transform: translate(70px, -90px);
+  }
+  73% {
+    opacity: 0;
+    transform: translate(0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(0, 0);
+  }
+}
+
+.p3-trust {
+  visibility: hidden;
+}
+
+.p3-trust[data-on='true'] {
+  visibility: visible;
+}
+
+.p3-caption {
+  fill: var(--cream-100);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.p3-trust[data-on='true'] .p3-caption {
+  animation: pitch-fade 0.6s ease both;
+}
+
+.p3-person {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.p3-trust[data-on='true'] .p3-person {
+  animation: p3-arrive 0.6s cubic-bezier(0.2, 1.4, 0.4, 1) both;
+  animation-delay: calc(250ms + var(--k) * 180ms);
+}
+
+@keyframes p3-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(24px) scale(0.85);
+  }
+}
+
+.av-disc {
+  fill: var(--pitch-panel);
+  stroke: var(--cream-100);
+  stroke-width: 3.5;
+}
+
+.av-head,
+.av-body {
+  fill: none;
+  stroke: var(--cream-100);
+  stroke-width: 3.5;
+  stroke-linecap: round;
+}
+
+.p3-who {
+  fill: var(--cream-100);
+  font-weight: 550;
+}
+
+.p3-feed {
+  fill: none;
+  stroke: var(--monster);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  opacity: 0.8;
+}
+
+.p3-trust[data-on='true'] .p3-feed {
+  animation: pitch-draw 0.7s ease-out both;
+  animation-delay: calc(1500ms + var(--k) * 260ms);
+}
+
+.p3-badge {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.p3-badge path {
+  fill: none;
+  stroke-width: 4.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.p3-badge-ok circle {
+  fill: var(--alive);
+}
+
+.p3-badge-ok path {
+  stroke: #14281d;
+}
+
+.p3-badge-bad circle {
+  fill: var(--monster);
+}
+
+.p3-badge-bad path {
+  stroke: #2a0f12;
+}
+
+/* Trusted, until it isn't: the check flips to a cross. */
+.p3-badge-ok {
+  transform: scaleX(0);
+}
+
+.p3-trust[data-on='true'] .p3-badge-ok {
+  animation: p3-flip-out 0.3s ease-in both;
+  animation-delay: calc(1300ms + var(--k) * 260ms);
+}
+
+.p3-trust[data-on='true'] .p3-badge-bad {
+  animation: p3-flip-in 0.3s ease-out both;
+  animation-delay: calc(1600ms + var(--k) * 260ms);
+}
+
+@keyframes p3-flip-out {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes p3-flip-in {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+/* ───────────────────────────── 4: the solution ───────────────────────────── */
+
+.p4-lane {
+  fill: none;
+  stroke: var(--pitch-wire);
+  stroke-width: 5;
+  stroke-linecap: round;
+  stroke-dasharray: 2 16;
+  animation: p4-belt 0.9s linear infinite;
+}
+
+.p4-lane-jail {
+  stroke: var(--monster);
+  opacity: 0.55;
+  animation: none;
+}
+
+@keyframes p4-belt {
+  to {
+    stroke-dashoffset: -18;
+  }
+}
+
+.p4-source {
+  color: var(--cream-300);
+}
+
+.p4-label {
+  fill: var(--cream-100);
+  font-weight: 600;
+}
+
+.p4-mono {
+  font-family: var(--mono);
+  font-weight: 500;
+}
+
+.p4-gate-label {
+  fill: var(--cream-100);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.p4-laptop .lt-prompt path {
+  fill: none;
+  stroke: var(--alive);
+  stroke-width: 9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.p4-laptop .lt-caret {
+  animation: p4-caret 1.1s steps(1) infinite;
+}
+
+@keyframes p4-caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+.p4-arch {
+  fill: rgb(0 0 0 / 0.22);
+  stroke: var(--cream-100);
+  stroke-width: 4;
+}
+
+.p4-flash,
+.p4-flash-red {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.p4-flash {
+  fill: var(--alive);
+  animation: p4-flash 6s linear infinite;
+  animation-delay: var(--d);
+}
+
+@keyframes p4-flash {
+  0%,
+  29% {
+    opacity: 0;
+  }
+  32% {
+    opacity: 0.6;
+  }
+  40%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.p4-flash-red {
+  fill: var(--monster);
+  animation: p4-flash-red 3.4s linear both;
+  animation-delay: var(--d);
+}
+
+@keyframes p4-flash-red {
+  0%,
+  59% {
+    opacity: 0;
+  }
+  62% {
+    opacity: 0.8;
+  }
+  70% {
+    opacity: 0.45;
+  }
+  76% {
+    opacity: 0.8;
+  }
+  92%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.p4-mark-tile {
+  fill: var(--pitch-panel);
+  stroke: var(--line-strong);
+  stroke-width: 2;
+}
+
+.p4-dot {
+  fill: var(--pitch-wire);
+}
+
+.p4-dot-tick {
+  fill: var(--alive);
+  animation: p4-tick 3.4s linear 1.5s both;
+}
+
+/* Solution.tsx MONSTER_DELAY: the tampered body enters 1.5 s in. */
+.p4-dot-cross {
+  fill: var(--monster);
+  opacity: 0;
+  animation: p4-cross 3.4s linear 1.5s both;
+}
+
+@keyframes p4-tick {
+  0%,
+  59%,
+  93%,
+  100% {
+    fill: var(--alive);
+  }
+  62%,
+  90% {
+    fill: var(--pitch-wire-soft);
+  }
+}
+
+@keyframes p4-cross {
+  0%,
+  59% {
+    opacity: 0;
+  }
+  62%,
+  90% {
+    opacity: 1;
+  }
+  93%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.p4-jail {
+  fill: rgb(244 151 142 / 0.06);
+  stroke: var(--monster);
+  stroke-width: 3;
+  stroke-dasharray: 8 10;
+  opacity: 0.8;
+}
+
+.p4-packet {
+  transform: translate(var(--sx), var(--sy));
+}
+
+.p4-still-hidden {
+  opacity: 0;
+}
+
+.p4-box {
+  color: var(--cream-100);
+}
+
+.p4-back {
+  fill: var(--pitch-panel);
+}
+
+.p4-face {
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 3;
+  stroke-linejoin: round;
+}
+
+.p4-face-top {
+  fill-opacity: 0.3;
+}
+
+.p4-face-left {
+  fill-opacity: 0.16;
+}
+
+.p4-face-right {
+  fill-opacity: 0.07;
+}
+
+.p4-tape {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3;
+  stroke-linecap: round;
+  opacity: 0.75;
+}
+
+.p4-name {
+  fill: var(--cream-200);
+  font-family: var(--mono);
+  font-weight: 500;
+}
+
+.p4-alive {
+  fill: var(--alive);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  opacity: 0;
+}
+
+/* At rest (reduced motion) the body past the gate shows what it was found to be. */
+.p4-still-past .p4-box {
+  color: var(--alive);
+}
+
+.p4-still-past .p4-alive {
+  opacity: 1;
+}
+
+.p4-clean {
+  animation: p4-pass 6s linear infinite both;
+  animation-delay: var(--d);
+}
+
+.p4-clean .p4-box {
+  animation: p4-box-ok 6s linear infinite both;
+  animation-delay: var(--d);
+}
+
+.p4-clean .p4-alive {
+  animation: p4-alive 6s linear infinite both;
+  animation-delay: var(--d);
+}
+
+@keyframes p4-pass {
+  0% {
+    opacity: 0;
+    transform: translate(var(--ax), var(--ay)) scale(0.4);
+  }
+  5% {
+    opacity: 1;
+    transform: translate(var(--ax), var(--ay)) scale(1);
+  }
+  30% {
+    transform: translate(var(--gx), var(--gy)) scale(1);
+  }
+  38% {
+    transform: translate(var(--hx), var(--hy)) scale(1);
+  }
+  70% {
+    opacity: 1;
+    transform: translate(var(--ex), var(--ey)) scale(1);
+  }
+  76%,
+  100% {
+    opacity: 0;
+    transform: translate(var(--ex), var(--ey)) scale(0.2);
+  }
+}
+
+@keyframes p4-box-ok {
+  0%,
+  32% {
+    color: var(--cream-100);
+  }
+  35%,
+  100% {
+    color: var(--alive);
+  }
+}
+
+@keyframes p4-alive {
+  0%,
+  33% {
+    opacity: 0;
+  }
+  37%,
+  72% {
+    opacity: 1;
+  }
+  76%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.p4-monster .p4-box {
+  color: var(--monster);
+  animation: p4-box-bad 3.4s linear both;
+  animation-delay: var(--d);
+}
+
+.p4-stitch {
+  fill: none;
+  stroke: #ffd6cf;
+  stroke-width: 3.5;
+  stroke-linecap: round;
+  animation: p4-stitch 3.4s linear both;
+  animation-delay: var(--d);
+}
+
+.p4-monster {
+  animation: p4-caught 3.4s linear both;
+  animation-delay: var(--d);
+}
+
+@keyframes p4-caught {
+  0% {
+    opacity: 0;
+    transform: translate(var(--ax), var(--ay)) scale(0.4);
+  }
+  6% {
+    opacity: 1;
+    transform: translate(var(--ax), var(--ay)) scale(1);
+  }
+  53% {
+    transform: translate(var(--gx), var(--gy));
+  }
+  62% {
+    transform: translate(var(--mx), var(--my));
+  }
+  66% {
+    transform: translate(var(--mx), var(--my)) rotate(-7deg);
+  }
+  70% {
+    transform: translate(var(--mx), var(--my)) rotate(6deg);
+  }
+  74% {
+    transform: translate(var(--mx), var(--my)) rotate(-3deg);
+  }
+  79% {
+    transform: translate(var(--mx), var(--my)) rotate(0deg);
+    animation-timing-function: cubic-bezier(0.5, 0, 0.7, 1);
+  }
+  92%,
+  100% {
+    opacity: 1;
+    transform: translate(var(--qx), var(--qy));
+  }
+}
+
+@keyframes p4-box-bad {
+  0%,
+  59% {
+    color: var(--cream-100);
+  }
+  62%,
+  100% {
+    color: var(--monster);
+  }
+}
+
+@keyframes p4-stitch {
+  0%,
+  61% {
+    opacity: 0;
+  }
+  66%,
+  100% {
+    opacity: 1;
+  }
+}
+
+.p4-verdict {
+  fill: var(--monster);
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  animation: pitch-fade 0.5s ease 4.6s both;
+}
+
+/* ───────────────────────────── 5: how it works ───────────────────────────── */
+
+.p5-wire {
+  fill: none;
+  stroke: var(--pitch-wire);
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  animation: pitch-draw var(--len) ease-out var(--at) both;
+}
+
+.p5-wire-monster {
+  stroke: rgb(244 151 142 / 0.5);
+}
+
+.p5-node {
+  fill: var(--pitch-panel);
+  stroke: var(--cream-100);
+  stroke-width: 3.5;
+  animation: p5-light 0.5s ease var(--at) both;
+}
+
+@keyframes p5-light {
+  from {
+    stroke: var(--pitch-wire);
+  }
+}
+
+.p5-icon,
+.p5-source,
+.p5-title,
+.p5-organ-name {
+  animation: pitch-fade 0.5s ease var(--at) both;
+}
+
+.p5-icon {
+  color: var(--cream-100);
+}
+
+/* Reanimation: the bolt strikes. */
+.p5-bolt {
+  color: var(--alive);
+  animation: p5-zap 0.8s linear var(--at) both;
+}
+
+@keyframes p5-zap {
+  0% {
+    opacity: 0.2;
+  }
+  12% {
+    opacity: 1;
+  }
+  22% {
+    opacity: 0.3;
+  }
+  34% {
+    opacity: 1;
+  }
+  48% {
+    opacity: 0.5;
+  }
+  64%,
+  100% {
+    opacity: 1;
+  }
+}
+
+.p5-source {
+  fill: var(--pitch-muted);
+  font-family: var(--mono);
+}
+
+.p5-num {
+  fill: var(--pitch-wire-soft);
+}
+
+.p5-num-text {
+  fill: var(--forest-200);
+  font-family: var(--mono);
+  font-weight: 600;
+}
+
+.p5-title-text {
+  fill: var(--cream-100);
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+
+.p5-lamp {
+  fill: var(--pitch-panel);
+  stroke: var(--alive);
+  stroke-width: 3;
+  animation:
+    p5-light 0.45s ease var(--at) both,
+    p5-examine 16s linear infinite;
+  animation-delay: var(--at), calc(4.2s + var(--k) * 90ms);
+}
+
+.p5-organ-icon {
+  color: var(--alive);
+}
+
+.p5-organ-name {
+  fill: var(--cream-100);
+  font-family: var(--mono);
+  font-weight: 500;
+}
+
+/* The loop (How.tsx HOW_TIMES.loop = 4.2 s, 16 s long): run one ends MONSTER (byte-diff condemns), run two ALIVE. */
+@keyframes p5-examine {
+  0%,
+  13.5%,
+  17.5%,
+  63.5%,
+  67.5%,
+  100% {
+    stroke: var(--alive);
+    fill: var(--pitch-panel);
+  }
+  15%,
+  65% {
+    stroke: var(--cream-100);
+    fill: rgb(235 233 220 / 0.18);
+  }
+}
+
+.p5-organ[data-organ='byte-diff'] .p5-lamp {
+  animation:
+    p5-light 0.45s ease var(--at) both,
+    p5-condemn 16s linear infinite;
+  animation-delay: var(--at), 4.2s;
+}
+
+.p5-organ[data-organ='byte-diff'] .p5-organ-icon {
+  animation: p5-condemn-icon 16s linear 4.2s infinite;
+}
+
+@keyframes p5-condemn {
+  0%,
+  13.5%,
+  41%,
+  63.5%,
+  67.5%,
+  100% {
+    stroke: var(--alive);
+    fill: var(--pitch-panel);
+  }
+  15%,
+  65% {
+    stroke: var(--cream-100);
+    fill: rgb(235 233 220 / 0.18);
+  }
+  17.5%,
+  40% {
+    stroke: var(--monster);
+    fill: rgb(244 151 142 / 0.3);
+  }
+}
+
+@keyframes p5-condemn-icon {
+  0%,
+  17%,
+  41%,
+  100% {
+    color: var(--alive);
+  }
+  17.5%,
+  40% {
+    color: var(--monster);
+  }
+}
+
+.p5-comet {
+  fill: none;
+  stroke: var(--alive);
+  stroke-width: 15;
+  stroke-linecap: round;
+  stroke-dasharray: 0.4 300;
+  stroke-dashoffset: 1;
+  opacity: 0;
+}
+
+.p5-comet-main {
+  animation: p5-comet-main 16s linear 4.2s infinite;
+}
+
+.p5-comet-fan {
+  animation: p5-comet-fan 16s linear 4.2s infinite;
+}
+
+.p5-comet-in {
+  animation: p5-comet-in 16s linear 4.2s infinite;
+}
+
+@keyframes p5-comet-main {
+  0% {
+    stroke-dashoffset: 1;
+    opacity: 0;
+  }
+  0.4% {
+    opacity: 1;
+  }
+  10% {
+    stroke-dashoffset: -100;
+    opacity: 1;
+  }
+  10.4%,
+  49.9% {
+    stroke-dashoffset: -100;
+    opacity: 0;
+  }
+  50% {
+    stroke-dashoffset: 1;
+    opacity: 0;
+  }
+  50.4% {
+    opacity: 1;
+  }
+  60% {
+    stroke-dashoffset: -100;
+    opacity: 1;
+  }
+  60.4%,
+  100% {
+    stroke-dashoffset: -100;
+    opacity: 0;
+  }
+}
+
+@keyframes p5-comet-fan {
+  0%,
+  10% {
+    stroke-dashoffset: 1;
+    opacity: 0;
+  }
+  10.3% {
+    opacity: 1;
+  }
+  13.75% {
+    stroke-dashoffset: -100;
+    opacity: 1;
+  }
+  14%,
+  59.9% {
+    stroke-dashoffset: -100;
+    opacity: 0;
+  }
+  60% {
+    stroke-dashoffset: 1;
+    opacity: 0;
+  }
+  60.3% {
+    opacity: 1;
+  }
+  63.75% {
+    stroke-dashoffset: -100;
+    opacity: 1;
+  }
+  64%,
+  100% {
+    stroke-dashoffset: -100;
+    opacity: 0;
+  }
+}
+
+@keyframes p5-comet-in {
+  0%,
+  17.5% {
+    stroke-dashoffset: 1;
+    opacity: 0;
+    stroke: var(--monster);
+  }
+  17.8% {
+    opacity: 1;
+    stroke: var(--monster);
+  }
+  21.25% {
+    stroke-dashoffset: -100;
+    opacity: 1;
+    stroke: var(--monster);
+  }
+  21.5%,
+  67.4% {
+    stroke-dashoffset: -100;
+    opacity: 0;
+  }
+  67.5% {
+    stroke-dashoffset: 1;
+    opacity: 0;
+    stroke: var(--alive);
+  }
+  67.8% {
+    opacity: 1;
+    stroke: var(--alive);
+  }
+  71.25% {
+    stroke-dashoffset: -100;
+    opacity: 1;
+    stroke: var(--alive);
+  }
+  71.5%,
+  100% {
+    stroke-dashoffset: -100;
+    opacity: 0;
+    stroke: var(--alive);
+  }
+}
+
+.p5-verdict {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: p5-pop 0.5s cubic-bezier(0.2, 1.5, 0.4, 1) var(--at) both;
+}
+
+@keyframes p5-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+}
+
+.p5-pill rect {
+  stroke-width: 3;
+}
+
+.p5-pill text {
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.p5-pill-alive rect {
+  fill: var(--alive);
+  stroke: var(--alive);
+  animation: p5-alive-rect 16s linear 4.2s infinite;
+}
+
+.p5-pill-alive text {
+  fill: #14281d;
+  animation: p5-alive-text 16s linear 4.2s infinite;
+}
+
+.p5-pill-monster rect {
+  fill: none;
+  stroke: rgb(244 151 142 / 0.55);
+  animation: p5-monster-rect 16s linear 4.2s infinite;
+}
+
+.p5-pill-monster text {
+  fill: var(--monster);
+  animation: p5-monster-text 16s linear 4.2s infinite;
+}
+
+@keyframes p5-alive-rect {
+  0%,
+  21%,
+  40.5%,
+  100% {
+    fill: var(--alive);
+    stroke: var(--alive);
+  }
+  21.25%,
+  40% {
+    fill: rgb(176 230 188 / 0);
+    stroke: rgb(176 230 188 / 0.45);
+  }
+}
+
+@keyframes p5-alive-text {
+  0%,
+  21%,
+  40.5%,
+  100% {
+    fill: #14281d;
+  }
+  21.25%,
+  40% {
+    fill: var(--alive);
+  }
+}
+
+@keyframes p5-monster-rect {
+  0%,
+  21%,
+  40.5%,
+  100% {
+    fill: rgb(244 151 142 / 0);
+    stroke: rgb(244 151 142 / 0.55);
+  }
+  21.25%,
+  40% {
+    fill: var(--monster);
+    stroke: var(--monster);
+  }
+}
+
+@keyframes p5-monster-text {
+  0%,
+  21%,
+  40.5%,
+  100% {
+    fill: var(--monster);
+  }
+  21.25%,
+  40% {
+    fill: #2a0f12;
+  }
+}
+
+/* ───────────────────────────── 6: when it checks ───────────────────────────── */
+
+.p6-track {
+  fill: none;
+  stroke: var(--pitch-wire);
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  animation: pitch-draw 1.4s ease-out 0.1s both;
+}
+
+.p6-guard {
+  fill: none;
+  stroke: var(--alive);
+  stroke-width: 13;
+  stroke-linecap: round;
+  stroke-dasharray: 0.4 300;
+  stroke-dashoffset: 1;
+  opacity: 0;
+  animation: p6-guard var(--lap) linear var(--start) infinite;
+}
+
+@keyframes p6-guard {
+  0% {
+    stroke-dashoffset: 1;
+    opacity: 0;
+  }
+  1% {
+    opacity: 1;
+  }
+  45% {
+    stroke-dashoffset: -100;
+    opacity: 1;
+  }
+  46%,
+  100% {
+    stroke-dashoffset: -100;
+    opacity: 0;
+  }
+}
+
+.p6-group path {
+  fill: none;
+  stroke: var(--pitch-wire);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+}
+
+.p6-group text {
+  fill: var(--pitch-muted);
+  font-weight: 550;
+}
+
+.p6-group {
+  animation: pitch-fade 0.8s ease 0.3s both;
+}
+
+.p6-ring {
+  fill: var(--pitch-panel);
+  stroke: var(--alive);
+  stroke-width: 3.5;
+  animation:
+    p6-light 0.5s ease both,
+    p6-pass var(--lap) ease-out infinite;
+  animation-delay: var(--at), var(--pass);
+}
+
+@keyframes p6-light {
+  from {
+    stroke: var(--pitch-wire);
+  }
+}
+
+@keyframes p6-pass {
+  0% {
+    stroke: var(--cream-100);
+    fill: rgb(176 230 188 / 0.3);
+  }
+  14%,
+  100% {
+    stroke: var(--alive);
+    fill: var(--pitch-panel);
+  }
+}
+
+.p6-halo {
+  fill: none;
+  stroke: var(--alive);
+  stroke-width: 3;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation:
+    p6-halo 1s ease-out,
+    p6-halo-lap var(--lap) ease-out infinite;
+  animation-delay: var(--at), var(--pass);
+}
+
+@keyframes p6-halo {
+  from {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.8);
+  }
+}
+
+@keyframes p6-halo-lap {
+  0% {
+    opacity: 0.7;
+    transform: scale(1);
+  }
+  14%,
+  100% {
+    opacity: 0;
+    transform: scale(1.7);
+  }
+}
+
+.p6-icon,
+.p6-code,
+.p6-when {
+  animation: pitch-fade 0.5s ease var(--at) both;
+}
+
+.p6-icon {
+  color: var(--cream-100);
+}
+
+.p6-code {
+  fill: var(--cream-300);
+  font-family: var(--mono);
+  font-weight: 500;
+}
+
+/* The install is rewritten: --ignore-scripts arrives a beat after the checkpoint lights. */
+.p6-flag {
+  fill: var(--alive);
+  font-weight: 600;
+  animation: pitch-fade 0.6s ease calc(var(--at) + 500ms) both;
+}
+
+.p6-when {
+  fill: var(--cream-100);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+/* ───────────────────────────── 7: live ───────────────────────────── */
+
+.p7 {
+  display: grid;
+  grid-template-columns: minmax(0, 41fr) minmax(0, 59fr);
+  align-items: center;
+  gap: calc(var(--u) * 3.6);
+}
+
+.p7-copy {
+  min-width: 0;
+}
+
+.p7-h {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 0.36em;
+  row-gap: 0.2em;
+  max-width: none;
+  font-size: calc(var(--u) * 3.4);
+}
+
+.p7-dot {
+  flex: none;
+  width: 0.3em;
+  height: 0.3em;
+  border-radius: 50%;
+  background: var(--alive);
+  box-shadow: 0 0 0 0 rgb(176 230 188 / 0.55);
+  animation: p7-beat 1.8s ease-out infinite;
+}
+
+.p7[data-live='false'] .p7-dot {
+  background: none;
+  border: 2px solid var(--pitch-muted);
+  box-shadow: none;
+  animation: none;
+}
+
+@keyframes p7-beat {
+  70%,
+  100% {
+    box-shadow: 0 0 0 0.35em rgb(176 230 188 / 0);
+  }
+}
+
+.p7-version {
+  padding: 0.28em 0.7em;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  font: 500 0.36em/1 var(--mono);
+  letter-spacing: 0;
+  color: var(--forest-200);
+  text-shadow: none;
+}
+
+.p7-cmd {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--u) * 1);
+  max-width: 100%;
+  margin-top: calc(var(--u) * 2.6);
+  padding: calc(var(--u) * 0.8) calc(var(--u) * 0.8) calc(var(--u) * 0.8) calc(var(--u) * 2.2);
+  border-radius: 999px;
+  background: var(--cream-100);
+  color: var(--forest-900);
+  box-shadow: 0 30px 80px -30px rgb(0 0 0 / 0.7);
+  animation: p7-rise 0.8s cubic-bezier(0.2, 1.2, 0.4, 1) 0.25s both;
+}
+
+@keyframes p7-rise {
+  from {
+    opacity: 0;
+    transform: translateY(calc(var(--u) * 1.2)) scale(0.96);
+  }
+}
+
+.p7-cmd code {
+  padding: calc(var(--u) * 0.5) 0;
+  background: none;
+  color: inherit;
+  font-size: calc(var(--u) * 2.7);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.p7-cmd .copy {
+  min-height: calc(var(--u) * 3.6);
+  padding: 0 calc(var(--u) * 1.3);
+  border-color: transparent;
+  background: var(--forest-900);
+  color: var(--cream-100);
+  font-size: max(13px, calc(var(--u) * 1));
+}
+
+.p7-cmd .copy:hover {
+  background: var(--forest-700);
+}
+
+.p7-cmd .copy svg {
+  width: max(14px, calc(var(--u) * 1));
+  height: max(14px, calc(var(--u) * 1));
+}
+
+/* Not on npm yet: the same command, quiet and dashed; the working one is below it. */
+.p7[data-live='false'] .p7-cmd {
+  padding-right: calc(var(--u) * 2.2);
+  border: 2px dashed rgb(235 233 220 / 0.45);
+  background: rgb(0 0 0 / 0.16);
+  color: var(--cream-200);
+  box-shadow: none;
+}
+
+.p7-today {
+  margin-top: calc(var(--u) * 1.6);
+}
+
+.p7-today p {
+  display: flex;
+  align-items: center;
+  gap: 0.8em;
+  margin: 0 0 0.45em;
+  font-size: max(13px, calc(var(--u) * 1.1));
+  color: var(--pitch-muted);
+}
+
+.p7-today .copy {
+  min-height: max(28px, calc(var(--u) * 1.8));
+  font-size: max(12px, calc(var(--u) * 0.8));
+}
+
+.p7-today code {
+  display: block;
+  padding: 0;
+  background: none;
+  color: var(--cream-100);
+  font-size: max(11px, calc(var(--u) * 0.84));
+  line-height: 1.55;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* On a wide stage the URL keeps to one line under "npm i -g". */
+@media (min-aspect-ratio: 1/1) {
+  .p7-url {
+    display: block;
+    white-space: nowrap;
+  }
+}
+
+.p7-facts {
+  display: flex;
+  gap: calc(var(--u) * 3.2);
+  margin: calc(var(--u) * 2.4) 0 0;
+}
+
+.p7-facts dt {
+  font-size: max(12px, calc(var(--u) * 1));
+  color: var(--pitch-muted);
+}
+
+.p7-facts dd {
+  margin: 0;
+  font: 600 calc(var(--u) * 2.1) / 1.2 var(--mono);
+  color: var(--cream-100);
+}
+
+.p7-links {
+  display: grid;
+  gap: calc(var(--u) * 0.7);
+  margin: calc(var(--u) * 2.4) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.p7-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6em;
+  font: 500 max(13px, calc(var(--u) * 1.15)) / 1.3 var(--mono);
+  color: var(--cream-200);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.p7-links a:hover {
+  color: var(--cream-100);
+  text-decoration: underline;
+  text-decoration-color: rgb(235 233 220 / 0.4);
+}
+
+.p7-links .icon {
+  width: 1.15em;
+  height: 1.15em;
+}
+
+.p7-mark {
+  width: 1.3em;
+  height: 1.3em;
+  flex: none;
+}
+
+.p7-link-tag {
+  display: inline-grid;
+  place-items: center;
+  min-width: 2.6em;
+  height: 1.3em;
+  border-radius: 0.3em;
+  background: var(--monster);
+  color: #2a0f12;
+  font-size: 0.82em;
+  font-weight: 700;
+}
+
+.p7-term {
+  min-width: 0;
+  animation: pitch-fade 0.7s ease 0.15s both;
+}
+
+.p7-term .term {
+  max-width: none;
+  margin: 0;
+}
+
+.p7-term .term-frame {
+  border-radius: calc(var(--u) * 1.1);
+  box-shadow: 0 40px 120px -40px rgb(0 0 0 / 0.8);
+}
+
+.p7-term .term-bar {
+  padding: calc(var(--u) * 0.45) calc(var(--u) * 0.45) calc(var(--u) * 0.45) calc(var(--u) * 1.1);
+}
+
+.p7-term .term-path {
+  font-size: max(12px, calc(var(--u) * 0.85));
+}
+
+.p7-term .term-btn {
+  min-height: max(30px, calc(var(--u) * 2));
+  font-size: max(12px, calc(var(--u) * 0.8));
+}
+
+.p7-term .term-screen {
+  height: calc(var(--u) * 24);
+  padding: calc(var(--u) * 1) calc(var(--u) * 1.2);
+  font-size: max(11px, calc(var(--u) * 0.96));
+  line-height: 1.55;
+}
+
+.p7-term .lamps {
+  padding: calc(var(--u) * 0.7) calc(var(--u) * 1.2) calc(var(--u) * 0.8);
+}
+
+.p7-term .lamps-label,
+.p7-term .lamp-name {
+  font-size: max(11px, calc(var(--u) * 0.72));
+}
+
+.p7-term .lamps-patient,
+.p7-term .verdict-word {
+  font-size: max(12px, calc(var(--u) * 0.9));
+}
+
+.p7-term .bulb {
+  width: max(18px, calc(var(--u) * 1.15));
+  height: max(18px, calc(var(--u) * 1.15));
+  font-size: max(11px, calc(var(--u) * 0.7));
+}
+
+/* ───────────────────────────── portrait: reflowed stage ───────────────────────────── */
+
+@media (max-aspect-ratio: 1/1) {
+  .pitch-stage {
+    --u: 2.1cqw;
+    width: 100vw;
+    height: 100dvh;
+  }
+
+  .pitch-frame {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: max(20px, env(safe-area-inset-top)) 16px 72px;
+  }
+
+  .pitch-h {
+    max-width: none;
+    font-size: calc(var(--u) * 3.5);
+  }
+
+  .pitch-art {
+    position: relative;
+    inset: auto;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .p1-word {
+    font-size: calc(var(--u) * 9.5);
+  }
+
+  .p1-line {
+    max-width: 12em;
+    margin-inline: auto;
+    font-size: calc(var(--u) * 3.4);
+  }
+
+  .p1-meta {
+    left: 16px;
+    right: 16px;
+    bottom: 120px;
+    text-align: center;
+  }
+
+  .p7 {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    align-content: start;
+    gap: 16px;
+  }
+
+  .p7-cmd {
+    margin-top: 14px;
+  }
+
+  .p7-cmd code {
+    font-size: calc(var(--u) * 2.7);
+  }
+
+  .p7-today,
+  .p7-facts,
+  .p7-links {
+    margin-top: 12px;
+  }
+
+  .p7-facts dd {
+    font-size: calc(var(--u) * 2.2);
+  }
+
+  .p7-term {
+    min-height: 0;
+    align-self: stretch;
+  }
+
+  .p7-term .term-screen {
+    height: max(150px, 24dvh);
+  }
+
+  .p7-term .lamp-row {
+    gap: 6px;
+  }
+
+  .pitch-fs {
+    display: none;
+  }
+}
+
+/* ───────────────────────────── without scripts: one slide after another ───────────────────────────── */
+
+html:not(.js) .pitch {
+  position: static;
+  overflow: visible;
+}
+
+html:not(.js) .pitch-stage {
+  position: relative;
+  left: auto;
+  top: auto;
+  width: 100%;
+  height: auto;
+  transform: none;
+  container-type: inline-size;
+}
+
+html:not(.js) .pitch-slide {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  opacity: 1;
+  visibility: visible;
+  border-bottom: 1px solid var(--line);
+}
+
+html:not(.js) .pitch-ui {
+  display: none;
+}
+
+/* ───────────────────────────── reduced motion: final frames ───────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  .pitch,
+  .pitch *,
+  .pitch *::before,
+  .pitch *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
