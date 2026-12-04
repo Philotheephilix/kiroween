@@ -79,12 +79,17 @@ The 28 correctness properties aren't prose — each is exercised by a **`fast-ch
 
 ### Custom agents — least privilege by construction
 
-Five agents in [`.kiro/agents/`](.kiro/agents), each boxed into exactly what it should touch:
+Six agents in [`.kiro/agents/`](.kiro/agents), each boxed into exactly what it should touch:
 
 - **`coroner`** runs autopsies over MCP and explains verdicts — with **file writes and shell denied**. It can read and diagnose, never mutate.
 - **One maintainer per organ** (`byte-diff`, `script-sniffer`, `provenance`, `graph-drift`): each may write **only its own organ source and tests**, and runs those tests at session start.
+- **`chief-examiner`** is the orchestrator: it **reads and delegates** (via Kiro sub-agents) to the coroner and the four maintainers, and writes nothing itself — so a delegated fix runs with the specialist's own bounds, not the orchestrator's.
 
 This made the crew genuinely modular: asking the `provenance` maintainer to change what counts as a valid signature could not accidentally rewrite `byte-diff`. The boundaries were enforced by Kiro, not by discipline.
+
+### Workflows — the crew, orchestrated
+
+[`.kiro/workflows/autopsy-crew.workflow.json`](.kiro/workflows/autopsy-crew.workflow.json) wires the agents into a declarative **multi-agent pipeline**: the `coroner` convenes, the four organ maintainers verify their own organ **in parallel**, then the `coroner` synthesizes a crew-health verdict — orchestrated entirely through captured step output, so no agent exceeds its own permissions. With the `chief-examiner` sub-agent orchestrator, this is Autopsy's own crew running itself. (Note: Kiro's "Kiro Crew" is a separate product — a persistent personal-agent runtime; this is in-repo Kiro **Workflows** + **sub-agent delegation**.)
 
 ### Agent hooks — the development loop, automated
 

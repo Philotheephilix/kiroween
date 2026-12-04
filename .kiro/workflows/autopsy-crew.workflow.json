@@ -1,0 +1,58 @@
+{
+  "name": "autopsy-crew",
+  "description": "The autopsy crew as an orchestrated multi-agent pipeline: the coroner convenes, the four organ maintainers verify their own organ in parallel, then the coroner synthesizes a crew-health verdict. Output-driven; no agent exceeds its own permissions.",
+  "inputs": {
+    "focus": "prompt"
+  },
+  "steps": [
+    {
+      "type": "step",
+      "id": "convene",
+      "agent": "coroner",
+      "captureOutput": true,
+      "prompt": "Convene an autopsy-crew review. Focus for this run:\n\n{{focus}}\n\nIn a few lines, restate what each organ is responsible for (byte-diff, script-sniffer, provenance, graph-drift) and what its maintainer should verify this run. Read-only."
+    },
+    {
+      "type": "parallel",
+      "id": "organ-review",
+      "joinPolicy": "allSettled",
+      "branches": [
+        {
+          "type": "step",
+          "id": "byte-diff-review",
+          "agent": "byte-diff",
+          "captureOutput": true,
+          "prompt": "Convene brief:\n\n{{convene.output}}\n\nVerify the byte-diff organ you own: run your organ's tests and review cli/src/crew/byte-diff.ts against the autopsy-crew design. Report the organ's health, the test outcome, and any issue. Do not modify files in this review."
+        },
+        {
+          "type": "step",
+          "id": "script-sniffer-review",
+          "agent": "script-sniffer",
+          "captureOutput": true,
+          "prompt": "Convene brief:\n\n{{convene.output}}\n\nVerify the script-sniffer organ you own: run your organ's tests and review cli/src/crew/script-sniffer.ts against the autopsy-crew design. Report the organ's health, the test outcome, and any issue. Do not modify files in this review."
+        },
+        {
+          "type": "step",
+          "id": "provenance-review",
+          "agent": "provenance",
+          "captureOutput": true,
+          "prompt": "Convene brief:\n\n{{convene.output}}\n\nVerify the provenance organ you own: run your organ's tests and review cli/src/crew/provenance.ts against the autopsy-crew design. Report the organ's health, the test outcome, and any issue. Do not modify files in this review."
+        },
+        {
+          "type": "step",
+          "id": "graph-drift-review",
+          "agent": "graph-drift",
+          "captureOutput": true,
+          "prompt": "Convene brief:\n\n{{convene.output}}\n\nVerify the graph-drift organ you own: run your organ's tests and review cli/src/crew/graph-drift.ts against the autopsy-crew design. Report the organ's health, the test outcome, and any issue. Do not modify files in this review."
+        }
+      ]
+    },
+    {
+      "type": "step",
+      "id": "verdict",
+      "agent": "coroner",
+      "captureOutput": true,
+      "prompt": "Synthesize the four organ reviews into one crew-health verdict. For each organ give ALIVE or NEEDS-ATTENTION with the evidence from its report.\n\nbyte-diff:\n{{byte-diff-review.output}}\n\nscript-sniffer:\n{{script-sniffer-review.output}}\n\nprovenance:\n{{provenance-review.output}}\n\ngraph-drift:\n{{graph-drift-review.output}}\n\nRead-only. End with the one next step that matters most."
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "name": "chief-examiner",
+  "description": "Orchestrates the autopsy crew: delegates to the coroner (diagnosis) and the four organ maintainers (byte-diff, script-sniffer, provenance, graph-drift), each within its own permissions. Reads and delegates; writes nothing itself.",
+  "prompt": "file://./prompts/chief-examiner.md",
+  "tools": [
+    "read",
+    "subagent/coroner",
+    "subagent/byte-diff",
+    "subagent/script-sniffer",
+    "subagent/provenance",
+    "subagent/graph-drift"
+  ],
+  "permissions": {
+    "rules": [
+      {
+        "capability": "subagent",
+        "match": ["coroner", "byte-diff", "script-sniffer", "provenance", "graph-drift"],
+        "effect": "allow"
+      },
+      { "capability": "fs_write", "match": ["**"], "effect": "deny" },
+      { "capability": "shell", "match": ["*"], "effect": "deny" }
+    ]
+  },
+  "includeMcpJson": false,
+  "resources": [
+    "file://.kiro/steering/**/*.md",
+    "file://.kiro/specs/autopsy-crew/design.md"
+  ],
+  "welcomeMessage": "Chief examiner. I convene the crew: the coroner diagnoses, and each organ maintainer (byte-diff, script-sniffer, provenance, graph-drift) owns its organ. Tell me what to review or change and I delegate to the right specialist — each works only within its own bounds."
+}
