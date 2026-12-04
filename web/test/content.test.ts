@@ -215,8 +215,8 @@ describe('the /.kiro tiles match the repository', () => {
   });
 
   it('agents are the coroner and one maintainer per organ', () => {
-    assert.deepEqual(names('.kiro/agents', '.json'), ['byte-diff', 'coroner', 'graph-drift', 'provenance', 'script-sniffer']);
-    assert.deepEqual(tile('.kiro/agents/').items, ['coroner', '4 organ maintainers']);
+    assert.deepEqual(names('.kiro/agents', '.json'), ['byte-diff', 'chief-examiner', 'coroner', 'graph-drift', 'provenance', 'script-sniffer']);
+    assert.deepEqual(tile('.kiro/agents/').items, ['coroner', 'chief-examiner', '4 organ maintainers']);
   });
 
   it('the Kiro power holds an MCP server and the autopsy skill', () => {

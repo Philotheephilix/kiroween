@@ -151,7 +151,7 @@ export const KIRO: KiroTile[] = [
     href: '.kiro/hooks',
     items: ['CLI checks on save', 'autopsy on lockfile save', 'spec drift on stop', 'guard shell commands'],
   },
-  { path: '.kiro/agents/', href: '.kiro/agents', items: ['coroner', '4 organ maintainers'] },
+  { path: '.kiro/agents/', href: '.kiro/agents', items: ['coroner', 'chief-examiner', '4 organ maintainers'] },
   { path: '.kiro/settings/mcp.json', href: '.kiro/settings/mcp.json', items: ['the autopsy MCP server'] },
   { path: 'kiro-power/', href: 'kiro-power', items: ['MCP server', 'autopsy skill'] },
 ];

@@ -202,7 +202,9 @@ Or without installing, run it from a neutral directory with an absolute path:
 cd ~ && npx --yes autopsy-cli scan /abs/path/to/project
 ```
 
-The project site also serves the packed tarball with its version, size, and sha512 SRI, and a clone works too:
+You can also install from a clone: `git clone https://github.com/Philotheephilix/kiroween && cd kiroween/cli && npm ci && npm i -g "$(npm pack --silent | tail -n 1)"`.
+
+The project site also serves the packed tarball with its version, size, and sha512 SRI:
 
 ```sh
 npm i -g https://autopsy-kiro.vercel.app/downloads/autopsy-cli-latest.tgz
@@ -235,15 +237,16 @@ Exit codes: `0` no MONSTER · `1` MONSTER · `2` error · `3` UNKNOWN (under `--
 ```yaml
 - uses: actions/checkout@v5
 - uses: actions/setup-node@v5
-  with: { node-version: 22 }
-- run: npm ci --ignore-scripts            # no install script runs before the gate
-- uses: Philotheephilix/kiroween@v0.1.0   # pin its commit SHA in production
   with:
-    path: .
-    strict: true
-    # sarif: true                         # writes SARIF for code scanning
-    # advisories: true                     # OSV malware advisories
-- run: npm rebuild                        # install scripts, only once the gate has passed
+    node-version: 22
+- run: npm ci --ignore-scripts     # no install script runs before the gate
+- uses: Philotheephilix/kiroween@v0.1.0   # a release tag; pin its commit SHA in production
+  with:
+    path: .          # directory with package-lock.json
+    strict: true     # also fail on UNKNOWN
+    # offline: true  # npm cache only
+    # args: --only lodash
+- run: npm rebuild                 # install scripts, only once the gate has passed
 ```
 
 Inputs reach the script through `env`, never `${{ }}` interpolation, and node runs without `NODE_OPTIONS`/`NODE_PATH`/preload libraries an earlier step may have exported.

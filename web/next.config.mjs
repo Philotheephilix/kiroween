@@ -23,7 +23,7 @@ function siteOrigin() {
   if (/^https:\/\/[A-Za-z0-9.-]+$/.test(explicit)) return explicit;
   const vercel = (process.env.VERCEL_PROJECT_PRODUCTION_URL ?? process.env.VERCEL_URL ?? '').trim();
   if (/^[A-Za-z0-9.-]+$/.test(vercel)) return `https://${vercel}`;
-  return 'https://philotheephilix.github.io';
+  return 'https://autopsy-kiro.vercel.app';
 }
 
 /** @type {import('next').NextConfig} */
