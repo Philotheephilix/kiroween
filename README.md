@@ -61,6 +61,8 @@ Autopsy was not documented-with-Kiro after the fact. **Kiro was the development 
 
 Everything below is in the repository, in [`.kiro/`](.kiro).
 
+> **Built *by* Kiro — and runs *inside* Kiro.** Autopsy isn't just made with Kiro; it plugs back into it. Drop `autopsy guard` into a project's [`.kiro/hooks/`](.kiro/hooks) and Kiro verifies `node_modules` against its published source **before your agent runs any project code** — blocking a command that would execute out of a tampered install. The tool Kiro built becomes a guardrail for every Kiro project ([Agent guard](#agent-guard)), and the roadmap extends it across a whole [Kiro Crew](#autopsy-for-kiro-crew-safer-autonomous-coding).
+
 ### Spec-driven development — vs vibe coding
 
 Seven specs in [`.kiro/specs/`](.kiro/specs): `reanimation-engine`, `autopsy-crew`, `cli-and-ci`, `mcp-server`, `landing-site`, `post-mortem`, `agent-guard`. Each is a trio:
@@ -111,7 +113,7 @@ The [`kiro-power/`](kiro-power) bundle ([`plugin.json`](kiro-power/plugin.json),
 
 ### Which Kiro surface?
 
-Built primarily in the **Kiro IDE** against `.kiro/` specs and steering, with the **agent guard** running across both **Kiro CLI V3** and Claude Code (two different hook plumbing paths — see [Agent guard](#agent-guard)). The forward path is **Kiro Crew**, below.
+Built primarily in the **Kiro IDE** against `.kiro/` specs and steering, with the **agent guard** running across both **Kiro CLI V3** and Claude Code (two different hook plumbing paths — see [Agent guard](#agent-guard)). And Autopsy ships *as* a Kiro agent hook: this repo's own [`.kiro/hooks/guard-shell-commands.json`](.kiro/hooks/guard-shell-commands.json) runs it on every shell command, so the same mechanism protects any project. The forward path is **Kiro Crew**, below.
 
 ---
 
