@@ -16,7 +16,7 @@ autopsy scan --strict path/to/project
 cd ~ && npx --yes autopsy-cli@0.1.0 scan /abs/path/to/project   # without installing
 ```
 
-Until 0.1.0 is published on npm, install it from a clone: `git clone https://github.com/Philotheephilix/kiroween && cd kiroween/cli && npm ci && npm i -g "$(npm pack --silent | tail -n 1)"`.
+Live on npm: [`autopsy-cli`](https://www.npmjs.com/package/autopsy-cli). You can also install from a clone: `git clone https://github.com/Philotheephilix/kiroween && cd kiroween/cli && npm ci && npm i -g "$(npm pack --silent | tail -n 1)"`.
 
 > Never run `npx autopsy-cli` from inside the project you are checking. npx puts the project's `node_modules/.bin` first on `PATH`, so a tampered `node_modules` could replace the scanner, or the `node` its shebang asks for, before anything is verified. The CLI refuses (exit 2) when node, the CLI itself, or a `node` on `PATH` lives in the `node_modules` it is about to examine. `npx autopsy` runs a different, unrelated npm package.
 
