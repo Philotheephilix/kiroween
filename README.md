@@ -16,6 +16,8 @@
 
 **Autopsy is an autopsy for `node_modules`.** It exhumes every installed package's *true body* — the exact bytes the registry published and signed — lays it beside the body on disk, and convenes a crew of examiners that rules each copy **ALIVE** (it matches what was published) or a **MONSTER** (something was stitched in after publication). A MONSTER exits non-zero and stops the build.
 
+**Built for the age of autonomous agents.** As AI coding agents — and whole Kiro Crews — install dependencies and run code on their own, a package tampered with *after* publication executes with no human in the loop. Autopsy is the layer that lets autonomous tooling run safely: it combines **autonomous-agent tooling with real malware protection** — verifying `node_modules` against its signed source **before any agent runs project code** (the [agent guard](#agent-guard)), while `--advisories` cross-checks every release against **OSV malware advisories** (`KNOWN_MALWARE`). The agent keeps its speed; it loses the blind spot.
+
 ```
 ⚰  Autopsy 0.1.0 · examining ./autopsy-demo
 ☠ MONSTER  is-odd@3.0.1  node_modules/is-odd
