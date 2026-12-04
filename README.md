@@ -1,6 +1,8 @@
 # Autopsy
 
-> **Kiroween 2026 · Frankenstein category** · [Live on npm](https://www.npmjs.com/package/autopsy-cli) · [Live site](https://philotheephilix.github.io/kiroween/) · Built with **Kiro**, spec-first · [MIT](LICENSE)
+> **Kiroween 2026 · Frankenstein category** · [Live on npm](https://www.npmjs.com/package/autopsy-cli) · [Live site](https://autopsy-kiro.vercel.app/) · Built with **Kiro**, spec-first · [MIT](LICENSE)
+>
+> **For judges & reviewing agents:** [Built with Kiro](#built-with-kiro) (specs · PBT · agents · hooks · steering · MCP · Workflows · power) · [Try it on a real project](#install) · [`.kiro/` index](.kiro/README.md) · [`AGENTS.md`](AGENTS.md)
 
 **Is the code in `node_modules` still the code that was published?**
 
@@ -203,7 +205,7 @@ cd ~ && npx --yes autopsy-cli scan /abs/path/to/project
 The project site also serves the packed tarball with its version, size, and sha512 SRI, and a clone works too:
 
 ```sh
-npm i -g https://philotheephilix.github.io/kiroween/downloads/autopsy-cli-latest.tgz
+npm i -g https://autopsy-kiro.vercel.app/downloads/autopsy-cli-latest.tgz
 ```
 
 > **Never run `npx autopsy-cli` from inside the project you are checking.** npx puts that project's `node_modules/.bin` first on `PATH`, so a tampered `node_modules` could replace the scanner — or the `node` its shebang asks for — before a single byte is verified. Run it from a neutral directory with an absolute path, or install globally. Autopsy refuses (exit 2) when it sees that node, itself, or a `PATH` node lives inside the `node_modules` it is about to examine.
